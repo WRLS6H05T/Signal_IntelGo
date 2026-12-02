@@ -18,20 +18,20 @@ scale** by how strong the best signal was at each fix.
 
 ## Screenshots
 
-| Map | Map, panel collapsed |
+| Map | LIVE |
 | --- | --- |
-| ![Map with the INTEL panel open](docs/screenshots/signal-intelgo-1.png) | ![Map with the INTEL panel collapsed](docs/screenshots/signal-intelgo-2.png) |
-| Everything at once: 408 satellite element sets loaded, the INTEL box doubling as layer switches, live counts and the logged entity table, and a greyscale basemap that leaves RF colour as the only colour meaning anything. | The panel folds down to its count when the map matters more than the numbers. |
+| ![Map with the PEER, ESP32 and INTEL boxes](docs/screenshots/signal-intelgo-1.png) | ![The LIVE strip and signal distribution](docs/screenshots/signal-intelgo-2.png) |
+| Three sources on one screen: the PEER box carries the linked handset's own scan and fix, the ESP32 box the board on the USB lead, and the INTEL tab the 1511 entries behind them, over a greyscale basemap that leaves RF colour as the only colour meaning anything. | Points, distance, best level, networks and devices heard, what is logged, and the five bins that fill as a drive goes on. |
 
-| Globe | Setup |
+| Globe | Setup: satellites |
 | --- | --- |
-| ![Globe zoom](docs/screenshots/signal-intelgo-3.png) | ![Setup tab](docs/screenshots/signal-intelgo-4.png) |
-| Zoomed out, the map becomes the lit sphere: satellites sky blue, logged entities violet with a halo, each lifted off the ball by its own altitude and tethered to its ground point. | Every feed can be switched off: satellite groups, ADS-B radius, the all-aircraft snapshot. |
+| ![Globe zoom](docs/screenshots/signal-intelgo-3.png) | ![Satellite groups and entity colour](docs/screenshots/signal-intelgo-4.png) |
+| Zoomed out the map becomes the lit sphere: satellites sky blue, logged entities violet with a halo, the phone's own fix a ringed marker, and SPIN stepping the orbit. | The data folder printed as a plain path so a drive can be copied off, 11,090 Celestrak element sets with a switch per group, and the entity palette. |
 
-| ESP32 sensors | |
+| Two devices | Logged |
 | --- | --- |
-| ![ESP32 sensor settings](docs/screenshots/signal-intelgo-5.png) | |
-| BLE adverts, MQTT and wired boards in one layer, with the board GPS fallback and the wire format printed under the fields. | |
+| ![Two devices over BLE](docs/screenshots/signal-intelgo-5.png) | ![Logged entities and signals](docs/screenshots/signal-intelgo-6.png) |
+| The phone set to HOST keeps the globe and pushes its scan, map and layer settings to the linked handset, which wardrives on its own; permissions sit underneath. | What a session adds up to: 2,266 entities and 120 placed signals, with CSV, GeoJSON and WIGLE KML going out. |
 
 ---
 
