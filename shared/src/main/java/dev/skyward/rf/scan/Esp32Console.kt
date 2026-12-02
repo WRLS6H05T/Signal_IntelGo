@@ -27,6 +27,8 @@ object Esp32Console {
         val gps: Boolean? = null,
         /** True when the board reports a CC1101; null when it never said either way. */
         val subGhz: Boolean? = null,
+        /** Drones broadcasting Remote ID that the board heard on its last BLE sweep. */
+        val remoteId: Int? = null,
     ) {
         /** Nothing worth showing: the poll produced no numbers at all. */
         val isEmpty: Boolean
@@ -44,6 +46,7 @@ object Esp32Console {
             altM = other.altM ?: altM,
             gps = other.gps ?: gps,
             subGhz = other.subGhz ?: subGhz,
+            remoteId = other.remoteId ?: remoteId,
         )
     }
 
@@ -66,15 +69,33 @@ object Esp32Console {
      */
     data class SubGhz(val freqMhz: Double, val rssi: Int, val label: String)
 
+    /**
+     * One drone broadcasting ASTM F3411 Remote ID, as a board heard it.
+     *
+     * A drone sends its identity and its position in separate advertisements, so either half can
+     * be missing: a row with only a [uasId] is a drone that has not broadcast a position yet.
+     */
+    data class Rid(
+        val address: String,
+        val uasId: String,
+        val rssi: Int,
+        val lat: Double? = null,
+        val lon: Double? = null,
+        val altM: Double? = null,
+    )
+
     data class Sweep(
         val aps: List<Ap> = emptyList(),
         val devices: List<Device> = emptyList(),
         /** Sub-GHz carriers heard while the board's CC1101 was receiving. */
         val subGhz: List<SubGhz> = emptyList(),
+        /** Drones broadcasting Remote ID that the board heard. */
+        val rids: List<Rid> = emptyList(),
     ) {
-        val isEmpty: Boolean get() = aps.isEmpty() && devices.isEmpty() && subGhz.isEmpty()
+        val isEmpty: Boolean
+            get() = aps.isEmpty() && devices.isEmpty() && subGhz.isEmpty() && rids.isEmpty()
 
-        val total: Int get() = aps.size + devices.size + subGhz.size
+        val total: Int get() = aps.size + devices.size + subGhz.size + rids.size
     }
 
     /**
@@ -193,33 +214,45 @@ object Esp32Console {
     /** Turns a poll's transcript into a [Reading]; never throws. */
     fun parse(text: String): Reading {
         var out = Reading()
+        // A Remote ID line carries the drone's identity and position, not the board's. It is
+        // dropped before the labelled patterns are read, or every drone overhead would move the
+        // board on the map to where the drone is.
+        val own = text.lineSequence()
+            .filterNot { line ->
+                val t = line.trim()
+                RID_LINE.containsMatchIn(t) || REMOTE_ID_COUNT.containsMatchIn(t)
+            }
+            .joinToString("\n")
         // NMEA first: it is the only format with a standard position encoding, and a board
         // that streams it may also print nothing else.
-        for (line in text.lineSequence()) {
+        for (line in own.lineSequence()) {
             val t = line.trim()
             if (t.startsWith("$")) nmea(t)?.let { out = out.merge(it) }
         }
         val labelled = Reading(
-            wifi = firstInt(text, AP_PATTERNS),
-            ble = firstInt(text, BLE_PATTERNS),
-            sats = firstInt(text, SAT_PATTERNS),
-            hdop = firstDouble(text, HDOP)?.takeIf { it > 0.0 },
-            lat = firstDouble(text, LAT),
-            lon = firstDouble(text, LON),
-            altM = firstDouble(text, ALT),
+            wifi = firstInt(own, AP_PATTERNS),
+            ble = firstInt(own, BLE_PATTERNS),
+            sats = firstInt(own, SAT_PATTERNS),
+            hdop = firstDouble(own, HDOP)?.takeIf { it > 0.0 },
+            lat = firstDouble(own, LAT),
+            lon = firstDouble(own, LON),
+            altM = firstDouble(own, ALT),
             fix = when {
-                FIX_YES.containsMatchIn(text) -> true
-                FIX_NO.containsMatchIn(text) -> false
+                FIX_YES.containsMatchIn(own) -> true
+                FIX_NO.containsMatchIn(own) -> false
                 else -> null
             },
             gps = when {
-                GPS_NO.containsMatchIn(text) -> false
+                GPS_NO.containsMatchIn(own) -> false
                 out.lat != null || out.sats != null -> true
-                GPS_YES.containsMatchIn(text) -> true
+                GPS_YES.containsMatchIn(own) -> true
                 // A board that answers `gps` with only a fix state still has a module.
                 out.fix != null -> true
                 else -> null
             },
+            // The count is read from the original transcript: its line is scrubbed out of `own`
+            // so that nothing else can read the drone's fields as the board's own.
+            remoteId = REMOTE_ID_COUNT.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull(),
         )
         // A board saying "cc1101" or printing a carrier frequency has the sub-GHz radio fitted.
         // Silence leaves it null: not fitted and never mentioned are different answers.
@@ -273,9 +306,18 @@ object Esp32Console {
         val aps = LinkedHashMap<String, Ap>()
         val devices = LinkedHashMap<String, Device>()
         val sub = LinkedHashMap<String, SubGhz>()
+        val rids = LinkedHashMap<String, Rid>()
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.length > 240) continue
+            // A Remote ID line has an address and a level like a device, but it names a drone:
+            // it is taken before the MAC pass, which would otherwise file it as an advertiser.
+            val drone = ridOf(line)
+            if (drone != null) {
+                val prev = rids[drone.address]
+                if (prev == null || drone.rssi > prev.rssi) rids[drone.address] = drone
+                continue
+            }
             // A carrier line carries a frequency and a level but no address, so it is taken
             // before the MAC test that would otherwise discard it.
             subGhzOf(line)?.let { hit ->
@@ -294,7 +336,34 @@ object Esp32Console {
                 devices[mac] = Device(mac, nameOf(line, mac), rssi)
             }
         }
-        return Sweep(aps.values.toList(), devices.values.toList(), sub.values.toList())
+        return Sweep(
+            aps = aps.values.toList(),
+            devices = devices.values.toList(),
+            subGhz = sub.values.toList(),
+            rids = rids.values.toList(),
+        )
+    }
+
+    /** A board's Remote ID line: `RID <mac> RSSI <dbm> ID=<uas id> LAT=<deg> LON=<deg> ALT=<m>`. */
+    private val RID_LINE = Regex("""(?i)^rid\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})(?:\s|$)""")
+    private val RID_ID = Regex("""(?i)\bid\s*=\s*([^\s,;|]{1,32})""")
+    private val RID_LAT = Regex("""(?i)\blat\s*=\s*(-?\d+(?:\.\d+)?)""")
+    private val RID_LON = Regex("""(?i)\blon\s*=\s*(-?\d+(?:\.\d+)?)""")
+    private val RID_ALT = Regex("""(?i)\balt\s*=\s*(-?\d+(?:\.\d+)?)""")
+
+    /** The board's Remote ID total for the sweep it just ran. */
+    private val REMOTE_ID_COUNT = Regex("""(?i)\bremote\s*id\s*[:=]\s*(\d+)""")
+
+    private fun ridOf(line: String): Rid? {
+        val address = RID_LINE.find(line)?.groupValues?.getOrNull(1)?.uppercase() ?: return null
+        return Rid(
+            address = address,
+            uasId = RID_ID.find(line)?.groupValues?.getOrNull(1).orEmpty(),
+            rssi = rssiOf(line) ?: 0,
+            lat = RID_LAT.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull(),
+            lon = RID_LON.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull(),
+            altM = RID_ALT.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull(),
+        )
     }
 
     /** Signal level: a labelled RSSI wins, otherwise the first negative number in range. */

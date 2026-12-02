@@ -91,4 +91,21 @@ class UsbBoardMatchTest {
         val hit = UsbBoardMatch.classify("> ghostesp.local  192.168.4.1", dualPort = false)
         assertEquals(BoardFamily.GHOSTESP, hit?.family)
     }
+
+    @Test
+    fun `the project's own sensor wins over its intentionally ghostesp-shaped help text`() {
+        val text = """
+            Signal IntelGo sensor v1.2.0 esp32 (ESP32-C5)
+            commands: help status gps scan scanap blescan bledetect stopscan gpspin <n> save reboot
+        """.trimIndent()
+        val hit = UsbBoardMatch.classify(text, dualPort = false)
+        assertEquals(BoardFamily.SIGNALSENSOR, hit?.family)
+        assertEquals("1.2.0", hit?.version)
+    }
+
+    @Test
+    fun `the sensor board is recognised from its usb product name alone`() {
+        val hit = UsbBoardMatch.classify("", dualPort = false, descriptor = "Signal_IntelGo sensor")
+        assertEquals(BoardFamily.SIGNALSENSOR, hit?.family)
+    }
 }

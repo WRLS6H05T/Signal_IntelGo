@@ -44,6 +44,12 @@
  *
  * The wire format, the console verbs and the NVS layout are unchanged: the app cannot tell which
  * of the two firmwares a board is running apart from the version in the banner.
+ *
+ * The BLE-only build (`firmware/build.sh c3-ble`, `-D SENSOR_BLE_ONLY=1`) is the same firmware
+ * with the Wi-Fi half compiled out: it sweeps advertisers, advertises its own telemetry and keeps
+ * the whole console, but never powers the Wi-Fi radio and never claims an AP count it did not
+ * measure. A board that scans one thing is a sensor on a smaller power budget, not a different
+ * protocol, so nothing else about it changes.
  */
 
 #include <cstdarg>
@@ -97,6 +103,16 @@ static const char *CHIP_NAME = "esp32";
 #define SENSOR_DUAL_BAND 1
 #else
 #define SENSOR_DUAL_BAND 0
+#endif
+
+/**
+ * True on the BLE-only build, which build.sh asks for with `-D SENSOR_BLE_ONLY=1`.
+ *
+ * Every Wi-Fi path below is compiled out rather than skipped at run time: a radio that is never
+ * started cannot be left in a band, cannot refuse a scan and cannot hold the console.
+ */
+#ifndef SENSOR_BLE_ONLY
+#define SENSOR_BLE_ONLY 0
 #endif
 
 // How many findings one sweep lists. The app reads at most 8 000 characters per poll, roughly a
@@ -224,7 +240,9 @@ static unsigned long gpsLastSentence = 0;
 static int wifiCount = 0;
 static int bleCount = 0;
 
+#if !SENSOR_BLE_ONLY
 static unsigned long lastWifiScan = 0;
+#endif
 static unsigned long lastBleScan = 0;
 static unsigned long lastAdvert = 0;
 static unsigned long lastFixPrint = 0;
@@ -354,6 +372,8 @@ static void printFix() {
 
 // ---------------------------------------------------------------- Wi-Fi
 
+#if !SENSOR_BLE_ONLY
+
 struct ApEntry {
   char bssid[18];
   char ssid[33];
@@ -468,7 +488,11 @@ static bool wifiBandScan(bool list, int &total) {
   return true;
 }
 
+#endif  // !SENSOR_BLE_ONLY
+
+#if !SENSOR_BLE_ONLY
 static bool advActive();
+#endif
 static void advRestart(bool force);
 
 /**
@@ -480,6 +504,13 @@ static void advRestart(bool force);
  * so it is parked for the two passes and restarted as soon as the sweep is over.
  */
 static int wifiSweep(bool list) {
+#if SENSOR_BLE_ONLY
+  // A poll that has not read the banner yet still asks for an AP sweep. Answering with a count
+  // would be a number nothing measured, so the verb says what this build is instead.
+  wifiCount = 0;
+  if (list) say("scan: BLE only\r\n");
+  return 0;
+#else
   if (list) apTopCount = 0;
   int total = 0;
 #if SENSOR_DUAL_BAND
@@ -517,6 +548,7 @@ static int wifiSweep(bool list) {
   }
   if (total > apTopCount) say("; %d more not listed\r\n", total - apTopCount);
   return total;
+#endif  // SENSOR_BLE_ONLY
 }
 
 // ---------------------------------------------------------------- BLE
@@ -551,6 +583,138 @@ static void bleRemember(const char *addr, const char *name, size_t nameLen, int 
   copyText(bleTop[at].name, sizeof(bleTop[at].name), name, nameLen);
   bleTop[at].rssi = rssi;
   if (bleTopCount < MAX_BLE_LINES) bleTopCount++;
+}
+
+// ---------------------------------------------------------------- Remote ID
+
+// ASTM F3411 "Open Drone ID" rides in BLE as service data under the 16-bit UUID 0xFFFA, one
+// message per advertisement - so a drone's identity and its position arrive in different packets
+// and are merged per advertiser here. Only what can be shown is decoded: the broadcast identity
+// and the position. A drone that has only named itself is still a finding.
+//
+// Printed in a shape Esp32Console.kt reads, and kept on its own line prefix (`RID`, not `BLE`) so
+// a drone's position is never mistaken for the board's own fix:
+//
+//     Remote ID: <n>
+//     RID <addr> RSSI <dbm> ID=<uas id> LAT=<deg> LON=<deg> ALT=<m>
+
+static const int MAX_RID_LINES = 8;
+static const uint16_t RID_SERVICE_UUID = 0xFFFA;
+
+struct RidEntry {
+  char addr[18];
+  char uasId[24];
+  double lat;
+  double lon;
+  float altM;
+  bool hasPos;
+  int rssi;
+};
+
+static RidEntry ridTop[MAX_RID_LINES];
+static int ridCount = 0;
+
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+static int32_t le32(const uint8_t *p) {
+  return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                   ((uint32_t)p[3] << 24));
+}
+
+/** One ODID message into an entry; `b` is the body after the type/version byte. */
+static void ridMessage(int type, const uint8_t *b, size_t n, RidEntry *e) {
+  if (type == 0 && n >= 2) {
+    // Basic ID: the UAS id is ASCII, 20 bytes at most and often shorter, padded with zeros.
+    char id[sizeof(e->uasId)] = {};
+    size_t j = 0;
+    for (size_t i = 1; i < n && i <= 20 && j + 1 < sizeof(id); i++) {
+      if (b[i] >= 0x20 && b[i] <= 0x7E) id[j++] = (char)b[i];
+    }
+    if (j > 0) {
+      id[j] = '\0';
+      snprintf(e->uasId, sizeof(e->uasId), "%s", id);
+    }
+  } else if (type == 1 && n >= 16) {
+    // Location/Vector: latitude and longitude are int32 degrees * 1e7, and altitude is
+    // (raw - 1000) / 2 m with 0 meaning "unknown". Both zero means no position yet.
+    int32_t latRaw = le32(&b[4]);
+    int32_t lonRaw = le32(&b[8]);
+    uint16_t geo = le16(&b[14]);
+    if (latRaw != 0 && lonRaw != 0) {
+      e->lat = (double)latRaw / 1e7;
+      e->lon = (double)lonRaw / 1e7;
+      e->hasPos = true;
+    }
+    if (geo != 0 && geo != 0xFFFF) e->altM = (float)((int)geo - 1000) / 2.0f;
+  }
+}
+
+/** The messages one service-data payload carries: a single message or a message pack. */
+static void ridPayload(const uint8_t *p, size_t n, RidEntry *e) {
+  if (n == 0) return;
+  if (((p[0] >> 4) & 0x0F) == 0x0F) {
+    size_t i = 1;
+    while (i + 1 < n) {
+      int type = (p[i] >> 4) & 0x0F;
+      size_t size = p[i + 1];
+      if (size == 0 || i + 2 + size > n) break;
+      ridMessage(type, &p[i + 2], size, e);
+      i += 2 + size;
+    }
+    return;
+  }
+  ridMessage((p[0] >> 4) & 0x0F, &p[1], n - 1, e);
+}
+
+/** The entry for an advertiser, created if this sweep still has room for it. */
+static RidEntry *ridSlot(const char *addr) {
+  for (int i = 0; i < ridCount; i++) {
+    if (strcmp(ridTop[i].addr, addr) == 0) return &ridTop[i];
+  }
+  if (ridCount >= MAX_RID_LINES) return nullptr;
+  RidEntry *e = &ridTop[ridCount++];
+  memset(e, 0, sizeof(*e));
+  snprintf(e->addr, sizeof(e->addr), "%s", addr);
+  return e;
+}
+
+/**
+ * Every advertisement is checked: Remote ID is one service-data field inside it, and a scan that
+ * only counted advertisers would walk past the drone overhead.
+ */
+static void ridFromAdv(const ble_addr_t &addr, const uint8_t *data, size_t len, int rssi) {
+  size_t i = 0;
+  while (i + 1 < len) {
+    uint8_t fieldLen = data[i];
+    if (fieldLen == 0 || i + fieldLen >= len) break;
+    // Service Data - 16-bit UUID, then the UUID, then the ODID payload.
+    if (data[i + 1] == 0x16 && fieldLen >= 4 && le16(&data[i + 2]) == RID_SERVICE_UUID) {
+      char text[18];
+      addrText(addr, text, sizeof(text));
+      RidEntry *e = ridSlot(text);
+      if (e != nullptr) {
+        e->rssi = rssi;
+        ridPayload(&data[i + 4], (size_t)fieldLen - 3, e);
+      }
+      return;
+    }
+    i += (size_t)fieldLen + 1;
+  }
+}
+
+static void ridPrint() {
+  say("Remote ID: %d\r\n", ridCount);
+  for (int i = 0; i < ridCount; i++) {
+    RidEntry &e = ridTop[i];
+    if (e.uasId[0] != '\0' && e.hasPos) {
+      say("RID %s RSSI %d ID=%s LAT=%.6f LON=%.6f ALT=%.0f\r\n", e.addr, e.rssi, e.uasId, e.lat,
+          e.lon, e.altM);
+    } else if (e.uasId[0] != '\0') {
+      say("RID %s RSSI %d ID=%s\r\n", e.addr, e.rssi, e.uasId);
+    } else if (e.hasPos) {
+      say("RID %s RSSI %d LAT=%.6f LON=%.6f ALT=%.0f\r\n", e.addr, e.rssi, e.lat, e.lon, e.altM);
+    }
+  }
 }
 
 /** The local name out of one advertising payload, if it carries one. */
@@ -610,7 +774,10 @@ static void buildAdvert(uint8_t *b) {
 static uint8_t advLast[23];
 static bool advHave = false;
 
+#if !SENSOR_BLE_ONLY
+// Only a dual-band sweep parks the advertisement; a BLE-only build never asks.
 static bool advActive() { return bleSynced && ble_gap_adv_active() != 0; }
+#endif
 
 static int onAdvEvent(struct ble_gap_event *event, void *arg) {
   (void)event;
@@ -662,7 +829,10 @@ static int onDisc(struct ble_gap_event *event, void *arg) {
       char name[33];
       addrText(event->disc.addr, addr, sizeof(addr));
       nameFromAdv(event->disc.data, event->disc.length_data, name, sizeof(name));
+      // Same payload, second listen: a drone overhead is an advertiser like any other.
+      ridFromAdv(event->disc.addr, event->disc.data, event->disc.length_data, event->disc.rssi);
       bleSeen++;
+      TRACE("trace: adv %s rssi %d\r\n", addr, event->disc.rssi);
       bleRemember(addr, name, strlen(name), event->disc.rssi);
       return 0;
     }
@@ -687,6 +857,8 @@ static int bleSweep(bool list) {
   if (list) {
     bleTopCount = 0;
     bleSeen = 0;
+    // The listing is a fresh window: a drone that has left this sweep is not this sweep's finding.
+    ridCount = 0;
   }
   struct ble_gap_disc_params params = {};
   params.itvl = 100;
@@ -694,8 +866,11 @@ static int bleSweep(bool list) {
   params.passive = 1;
   params.filter_duplicates = 1;
   if (discDone != nullptr) xSemaphoreTake(discDone, 0);
-  if (ble_gap_disc(ownAddrType, BLE_SCAN_MS, &params, onDisc, nullptr) != 0) return 0;
+  int rc = ble_gap_disc(ownAddrType, BLE_SCAN_MS, &params, onDisc, nullptr);
+  TRACE("trace: disc rc %d synced %d\r\n", rc, (int)bleSynced);
+  if (rc != 0) return 0;
   if (discDone != nullptr) xSemaphoreTake(discDone, pdMS_TO_TICKS(BLE_SCAN_MS + 1000));
+  TRACE("trace: disc seen %d\r\n", bleSeen);
 
   bleCount = bleSeen;
   // A scan can leave the controller's advertising state changed: restart it only when it has
@@ -714,6 +889,7 @@ static int bleSweep(bool list) {
     }
   }
   if (bleCount > bleTopCount) say("; %d more not listed\r\n", bleCount - bleTopCount);
+  ridPrint();
   return bleCount;
 }
 
@@ -740,7 +916,9 @@ static void bleHostTask(void *param) {
 
 static void printStatus() {
   say("%s v%s esp32 (%s)\r\n", FW_TAG, FW_VERSION, CHIP_NAME);
+#if !SENSOR_BLE_ONLY
   say("APs found: %d\r\n", wifiCount);
+#endif
   say("BLE devices: %d\r\n", bleCount);
   printFix();
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
@@ -899,6 +1077,9 @@ static const char *resetReasonName() {
 }
 
 static void wifiBegin() {
+#if SENSOR_BLE_ONLY
+  return;
+#else
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   wifiEvents = xEventGroupCreate();
@@ -918,6 +1099,7 @@ static void wifiBegin() {
   // call answered ESP_ERR_WIFI_NOT_STARTED.
   bandSelect(WIFI_BAND_MODE_2G_ONLY);
 #endif
+#endif  // SENSOR_BLE_ONLY
 }
 
 static void bleBegin() {
@@ -964,6 +1146,9 @@ extern "C" void app_main(void) {
   bleBegin();
 
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+#if SENSOR_BLE_ONLY
+  say("radio: BLE only\r\n");
+#endif
   say("type help for commands\r\n");
   say("ready\r\n");
 
@@ -975,10 +1160,12 @@ extern "C" void app_main(void) {
 
     // Quiet sweeps: counts and advert only, so a poll transcript is never filled with a sweep
     // nobody asked for.
+#if !SENSOR_BLE_ONLY
     if (lastWifiScan == 0 || now - lastWifiScan > QUIET_WIFI_MS) {
       lastWifiScan = now;
       wifiSweep(false);
     }
+#endif
     if (lastBleScan == 0 || now - lastBleScan > QUIET_BLE_MS) {
       lastBleScan = now;
       bleSweep(false);

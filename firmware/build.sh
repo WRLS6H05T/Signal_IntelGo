@@ -5,6 +5,7 @@
 #
 #   firmware/build.sh            both chips
 #   firmware/build.sh c3         one chip
+#   firmware/build.sh c3-ble     the C3 image with Wi-Fi compiled out (BLE sweeps only)
 #
 # Needs an ESP-IDF checkout on IDF_PATH (v5.5 or newer; the C5 and its band mode arrived there)
 # with the toolchain for the target installed:
@@ -47,10 +48,12 @@ if [ ${#targets[@]} -eq 0 ]; then
 fi
 
 for chip in "${targets[@]}"; do
+  extra=()
   case "$chip" in
     c3) target="esp32c3"; merged="esp32c3.bin" ;;
+    c3-ble) target="esp32c3"; merged="esp32c3-ble.bin"; extra=(-D "SENSOR_BLE_ONLY=1") ;;
     c5) target="esp32c5"; merged="esp32c5.bin" ;;
-    *) echo "unknown chip: $chip (expected c3 or c5)" >&2; exit 2 ;;
+    *) echo "unknown chip: $chip (expected c3, c3-ble or c5)" >&2; exit 2 ;;
   esac
 
   echo "== $chip ($target)"
@@ -61,6 +64,7 @@ for chip in "${targets[@]}"; do
     -D "IDF_TARGET=$target" \
     -D "SDKCONFIG=$build/$chip/sdkconfig" \
     -D "SDKCONFIG_DEFAULTS=$project/sdkconfig.defaults" \
+    "${extra[@]}" \
     build merge-bin
 
   merged_bin="$build/$chip/merged-binary.bin"
@@ -74,7 +78,7 @@ python - "$out" "$here" <<'PY'
 import hashlib, json, os, sys, datetime
 out, here = sys.argv[1], sys.argv[2]
 manifest = {"version": "1.3.0", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
-for chip, name in (("c3", "esp32c3.bin"), ("c5", "esp32c5.bin")):
+for chip, name in (("c3", "esp32c3.bin"), ("c3-ble", "esp32c3-ble.bin"), ("c5", "esp32c5.bin")):
     path = os.path.join(out, name)
     if not os.path.exists(path):
         continue

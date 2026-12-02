@@ -56,6 +56,8 @@ class RfScanner(private val context: Context) {
         val ble: List<RfObservation>,
         val drones: Map<String, OdidParser.DroneFrame>,
         val esp32: List<Esp32Advert> = emptyList(),
+        /** Signal level per drone, for the drones this handset's own radio did not hear. */
+        val droneRssi: Map<String, Int> = emptyMap(),
     ) {
         val all: List<RfObservation> get() = wifi + ble
     }
@@ -73,6 +75,10 @@ class RfScanner(private val context: Context) {
     // few seconds after they arrived.
     private val boardWifi = ConcurrentHashMap<String, RfObservation>()
     private val boardBle = ConcurrentHashMap<String, RfObservation>()
+
+    // Remote ID a board caught, kept apart for the same reason: the handset's BLE table prunes
+    // every advertiser it did not hear itself, and a drone only the board heard would go with it.
+    private val boardDrones = ConcurrentHashMap<String, BoardDrone>()
 
     /**
      * Folds a board's own sweep into the picture the handset's radios fill, so the networks and
@@ -95,7 +101,32 @@ class RfScanner(private val context: Context) {
             via = "board",
             now = now,
         )
+        // Remote ID is the same two-message protocol here as on the handset, so a board's row is
+        // merged into whatever the drone last said: a sweep may carry only the identity, or only
+        // the position, and neither may erase the other.
+        for (rid in sweep.rids) {
+            if (rid.address.isBlank()) continue
+            val frame = OdidParser.DroneFrame(
+                uasId = rid.uasId.takeIf { it.isNotBlank() },
+                lat = rid.lat,
+                lon = rid.lon,
+                geodeticAltM = rid.altM,
+            )
+            val prev = boardDrones[rid.address]
+            boardDrones[rid.address] = BoardDrone(
+                frame = if (prev == null) frame else merge(prev.frame, frame),
+                rssi = rid.rssi,
+                seenAt = now,
+            )
+        }
     }
+
+    /** One drone a board heard, with the level it heard it at. */
+    data class BoardDrone(
+        val frame: OdidParser.DroneFrame,
+        val rssi: Int,
+        val seenAt: Long,
+    )
 
     /**
      * Observations from a second phone on the same network.
@@ -551,6 +582,7 @@ class RfScanner(private val context: Context) {
 
         prune(boardWifi, now) { it.seenAt }
         prune(boardBle, now) { it.seenAt }
+        prune(boardDrones, now) { it.seenAt }
         // One table, not three. A shared id keeps the handset's copy - it carries a real
         // channel and security string - then a board's, then the other phone's. `map + map`
         // would have let the side tables overwrite the phone's own hearing, so a network seen
@@ -561,11 +593,16 @@ class RfScanner(private val context: Context) {
         for ((k, v) in boardBle) mergedBle.putIfAbsent(k, v)
         val wifi = clean(mergedWifi)
         val ble = clean(mergedBle)
+        // A drone a board heard is the same drone the handset may also hear - and the handset's
+        // frame is the richer one, so it wins where both have a row.
+        val drones = HashMap(droneFrames)
+        for ((mac, heard) in boardDrones) drones.putIfAbsent(mac, heard.frame)
         return Snapshot(
             wifi = wifi,
             ble = ble,
-            drones = HashMap(droneFrames),
+            drones = drones,
             esp32 = esp32Table.values.toList(),
+            droneRssi = boardDrones.mapValues { it.value.rssi },
         )
     }
 
@@ -580,6 +617,7 @@ class RfScanner(private val context: Context) {
         wifiTable.clear()
         bleTable.clear()
         droneFrames.clear()
+        boardDrones.clear()
         esp32Table.clear()
         companyIds.clear()
         boardWifi.clear()

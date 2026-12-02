@@ -372,8 +372,10 @@ class AirspaceEngine(
         val snap = rf.snapshot()
         val obs = observer.value
 
-        // Remote ID drones: merge the per-MAC ODID frames with the latest RSSI.
-        val droneRssi = snap.ble.associate { it.id to it.rssi }
+        // Remote ID drones: merge the per-MAC ODID frames with the latest RSSI. A board on the
+        // cable hears drones too, and its level is the only one there is for a drone the handset
+        // cannot hear; where both heard it, the handset's reading wins.
+        val droneRssi = snap.droneRssi + snap.ble.associate { it.id to it.rssi }
         val drones = snap.drones.mapNotNull { (mac, frame) ->
             val lat = frame.lat
             val lon = frame.lon
