@@ -192,18 +192,22 @@ class Container(context: Context) {
         // Which radios a board sweeps is the assignment in its own card; the poller asks for the
         // verbs that assignment names and for nothing else.
         esp32Usb.planOf = { key -> settings.scanAssign[key] }
-        esp32.onSweep = { sweep ->
+        esp32.onSweep = { boardKey, sweep ->
             rf.ingestSweep(sweep)
             // A wired board is a second radio on the same dashboard: its networks are logged
-            // where it stood - its own fix when it has one, because a sensor on a windowsill is
-            // not where the phone is - and at the handset's position when it has none. With
-            // neither, nothing is recorded: a signal with no place cannot be drawn or counted.
-            val boardFix = esp32.bestFix()
-            val here = _observer.value ?: boardFix?.let { b ->
+            // where that board stood - its own fix when it has one, because a sensor on a
+            // windowsill is not where the phone is - and at the handset's position when it has
+            // none. With neither, nothing is recorded: a signal with no place cannot be drawn.
+            //
+            // The fix is looked up by the board that reported, not by whichever board is best:
+            // a dual-ESP32 board with one GNSS module has two chips, and filing both boards'
+            // findings at one of their fixes would credit a street the other never saw.
+            val boardFix = esp32.fixOf(boardKey)
+            val here = boardFix?.let { b ->
                 val lat = b.lat
                 val lon = b.lon
                 if (lat != null && lon != null) LatLon(lat, lon) else null
-            }
+            } ?: _observer.value
             if (here != null) {
                 val now = System.currentTimeMillis()
                 signalLog.record(

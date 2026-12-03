@@ -302,6 +302,9 @@ class AirspaceEngine(
                                 a.callSign.ifBlank { a.reg.ifBlank { a.hex } },
                                 a.lat,
                                 a.lon,
+                                // The type designator is what a breakdown by aircraft can read;
+                                // the emitter category only stands in when the feed sent no type.
+                                a.type.ifBlank { a.category },
                             )
                         },
                     )
@@ -548,6 +551,7 @@ class AirspaceEngine(
                         a.callSign.ifBlank { a.reg.ifBlank { a.hex } },
                         a.lat,
                         a.lon,
+                        a.type.ifBlank { a.category },
                     ),
                 )
                 aircraft++
@@ -576,7 +580,17 @@ class AirspaceEngine(
             val lat = b.lat
             val lon = b.lon
             if (lat != null && lon != null) {
-                batch.add(LoggedRegistry.Sighting(Layer.ESP32, b.id, b.name, lat, lon))
+                // The chip, so two boards on one cable - a dual-ESP32 board - read apart.
+                batch.add(
+                    LoggedRegistry.Sighting(
+                        Layer.ESP32,
+                        b.id,
+                        b.name,
+                        lat,
+                        lon,
+                        b.silicon.ifBlank { b.board },
+                    ),
+                )
             }
         }
         logged.logBatch(now, batch)

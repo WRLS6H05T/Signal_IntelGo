@@ -347,6 +347,12 @@ data class LoggedEntity(
     val firstSeen: Long,
     val lastSeen: Long,
     val sightings: Int = 1,
+    /**
+     * What the layer knows beyond a name, when it knows more: an aircraft's type designator, the
+     * silicon a board reported. Empty for a layer with nothing extra to say, and empty in files
+     * written before this existed, which is why it carries a default.
+     */
+    val detail: String = "",
 )
 
 fun LatLon.pretty(): String = String.format("%.5f, %.5f", lat, lon)

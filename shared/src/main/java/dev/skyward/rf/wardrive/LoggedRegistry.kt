@@ -38,10 +38,12 @@ class LoggedRegistry(private val store: FileStore) {
         val name: String,
         val lat: Double,
         val lon: Double,
+        /** See [LoggedEntity.detail]: a type designator, a chip name, or empty. */
+        val detail: String = "",
     )
 
     fun log(layer: Layer, id: String, name: String, lat: Double, lon: Double, now: Long = System.currentTimeMillis()) {
-        put(layer, id, name, lat, lon, now)
+        put(layer, id, name, lat, lon, "", now)
         publish()
     }
 
@@ -55,11 +57,19 @@ class LoggedRegistry(private val store: FileStore) {
      */
     fun logBatch(now: Long, sightings: List<Sighting>) {
         if (sightings.isEmpty()) return
-        for (s in sightings) put(s.layer, s.id, s.name, s.lat, s.lon, now)
+        for (s in sightings) put(s.layer, s.id, s.name, s.lat, s.lon, s.detail, now)
         publish()
     }
 
-    private fun put(layer: Layer, id: String, name: String, lat: Double, lon: Double, now: Long) {
+    private fun put(
+        layer: Layer,
+        id: String,
+        name: String,
+        lat: Double,
+        lon: Double,
+        detail: String,
+        now: Long,
+    ) {
         // The table is only ever persisted as JSON, and JSON cannot hold NaN or an infinity. One
         // such pair anywhere in it made the whole file fail to encode, so the save silently
         // stopped and every logged entity was gone at the next start - hidden by the live layers
@@ -78,10 +88,13 @@ class LoggedRegistry(private val store: FileStore) {
                 firstSeen = now,
                 lastSeen = now,
                 sightings = 1,
+                detail = detail,
             )
         } else {
             existing.copy(
                 name = name.ifBlank { existing.name },
+                // A hearing that knows nothing extra must not erase what an earlier one knew.
+                detail = detail.ifBlank { existing.detail },
                 lat = lat,
                 lon = lon,
                 lastSeen = now,

@@ -271,15 +271,18 @@ class RfScanner(private val context: Context) {
 
     // Per-radio enable flags, exposed so the UI can toggle Wi-Fi / BLE off entirely.
     @Volatile
-    private var wifiEnabledFlag = true
+    // Both radios start off, and the state is per run rather than saved: the app opens silent
+    // and the INTEL box's WIFI and BLE rows are how they are switched on. A sweep nobody asked
+    // for is a radio running all launch, which is what this used to do.
+    private var wifiEnabledFlag = false
 
     @Volatile
-    private var bleEnabledFlag = true
+    private var bleEnabledFlag = false
 
-    private val _wifiEnabled = MutableStateFlow(true)
+    private val _wifiEnabled = MutableStateFlow(false)
     val wifiEnabled: StateFlow<Boolean> = _wifiEnabled
 
-    private val _bleEnabled = MutableStateFlow(true)
+    private val _bleEnabled = MutableStateFlow(false)
     val bleEnabled: StateFlow<Boolean> = _bleEnabled
 
     /** Turning Wi-Fi off drops the scan table, so its count falls to zero immediately. */

@@ -80,14 +80,17 @@ class Esp32Source(
     /**
      * A board's own sweep, handed on to the RF tables. Set by the container: a board is a second
      * radio, so what it sweeps belongs beside what the handset heard.
+     *
+     * The board's key comes with the sweep, so its findings are filed at that board's fix when it
+     * has one. Two boards can report at once, and they are not in the same place.
      */
     @Volatile
-    var onSweep: ((Esp32Console.Sweep) -> Unit)? = null
+    var onSweep: ((String, Esp32Console.Sweep) -> Unit)? = null
 
     init {
         // Wired boards are pushed in by the USB detector rather than polled.
         usb?.onChange = { boards -> syncUsb(boards) }
-        usb?.onSweep = { sweep -> onSweep?.invoke(sweep) }
+        usb?.onSweep = { key, sweep -> onSweep?.invoke(key, sweep) }
     }
 
     fun isRunning(): Boolean = client?.isConnected == true
@@ -331,6 +334,14 @@ class Esp32Source(
         _state.value = out
         _status.value = _status.value.copy(count = out.size, at = now)
         return out
+    }
+
+    /**
+     * The fix of one named board, when it has a real one: four satellites or better, the same
+     * bar [bestFix] uses. Empty for a board that is heard but has no GNSS or no lock yet.
+     */
+    fun fixOf(key: String): Esp32Node? = nodes[key]?.node?.takeIf {
+        it.lat != null && it.lon != null && it.sats >= 4
     }
 
     /**

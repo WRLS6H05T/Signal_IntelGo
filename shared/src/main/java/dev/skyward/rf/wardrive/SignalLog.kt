@@ -40,6 +40,16 @@ data class LoggedSignal(
     val via: String,
     /** Wi-Fi channel. BLE has no channel number, so it stays 0. */
     val channel: Int = 0,
+    /**
+     * What the advertisement said about its key: `WPA2`, `OPEN`, or empty when the radio that
+     * heard it reports no security at all - a board sweep has no such field. Stored so the log can
+     * be split into secured and open networks after the drive, not only while the radio is live.
+     */
+    val security: String = "",
+    /** The maker's SIG company id from the advert's 0xFF block, 0 when it carried none. */
+    val companyId: Int = 0,
+    /** Service UUIDs the advertisement listed; empty for Wi-Fi and for a board's sweep. */
+    val serviceUuids: List<String> = emptyList(),
 )
 
 class SignalLog(private val store: FileStore) {
@@ -92,7 +102,11 @@ class SignalLog(private val store: FileStore) {
                 table[key] = LoggedSignal(
                     id = o.id,
                     kind = o.kind,
-                    name = o.name,
+                    // A stronger hearing from a radio that knows less - a board sweep, say - keeps
+                    // the name, security and maker an earlier, richer hearing recorded. Blanking
+                    // them would turn a WPA2 network into "not reported" just because the board
+                    // heard it louder than the phone did.
+                    name = o.name.ifBlank { previous?.name.orEmpty() },
                     rssi = o.rssi,
                     score = score,
                     bin = SignalScale.binOfScore(score),
@@ -101,7 +115,10 @@ class SignalLog(private val store: FileStore) {
                     lon = lon,
                     at = now,
                     via = via,
-                    channel = o.channel,
+                    channel = if (o.channel != 0) o.channel else previous?.channel ?: 0,
+                    security = o.security.ifBlank { previous?.security.orEmpty() },
+                    companyId = if (o.companyId != 0) o.companyId else previous?.companyId ?: 0,
+                    serviceUuids = o.serviceUuids.ifEmpty { previous?.serviceUuids.orEmpty() },
                 )
             }
             while (table.size > MAX) {

@@ -826,18 +826,20 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val camera = remember { MapCameraState(startZoom = 11.0) }
     val tileStore = remember { TileStore(context, c.http) }
 
-    var showSats by remember { mutableStateOf(true) }
-    var showAir by remember { mutableStateOf(true) }
-    var showDrones by remember { mutableStateOf(true) }
-    var showMesh by remember { mutableStateOf(true) }
-    var showCells by remember { mutableStateOf(true) }
-    var showWatch by remember { mutableStateOf(true) }
+    // Every switch starts off, and this state is per run rather than saved: the map opens on
+    // what it has caught and nothing else, and a layer is a deliberate tap in the INTEL box.
+    // PATH and SIG stay on below - those are the drive and the logged dots, not a device.
+    var showSats by remember { mutableStateOf(false) }
+    var showAir by remember { mutableStateOf(false) }
+    var showDrones by remember { mutableStateOf(false) }
+    var showMesh by remember { mutableStateOf(false) }
+    var showCells by remember { mutableStateOf(false) }
+    var showWatch by remember { mutableStateOf(false) }
     // Mapped cameras are their own layer: they are read from a web map, not heard here.
-    var showCameras by remember { mutableStateOf(true) }
-    // On by default, and read once at launch: a layer nobody can see is a layer nobody knows is
-    // there. The source's own half-hour floor is what keeps the read polite, and the KIWI card
-    // says whether the list was ever fetched.
-    var showKiwi by remember { mutableStateOf(true) }
+    var showCameras by remember { mutableStateOf(false) }
+    // Off like the rest. Switching it on is also what asks for the list, so CelesTrak's receiver
+    // directory is never fetched until someone asks to see it.
+    var showKiwi by remember { mutableStateOf(false) }
     LaunchedEffect(showKiwi) {
         if (showKiwi) c.airspace.refreshKiwi()
     }
@@ -2332,9 +2334,16 @@ private fun TacticalMap(
                 // aircraft triangle at the same weight is what makes the map one picture: the
                 // nodes used to be drawn half size, which over a photo basemap is a smudge the
                 // eye skips while the planes beside it read cleanly.
-                val r = when {
-                    m.logged -> 5.4f * density
-                    else -> 4.4f * density
+                // A camera and an SDR receiver are built from brackets, strokes and a whip
+                // rather than a solid body, and at the shared weight those are the parts that
+                // vanish over a photo basemap. Both draw a size up: the plate reader and the
+                // dome share the camera size, and the receiver goes a little further because its
+                // globe is a disc with a meridian cut through it.
+                val baseR = if (m.logged) 5.4f * density else 4.4f * density
+                val r = baseR * when (m.layer) {
+                    Layer.CAMERA -> 1.5f
+                    Layer.KIWI -> 1.6f
+                    else -> 1f
                 }
                 // The station is drawn a size up: it is one object, and it should read as one.
                 val iconR = if (isIss(m)) r * 1.9f else r

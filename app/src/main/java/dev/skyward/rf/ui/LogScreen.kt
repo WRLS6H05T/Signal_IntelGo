@@ -40,6 +40,7 @@ import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.SignalScale
 import dev.skyward.rf.core.Units
 import dev.skyward.rf.ui.theme.Sky
+import dev.skyward.rf.wardrive.LoggedCategories
 import dev.skyward.rf.wardrive.SessionSummary
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -69,16 +70,33 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
 
         item {
             SectionCard(title = "Logged entities", trailing = "${logged.size + signals.size} total") {
+                // Each total is followed by how it splits: aircraft by type, satellites by
+                // constellation, networks by the security they advertise, Bluetooth by device
+                // kind and by the maker its identifier names. The buckets are counted from the
+                // same rows as the totals, so they never add up to more than the number above.
+                val satellites = remember(logged) { LoggedCategories.satellites(logged.values) }
+                val aircraft = remember(logged) { LoggedCategories.aircraft(logged.values) }
+                val boards = remember(logged) { LoggedCategories.boards(logged.values) }
+                val wifi = remember(signals) { LoggedCategories.wifi(signals) }
+                val bleKinds = remember(signals) { LoggedCategories.bleKinds(signals) }
+                val bleMakers = remember(signals) { LoggedCategories.bleMakers(signals) }
+
                 KeyValueRow("Satellites", logged.values.count { it.layer == Layer.SATELLITE }.toString(), Sky.logged)
+                CategoryLine(LoggedCategories.line(satellites))
                 KeyValueRow("Aircraft", logged.values.count { it.layer == Layer.AIRCRAFT }.toString(), Sky.logged)
+                CategoryLine(LoggedCategories.line(aircraft))
                 KeyValueRow("Drones", logged.values.count { it.layer == Layer.DRONE }.toString(), Sky.logged)
                 KeyValueRow("Mesh nodes", logged.values.count { it.layer == Layer.MESH }.toString(), Sky.logged)
                 KeyValueRow("Cell towers", logged.values.count { it.layer == Layer.CELL }.toString(), Sky.logged)
                 KeyValueRow("ESP32 nodes", logged.values.count { it.layer == Layer.ESP32 }.toString(), Sky.logged)
-                KeyValueRow("Watch hits", logged.values.count { it.layer == Layer.WATCH }.toString(), Sky.watchFlock)
+                CategoryLine(LoggedCategories.line(boards), prefix = "silicon")
                 KeyValueRow("Wi-Fi networks", signals.count { it.kind == RfKind.WIFI }.toString(), Sky.logged)
+                CategoryLine(LoggedCategories.line(wifi))
                 KeyValueRow("Bluetooth devices", signals.count { it.kind == RfKind.BLE }.toString(), Sky.logged)
+                CategoryLine(LoggedCategories.line(bleKinds), prefix = "kind")
+                CategoryLine(LoggedCategories.line(bleMakers), prefix = "maker")
                 KeyValueRow("Sub-GHz hits", signals.count { it.kind == RfKind.SUBGHZ }.toString(), Sky.subGhz)
+                KeyValueRow("Watch hits", logged.values.count { it.layer == Layer.WATCH }.toString(), Sky.watchFlock)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallAction("EXPORT CSV") {
@@ -350,6 +368,24 @@ fun SmallAction(label: String, color: Color = Sky.textDim, onClick: () -> Unit) 
     ) {
         Text(label, style = SkywardThemeLabel(), color = color, fontSize = 10.sp)
     }
+}
+
+/**
+ * A category's split, printed under its total: `starlink 412 · navigation 24 · other 60`.
+ *
+ * One wrapped line rather than a row per bucket: this is a readout, and a row per bucket would
+ * push the totals off the screen on a busy street. Muted and indented so it reads as detail.
+ */
+@Composable
+private fun CategoryLine(text: String, prefix: String = "") {
+    if (text.isBlank()) return
+    Text(
+        if (prefix.isBlank()) text else "$prefix: $text",
+        color = Sky.textDim,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 9.sp,
+        modifier = Modifier.padding(start = 104.dp, bottom = 3.dp),
+    )
 }
 
 @Composable

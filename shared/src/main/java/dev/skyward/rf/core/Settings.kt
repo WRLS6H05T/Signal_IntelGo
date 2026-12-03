@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class Settings(
     val satGroups: List<String> = listOf("stations", "visual", "weather"),
-    val aircraftEnabled: Boolean = true,
+    val aircraftEnabled: Boolean = false,
     val aircraftEndpoint: String = "https://api.adsb.lol/v2/point",
     val meshMqttEnabled: Boolean = false,
     val meshBroker: String = "ssl://mqtt.meshtastic.org:8883",
@@ -99,9 +99,9 @@ data class Settings(
      */
     val watcherReportStyle: String = "both",
     /** ESP32 sensor boards: BLE advertisements always, MQTT when a Wi-Fi board publishes. */
-    val esp32Enabled: Boolean = true,
+    val esp32Enabled: Boolean = false,
     /** GhostESP, ESP32 Marauder, Biscuit and anything else ESP32 plugged into the USB port. */
-    val esp32UsbEnabled: Boolean = true,
+    val esp32UsbEnabled: Boolean = false,
     val esp32MqttEnabled: Boolean = false,
     val esp32Broker: String = "tcp://broker.hivemq.com:1883",
     val esp32Topic: String = "skyward/esp32/#",
@@ -116,7 +116,7 @@ data class Settings(
      * Sub-GHz sweeps on a wired board whose firmware has a CC1101. Off, no sub-GHz command is
      * sent and no carrier is logged; the board is otherwise polled exactly as before.
      */
-    val subGhzEnabled: Boolean = true,
+    val subGhzEnabled: Boolean = false,
     /**
      * The sub-GHz sweep command, because the verb differs between GhostESP builds and Marauder
      * revisions and there is no way to ask a firmware which one it wants.
@@ -148,6 +148,14 @@ data class Settings(
     /** WiGLE account API name and token, used only by the CSV upload button. */
     val wigleName: String = "",
     val wigleToken: String = "",
+    /**
+     * Whether the device switches have already been put back to off once for this install.
+     *
+     * A file written before the quiet start still says `on` for the aircraft feed, the boards and
+     * sub-GHz, so the store flips them once and records that it did. After that the switches are
+     * the user's again.
+     */
+    val quietStartApplied: Boolean = false,
 )
 
 /**
@@ -161,7 +169,38 @@ const val LOG_RADIUS_KM: Double = 150.0
 
 class SettingsStore(private val store: FileStore) {
     private val file = "settings_v1.json"
-    private val _state = MutableStateFlow(store.read<Settings>(file) ?: Settings())
+    private val _state = MutableStateFlow(quietFirstLoad())
+
+    /**
+     * The stored settings, with every device and feed switched off the first time this build
+     * reads them.
+     *
+     * The app used to open with the aircraft feed, the wired and MQTT boards, sub-GHz and the
+     * peer link already running. The start state is quiet now, and a file saved by that build
+     * still holds `on` for those switches, so they are flipped once and the fact recorded.
+     *
+     * The GPS receiver is deliberately left alone: with no fix nothing on this map has a place,
+     * so the input that gives every other one a position stays on.
+     */
+    private fun quietFirstLoad(): Settings {
+        val stored = store.read<Settings>(file) ?: Settings()
+        if (stored.quietStartApplied) return stored
+        val quiet = stored.copy(
+            aircraftEnabled = false,
+            meshMqttEnabled = false,
+            meshCoreEnabled = false,
+            esp32Enabled = false,
+            esp32UsbEnabled = false,
+            esp32MqttEnabled = false,
+            subGhzEnabled = false,
+            sdrEnabled = false,
+            peerEnabled = false,
+            voiceEnabled = false,
+            quietStartApplied = true,
+        )
+        store.write(file, quiet)
+        return quiet
+    }
 
     val state: StateFlow<Settings> = _state
     val current: Settings get() = _state.value

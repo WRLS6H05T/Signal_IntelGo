@@ -279,9 +279,14 @@ class UsbBoards(private val context: Context) {
     @Volatile
     var onChange: ((List<Board>) -> Unit)? = null
 
-    /** Called with each sweep a board finishes, so its findings can join the RF tables. */
+    /**
+     * Called with each sweep a board finishes, so its findings can join the RF tables.
+     *
+     * The board's key travels with it: two boards can be wired at once, and each board's findings
+     * belong at that board's own fix rather than at whichever one answered first.
+     */
     @Volatile
-    var onSweep: ((Esp32Console.Sweep) -> Unit)? = null
+    var onSweep: ((String, Esp32Console.Sweep) -> Unit)? = null
 
     /**
      * The sub-GHz receive command, or null when that radio is switched off.
@@ -311,16 +316,21 @@ class UsbBoards(private val context: Context) {
     private val attached = ConcurrentHashMap<Int, UsbDevice>()
 
     /**
-     * One cable, one conversation.
+     * One cable, one conversation - per cable.
      *
      * Probing and polling both open the same serial port and write commands to it, so if they
      * ran at the same time the board would see two interleaved command streams and answer
-     * neither. This lock makes the port exclusive between them. It is deliberately the only
-     * serialisation in the app: BLE boards never touch the port, so any number of them can
-     * report while a wired board is being polled, and the peer link is a network socket that
-     * has nothing to share with a USB endpoint.
+     * neither. This lock is what keeps one port exclusive between them.
+     *
+     * It is per device rather than one lock for the whole app, because a dual-ESP32 board is two
+     * devices with a port each: a single lock made the second chip wait for the first one's poll,
+     * and since a poll runs straight into the next one it never got a turn at all. Two ports have
+     * nothing in common, so they now run side by side.
      */
-    private val portLock = ReentrantLock()
+    private val portLocks = ConcurrentHashMap<Int, ReentrantLock>()
+
+    private fun lockFor(deviceId: Int): ReentrantLock =
+        portLocks.getOrPut(deviceId) { ReentrantLock() }
 
     private val probing = ConcurrentHashMap.newKeySet<Int>()
 
@@ -475,6 +485,7 @@ class UsbBoards(private val context: Context) {
         probing.remove(deviceId)
         manual.remove(deviceId)
         attached.remove(deviceId)
+        portLocks.remove(deviceId)
         publish()
         // The unplugged board's poller calls pump() from its own finally block as well; doing it
         // here means the next board takes the cable immediately rather than a cycle later.
@@ -506,10 +517,11 @@ class UsbBoards(private val context: Context) {
         }
         val (iface, inEp, outEp) = port
         // Wait for a poll to finish rather than opening a second session on the same port.
-        portLock.lock()
+        val lock = lockFor(device.deviceId)
+        lock.lock()
         val conn = runCatching { mgr.openDevice(device) }.getOrNull()
         if (conn == null) {
-            portLock.unlock()
+            lock.unlock()
             probing.remove(device.deviceId)
             upsert(device, UsbBoardMatch.Hit(BoardFamily.ESP32, ""), "")
             return
@@ -536,15 +548,15 @@ class UsbBoards(private val context: Context) {
             runCatching { conn.releaseInterface(iface) }
             runCatching { conn.close() }
             probing.remove(device.deviceId)
-            portLock.unlock()
+            lock.unlock()
         }
         val dual = dualPortPresent(device)
         val hit = UsbBoardMatch.classify(text, dual, describe(device))
             ?: UsbBoardMatch.Hit(BoardFamily.ESP32, "")
         upsert(device, hit, "", text)
         // Identification is not the end of the conversation: the same console is the board's
-        // only channel for sweeps and its own GPS, so it is polled for as long as it is wired -
-        // one board at a time, because they all share that one console.
+        // only channel for sweeps and its own GPS, so it is polled for as long as it is wired.
+        // Every wired board is polled: a dual-ESP32 board is two ports, and both report.
         pump()
     }
 
@@ -555,18 +567,24 @@ class UsbBoards(private val context: Context) {
      * whatever came back into the board's [Board.reading]. Re-opening rather than holding the
      * port keeps a stuck read from wedging the board for the rest of the session.
      */
-    /** Starts the first board that is waiting, and only when no other board holds the link. */
+    /**
+     * Starts a poller for every board that is waiting.
+     *
+     * One at a time was a consequence of the single port lock, not a decision about the boards: a
+     * dual-ESP32 board is two ports, and holding the second chip until the first one's poll ended
+     * meant it was never read at all. Each board has its own poller and its own lock now.
+     */
     private fun pump() {
-        if (polling.isNotEmpty()) return
-        val next = devices.values.sortedBy { it.attachedAt }
-            .firstOrNull { it.deviceId !in polling && it.deviceId !in manual } ?: return
-        val device = attached[next.deviceId] ?: return
-        startPolling(device, next.family)
+        val waiting = devices.values.sortedBy { it.attachedAt }
+            .filter { it.deviceId !in polling && it.deviceId !in manual }
+        for (b in waiting) {
+            val device = attached[b.deviceId] ?: continue
+            startPolling(device, b.family)
+        }
     }
 
     private fun startPolling(device: UsbDevice, family: BoardFamily) {
         val id = device.deviceId
-        if (polling.isNotEmpty() && id !in polling) return
         if (!polling.add(id)) return
         devices[id]?.let { devices[id] = it.copy(active = true) }
         publish()
@@ -618,7 +636,7 @@ class UsbBoards(private val context: Context) {
                                 raw = text.replace('\n', ' ').trim().take(160),
                             )
                             publish()
-                            if (!sweep.isEmpty) onSweep?.invoke(sweep)
+                            if (!sweep.isEmpty) onSweep?.invoke(board.key, sweep)
                         }
                         Thread.sleep(POLL_GAP_MS)
                     }
@@ -641,7 +659,8 @@ class UsbBoards(private val context: Context) {
     private fun poll(device: UsbDevice, family: BoardFamily): String {
         // Skipped rather than queued: a probe is holding the port, and the next sweep is a few
         // seconds away. Two sessions on one console would interleave their commands.
-        if (!portLock.tryLock()) return ""
+        val lock = lockFor(device.deviceId)
+        if (!lock.tryLock()) return ""
         var conn: UsbDeviceConnection? = null
         var iface: UsbInterface? = null
         try {
@@ -674,7 +693,7 @@ class UsbBoards(private val context: Context) {
         } finally {
             iface?.let { i -> conn?.let { c -> runCatching { c.releaseInterface(i) } } }
             conn?.let { c -> runCatching { c.close() } }
-            portLock.unlock()
+            lock.unlock()
         }
     }
 
@@ -882,7 +901,8 @@ class UsbBoards(private val context: Context) {
         if (!mgr.hasPermission(device)) return null
         manual.add(deviceId)
         polling.remove(deviceId)
-        if (!portLock.tryLock(9, TimeUnit.SECONDS)) {
+        val lock = lockFor(deviceId)
+        if (!lock.tryLock(9, TimeUnit.SECONDS)) {
             manual.remove(deviceId)
             pump()
             return null
@@ -907,7 +927,7 @@ class UsbBoards(private val context: Context) {
             CrashLog.recordQuiet(context, "usb-session", t)
             return null
         } finally {
-            portLock.unlock()
+            lock.unlock()
             if (session == null) {
                 manual.remove(deviceId)
                 pump()

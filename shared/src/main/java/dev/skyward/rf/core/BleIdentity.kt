@@ -52,11 +52,24 @@ enum class BleKind(val label: String) {
                 "thermo", "glucose", "oximeter", "pulse", "blood", "scale", "medical", "hotcold",
                 "dexcom", "omnipod",
             ),
-            VEHICLE to listOf("tesla", "obd", "carplay", "android auto", "vehicle", "scooter", "bike"),
+            VEHICLE to listOf(
+                "tesla", "obd", "carplay", "android auto", "vehicle", "scooter", "bike",
+                // Marques, because a car advertises its infotainment or its phone-as-key under
+                // the make's own name. `kia` is left out deliberately: it is inside `nokia`.
+                // `audi ` and ` audi`, not `audi`: the bare word is inside `audio`.
+                "audi ", " audi", "bmw", "mercedes", "benz", "toyota", "honda", "ford",
+                "chevrolet",
+                "nissan", "volvo", "porsche", "volkswagen", "subaru", "mazda", "jeep", "lexus",
+                "hyundai", "renault", "peugeot", "jaguar", "land rover", "skoda", "opel",
+                "citroen", "seat ",
+            ),
             NETWORK to listOf("router", "gateway", "access point", "mesh", "extender", "wifi"),
             MEDIA to listOf("tv", "roku", "chromecast", "fire tv", "firetv", "shield", "projector"),
             COMPUTER to listOf("macbook", "laptop", "thinkpad", "surface", "desktop", "imac", "pc-"),
-            PHONE to listOf("iphone", "pixel", "galaxy", "sm-g", "redmi", "oneplus", "moto ", "phone"),
+            PHONE to listOf(
+                "iphone", "pixel", "galaxy", "sm-g", "sm-a", "sm-s", "redmi", "oneplus", "moto ",
+                "phone", "xiaomi", "huawei", "honor", "oppo", "vivo", "realme", "nothing phone",
+            ),
         )
 
         /** The category an advertiser's name claims, or [UNKNOWN] when it claims nothing. */
