@@ -130,7 +130,9 @@ data class Settings(
     /** Tuned centre for the dongle, in MHz. Ignored below 24 MHz or above 1766 MHz. */
     val sdrCenterMhz: Double = 433.92,
     /** Which GPIO the board's GPS module transmits on, set from the in-app serial terminal. */
-    val espGpsPin: Int = 4,
+    // GPIO8: where the C3 rig's GPS module is wired. A board with the module elsewhere is set
+    // with `gpspin` from the ESP terminal, which saves the pin on the board itself.
+    val espGpsPin: Int = 8,
     /** The GPS module's own rate, which is not the console's: 9600 is the usual NMEA default. */
     val espGpsBaud: Int = 9600,
     /** Share scans and GPS with a second phone on the same Wi-Fi or hotspot. */

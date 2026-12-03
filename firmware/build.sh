@@ -6,6 +6,7 @@
 #   firmware/build.sh            both chips
 #   firmware/build.sh c3         one chip
 #   firmware/build.sh c3-ble     the C3 image with Wi-Fi compiled out (BLE sweeps only)
+#   firmware/build.sh c5-radio   the C5 image that is only a radio, for the two-chip rig
 #
 # Needs an ESP-IDF checkout on IDF_PATH (v5.5 or newer; the C5 and its band mode arrived there)
 # with the toolchain for the target installed:
@@ -53,7 +54,8 @@ for chip in "${targets[@]}"; do
     c3) target="esp32c3"; merged="esp32c3.bin" ;;
     c3-ble) target="esp32c3"; merged="esp32c3-ble.bin"; extra=(-D "SENSOR_BLE_ONLY=1") ;;
     c5) target="esp32c5"; merged="esp32c5.bin" ;;
-    *) echo "unknown chip: $chip (expected c3, c3-ble or c5)" >&2; exit 2 ;;
+    c5-radio) target="esp32c5"; merged="esp32c5-radio.bin"; extra=(-D "SENSOR_REMOTE_RADIO=1") ;;
+    *) echo "unknown chip: $chip (expected c3, c3-ble, c5 or c5-radio)" >&2; exit 2 ;;
   esac
 
   echo "== $chip ($target)"
@@ -77,7 +79,7 @@ done
 python - "$out" "$here" <<'PY'
 import hashlib, json, os, sys, datetime
 out, here = sys.argv[1], sys.argv[2]
-manifest = {"version": "1.3.0", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
+manifest = {"version": "1.4.0", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
 for chip, name in (("c3", "esp32c3.bin"), ("c3-ble", "esp32c3-ble.bin"), ("c5", "esp32c5.bin")):
     path = os.path.join(out, name)
     if not os.path.exists(path):

@@ -27,6 +27,7 @@
  *     stopscan             acknowledged; this firmware sweeps on demand, so nothing is running
  *     gps                  one fix report
  *     gpspin <n>           which GPIO the GPS module's TX is wired to
+     linkpins <rx> <tx>   the two wires to the second chip, if the pair is swapped
  *     gpsbaud <n>          the GPS module's baud rate
  *     save                 write the pin and baud to NVS (they are also saved on change)
  *     reboot               restart the board
@@ -85,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.3.0";
+static const char *FW_VERSION = "1.4.0";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -114,6 +115,50 @@ static const char *CHIP_NAME = "esp32";
 #ifndef SENSOR_BLE_ONLY
 #define SENSOR_BLE_ONLY 0
 #endif
+
+/**
+ * True on the image that is a radio and nothing else: the second chip of the two-chip rig.
+ *
+ * It has no GPS and no interest in BLE of its own. Its job is to sweep its bands and hand every
+ * network to the board the cable is plugged into.
+ */
+#ifndef SENSOR_REMOTE_RADIO
+#define SENSOR_REMOTE_RADIO 0
+#endif
+
+// ---------------------------------------------------------------- board wiring
+
+// The GPS module's TX, until NVS says otherwise. The rig puts it on GPIO8 of the C3; a board with
+// no module keeps the old pin, which costs nothing because nothing is wired to it there.
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define DEFAULT_GPS_PIN 8
+#else
+#define DEFAULT_GPS_PIN 4
+#endif
+
+// The two wires to the other chip. Each board listens on LINK_RX_PIN and talks on LINK_TX_PIN, so
+// the pair crosses between them: the C3 reads GPIO3 and drives GPIO2, the second chip reads GPIO3
+// and answers on GPIO4. Both are strapping pads on a C3, and a UART idling high is the state those
+// pads want at boot - which is also why a link that stays silent after flashing usually has its
+// two wires swapped. `linkpins` swaps them from the console without a rebuild.
+#ifndef LINK_RX_PIN
+#if SENSOR_REMOTE_RADIO
+#define LINK_RX_PIN 3
+#define LINK_TX_PIN 4
+#else
+#define LINK_RX_PIN 3
+#define LINK_TX_PIN 2
+#endif
+#endif
+
+static const int LINK_BAUD = 115200;
+
+// Three heartbeats at two seconds each: a wire silent this long is not a quiet band.
+static const unsigned long LINK_STALE_MS = 6000;
+
+// How often the radio-only image sweeps both bands. A car covers a street between passes, and any
+// faster has the main board printing instead of listening.
+static const unsigned long REMOTE_SCAN_MS = 5000;
 
 // How many findings one sweep lists. The app reads at most 8 000 characters per poll, roughly a
 // hundred of these lines, and the whole sweep is still counted when the listing has to stop - so
@@ -225,7 +270,7 @@ static void prefsPut(const char *key, int value) {
 
 // ---------------------------------------------------------------- GPS
 
-static int gpsPin = 4;
+static int gpsPin = DEFAULT_GPS_PIN;
 static int gpsBaud = 9600;
 static bool gpsReady = false;
 
@@ -372,7 +417,9 @@ static void printFix() {
 
 // ---------------------------------------------------------------- Wi-Fi
 
-#if !SENSOR_BLE_ONLY
+// The network table is not part of the Wi-Fi half. A board with its own radio compiled out still
+// lists what the second chip heard over the link, under the same cap and in the same lines, so the
+// table and its printer stay here and only the scanning sits behind the guard.
 
 struct ApEntry {
   char bssid[18];
@@ -404,6 +451,18 @@ static void onWifiEvent(void *arg, esp_event_base_t base, int32_t id, void *data
  * whatever happened to be scanned last.
  */
 static void apRemember(const char *bssid, const char *ssid, size_t ssidLen, int rssi, int ch) {
+  // One network, one line. The second chip sweeps its two bands as separate passes, and a pass
+  // whose band the radio refused reports the band it was already in, so without this the listing
+  // carries every nearby network twice and the app logs each of them.
+  for (int i = 0; i < apTopCount; i++) {
+    if (strcmp(apTop[i].bssid, bssid) == 0) {
+      if (rssi <= apTop[i].rssi) return;  // heard again, no louder: the first reading stands
+      // Louder: drop the old row and fall through, so the new reading lands in its sorted place.
+      for (int j = i; j + 1 < apTopCount; j++) apTop[j] = apTop[j + 1];
+      apTopCount--;
+      break;
+    }
+  }
   int at = 0;
   while (at < apTopCount && apTop[at].rssi >= rssi) at++;
   if (at >= MAX_AP_LINES) return;
@@ -415,6 +474,142 @@ static void apRemember(const char *bssid, const char *ssid, size_t ssidLen, int 
   apTop[at].ch = ch;
   if (apTopCount < MAX_AP_LINES) apTopCount++;
 }
+
+/** The listing, in the shape the app parses: the count, then one line per network. */
+static void apPrint(int total) {
+  say("APs found: %d\r\n", total);
+  for (int i = 0; i < apTopCount; i++) {
+    // A hidden network has no name to print; the address and the channel are the finding.
+    if (apTop[i].ssid[0] != '\0') {
+      say("AP %s RSSI %d CH %d SSID=%s\r\n", apTop[i].bssid, apTop[i].rssi, apTop[i].ch,
+          apTop[i].ssid);
+    } else {
+      say("AP %s RSSI %d CH %d\r\n", apTop[i].bssid, apTop[i].rssi, apTop[i].ch);
+    }
+  }
+  if (total > apTopCount) say("; %d more not listed\r\n", total - apTopCount);
+}
+
+// ---------------------------------------------------------------- link (the second radio)
+//
+// The rig is two chips: this one owns the console, the GPS and the cable, and the second one owns
+// nothing but its radio, wired to this board by two wires. Those two wires are a UART, and the
+// words on it are the console's own, so the app needs to learn nothing: the second chip sends
+// `A <bssid> <rssi> <ch> <ssid>` lines, they go into the same table this board fills from its own
+// scan, and the next listing prints both sets of networks under this board's fix. An `H` every two
+// seconds says the wire is alive, which is what lets `status` tell a quiet band from a deaf link.
+//
+// Nothing here allocates: one line buffer, reused, because this is the board with the least to
+// spare.
+
+static int linkRxPin = LINK_RX_PIN;
+static int linkTxPin = LINK_TX_PIN;
+static bool linkReady = false;
+static unsigned long linkLastHeard = 0;
+static int linkPeerAps = 0;
+static char linkLine[160];
+static size_t linkLen = 0;
+
+static void consolePump();
+
+/** One line down the wire. The other chip is the only reader, so a full UART is not waited on. */
+static void linkSend(const char *fmt, ...) {
+  if (!linkReady) return;
+  char line[160];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  if (n <= 0) return;
+  size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+  uart_write_bytes(UART_NUM_0, line, len);
+}
+
+static void linkBegin() {
+  if (linkReady) {
+    uart_driver_delete(UART_NUM_0);
+    linkReady = false;
+  }
+  uart_config_t cfg = {};
+  cfg.baud_rate = LINK_BAUD;
+  cfg.data_bits = UART_DATA_8_BITS;
+  cfg.parity = UART_PARITY_DISABLE;
+  cfg.stop_bits = UART_STOP_BITS_1;
+  cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+  cfg.source_clk = UART_SCLK_DEFAULT;
+  // A transmit buffer as well as a receive one: this board answers the second chip as well as
+  // listening to it.
+  if (uart_driver_install(UART_NUM_0, 2048, 1024, 0, nullptr, 0) != ESP_OK) return;
+  if (uart_param_config(UART_NUM_0, &cfg) != ESP_OK) return;
+  if (uart_set_pin(UART_NUM_0, linkTxPin, linkRxPin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) !=
+      ESP_OK) {
+    return;
+  }
+  linkReady = true;
+}
+
+/** One line from the other chip. Anything arriving at all is proof of life. */
+static void linkHandleLine(char *line) {
+  linkLastHeard = nowMs();
+  if (line[0] != 'A') return;
+  char *save = nullptr;
+  char *bssid = strtok_r(line + 1, " ", &save);
+  char *rssi = strtok_r(nullptr, " ", &save);
+  char *ch = strtok_r(nullptr, " ", &save);
+  if (bssid == nullptr || rssi == nullptr || ch == nullptr) return;
+  // The SSID is the rest of the line, spaces and all: it is the last field, so it needs no
+  // quoting and a name with a space in it arrives whole.
+  const char *ssid = save;
+  if (ssid != nullptr) {
+    while (*ssid == ' ') ssid++;
+  }
+  apRemember(bssid, ssid != nullptr ? ssid : "", ssid != nullptr ? strlen(ssid) : 0, atoi(rssi),
+             atoi(ch));
+  linkPeerAps++;
+}
+
+static void linkPump() {
+  if (!linkReady) return;
+  uint8_t buf[64];
+  int n;
+  while ((n = uart_read_bytes(UART_NUM_0, buf, sizeof(buf), 0)) > 0) {
+    for (int i = 0; i < n; i++) {
+      char c = (char)buf[i];
+      if (c == '\r') continue;
+      if (c == '\n') {
+        linkLine[linkLen] = '\0';
+        if (linkLen > 0) linkHandleLine(linkLine);
+        linkLen = 0;
+        continue;
+      }
+      // An overlong line is dropped rather than printed in pieces: half a BSSID is a worse finding
+      // than none, and the next sweep sends it again in a few seconds.
+      if (linkLen + 1 < sizeof(linkLine)) {
+        linkLine[linkLen++] = c;
+      } else {
+        linkLen = 0;
+      }
+    }
+  }
+}
+
+/** What `status` says about the wire, in the terms a rig is debugged with. */
+static void printLink() {
+  if (!linkReady) {
+    say("link: off\r\n");
+    return;
+  }
+  unsigned long now = nowMs();
+  if (linkLastHeard == 0) {
+    say("link: silent (rx %d tx %d)\r\n", linkRxPin, linkTxPin);
+  } else if (now - linkLastHeard > LINK_STALE_MS) {
+    say("link: lost %lus (rx %d tx %d)\r\n", (now - linkLastHeard) / 1000UL, linkRxPin, linkTxPin);
+  } else {
+    say("link: ok, %d aps (rx %d tx %d)\r\n", linkPeerAps, linkRxPin, linkTxPin);
+  }
+}
+
+#if !SENSOR_BLE_ONLY
 
 #if SENSOR_DUAL_BAND
 /**
@@ -494,6 +689,9 @@ static bool wifiBandScan(bool list, int &total) {
 static bool advActive();
 #endif
 static void advRestart(bool force);
+#if SENSOR_REMOTE_RADIO
+static void remoteLoop();
+#endif
 
 /**
  * A sweep, and on a C5 one pass per band.
@@ -505,11 +703,12 @@ static void advRestart(bool force);
  */
 static int wifiSweep(bool list) {
 #if SENSOR_BLE_ONLY
-  // A poll that has not read the banner yet still asks for an AP sweep. Answering with a count
-  // would be a number nothing measured, so the verb says what this build is instead.
-  wifiCount = 0;
-  if (list) say("scan: BLE only\r\n");
-  return 0;
+  // This build has no Wi-Fi radio of its own, so a sweep is the second chip's findings. They are
+  // printed under this board's fix, which is what the app reads from a board carrying both bands:
+  // the radio is on the other end of the wire, the position is this board's.
+  if (!list) return linkPeerAps;
+  apPrint(linkPeerAps);
+  return linkPeerAps;
 #else
   if (list) apTopCount = 0;
   int total = 0;
@@ -536,20 +735,94 @@ static int wifiSweep(bool list) {
   wifiCount = total;
   if (!list) return total;
 
-  say("APs found: %d\r\n", total);
-  for (int i = 0; i < apTopCount; i++) {
-    // A hidden network has no name to print; the address and the channel are the finding.
-    if (apTop[i].ssid[0] != '\0') {
-      say("AP %s RSSI %d CH %d SSID=%s\r\n", apTop[i].bssid, apTop[i].rssi, apTop[i].ch,
-          apTop[i].ssid);
-    } else {
-      say("AP %s RSSI %d CH %d\r\n", apTop[i].bssid, apTop[i].rssi, apTop[i].ch);
-    }
-  }
-  if (total > apTopCount) say("; %d more not listed\r\n", total - apTopCount);
+  apPrint(total);
   return total;
 #endif  // SENSOR_BLE_ONLY
 }
+
+#if SENSOR_REMOTE_RADIO
+// ---------------------------------------------------------------- radio only (the second chip)
+//
+// This image is the rig's second radio: it sweeps both bands, sends every network down the link in
+// the main board's own line shape, and heartbeats so that board can tell a quiet band from a dead
+// wire. Its console still answers, for when it is on a cable on a bench.
+
+/** One pass over the band the radio is in; everything it hears goes down the wire, one line each. */
+static bool remoteBandScan() {
+  wifi_scan_config_t scan = {};
+  scan.channel = 0;
+  scan.show_hidden = true;
+  scan.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+  scan.scan_time.active.min = 80;
+  scan.scan_time.active.max = 240;
+  xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
+  if (esp_wifi_scan_start(&scan, false) != ESP_OK) return false;
+  EventBits_t done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
+                                         pdMS_TO_TICKS(WIFI_SCAN_DEADLINE_MS));
+  if ((done & SCAN_DONE_BIT) == 0) {
+    esp_wifi_scan_stop();
+    esp_wifi_clear_ap_list();
+    return false;
+  }
+  uint16_t found = 0;
+  if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) {
+    esp_wifi_clear_ap_list();
+    return false;
+  }
+  wifi_ap_record_t *records = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * (size_t)found);
+  if (records != nullptr) {
+    uint16_t got = found;
+    if (esp_wifi_scan_get_ap_records(&got, records) == ESP_OK) {
+      for (int i = 0; i < got; i++) {
+        char bssid[18];
+        snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X", records[i].bssid[0],
+                 records[i].bssid[1], records[i].bssid[2], records[i].bssid[3],
+                 records[i].bssid[4], records[i].bssid[5]);
+        char ssid[33];
+        copyText(ssid, sizeof(ssid), (const char *)records[i].ssid,
+                 strnlen((const char *)records[i].ssid, sizeof(records[i].ssid)));
+        if (ssid[0] != '\0') {
+          linkSend("A %s %d %d %s\n", bssid, records[i].rssi, records[i].primary, ssid);
+        } else {
+          linkSend("A %s %d %d\n", bssid, records[i].rssi, records[i].primary);
+        }
+      }
+      say("APs found: %d\r\n", (int)got);
+    }
+    free(records);
+  }
+  esp_wifi_clear_ap_list();
+  return true;
+}
+
+static void remoteLoop() {
+  unsigned long lastScan = 0;
+  unsigned long lastBeat = 0;
+  while (true) {
+    unsigned long now = nowMs();
+    if (lastBeat == 0 || now - lastBeat >= 2000) {
+      lastBeat = now;
+      linkSend("H\n");
+    }
+    if (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS) {
+      lastScan = now;
+#if SENSOR_DUAL_BAND
+      bandSelect(WIFI_BAND_MODE_2G_ONLY);
+      remoteBandScan();
+      bandSelect(WIFI_BAND_MODE_5G_ONLY);
+      remoteBandScan();
+      // Back to 2.4 GHz, which is where the next pass expects the radio.
+      bandSelect(WIFI_BAND_MODE_2G_ONLY);
+#else
+      remoteBandScan();
+#endif
+    }
+    // A cable still works: the console verbs are how this chip is checked on a bench.
+    consolePump();
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+#endif  // SENSOR_REMOTE_RADIO
 
 // ---------------------------------------------------------------- BLE
 
@@ -922,17 +1195,20 @@ static void printStatus() {
   say("BLE devices: %d\r\n", bleCount);
   printFix();
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+  printLink();
 }
 
 static void printHelp() {
   say("%s v%s esp32 (%s)\r\n", FW_TAG, FW_VERSION, CHIP_NAME);
   say("commands: help status gps scan scanap blescan bledetect stopscan gpspin <n> gpsbaud <n> "
-      "save reboot\r\n");
+      "linkpins <rx> <tx> save reboot\r\n");
 }
 
 static void saveConfig() {
   prefsPut("gpspin", gpsPin);
   prefsPut("gpsbaud", gpsBaud);
+  prefsPut("linkrx", linkRxPin);
+  prefsPut("linktx", linkTxPin);
 }
 
 static bool equalsIgnoreCase(const char *a, const char *b) {
@@ -1011,6 +1287,25 @@ static void handleConsole(char *line) {
     gpsBegin();
     saveConfig();
     say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+  } else if (equalsIgnoreCase(verb, "linkpins")) {
+    // Two numbers, in the order this board reads them: rx then tx. A link that stays silent after
+    // flashing is usually the two wires swapped, and this swaps them without a rebuild.
+    int rx = -1;
+    int tx = -1;
+    if (arg != nullptr) {
+      rx = atoi(arg);
+      const char *sp = strchr(arg, ' ');
+      if (sp != nullptr) tx = atoi(sp + 1);
+    }
+    if (rx < 0 || tx < 0 || rx > 48 || tx > 48 || rx == tx) {
+      say("link pins: rx %d tx %d (give linkpins <rx> <tx>)\r\n", linkRxPin, linkTxPin);
+      return;
+    }
+    linkRxPin = rx;
+    linkTxPin = tx;
+    linkBegin();
+    saveConfig();
+    printLink();
   } else if (equalsIgnoreCase(verb, "save")) {
     saveConfig();
     say("saved: pin %d baud %d\r\n", gpsPin, gpsBaud);
@@ -1132,9 +1427,22 @@ extern "C" void app_main(void) {
   // A pin saved by an older build, or for a different board, must not be trusted at boot: a UART
   // started on a USB or flash pad leaves the console deaf, which looks the same as a board that
   // cannot stay up. Out-of-range values fall back instead of being applied.
-  if (gpsPin < 0 || gpsPin > 48 || gpsPin == 20 || gpsPin == 21) gpsPin = 4;
+  if (gpsPin < 0 || gpsPin > 48 || gpsPin == 20 || gpsPin == 21) gpsPin = DEFAULT_GPS_PIN;
   if (gpsBaud < 1200 || gpsBaud > 921600) gpsBaud = 9600;
+#if SENSOR_REMOTE_RADIO
+  // The GPS in this rig is on the main board; starting its UART here would drive pads wired to
+  // nothing on this chip.
+#else
   gpsBegin();
+#endif
+  linkRxPin = prefsGet("linkrx", linkRxPin);
+  linkTxPin = prefsGet("linktx", linkTxPin);
+  if (linkRxPin < 0 || linkRxPin > 48 || linkTxPin < 0 || linkTxPin > 48 ||
+      linkRxPin == linkTxPin) {
+    linkRxPin = LINK_RX_PIN;
+    linkTxPin = LINK_TX_PIN;
+  }
+  linkBegin();
 
   uint8_t mac[6] = {};
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -1142,6 +1450,14 @@ extern "C" void app_main(void) {
            (unsigned)((mac[4] << 8) | mac[5]));
 
   wifiBegin();
+
+#if SENSOR_REMOTE_RADIO
+  // The second chip's whole life: sweep both bands, hand the findings down the wire, say it is up.
+  say("link: radio only (rx %d tx %d)\r\n", linkRxPin, linkTxPin);
+  say("ready\r\n");
+  remoteLoop();
+#endif
+
   discDone = xSemaphoreCreateBinary();
   bleBegin();
 
@@ -1155,6 +1471,9 @@ extern "C" void app_main(void) {
   while (true) {
     consolePump();
     gpsPump();
+    // The other chip's findings join the table between one line of this board's own work and the
+    // next, so every listing carries both radios.
+    linkPump();
 
     unsigned long now = nowMs();
 

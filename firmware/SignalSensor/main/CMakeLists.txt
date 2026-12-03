@@ -8,3 +8,9 @@ idf_component_register(SRCS "main.cpp"
 if(SENSOR_BLE_ONLY)
   target_compile_definitions(${COMPONENT_LIB} PRIVATE SENSOR_BLE_ONLY=1)
 endif()
+
+# `firmware/build.sh c5-radio` passes -D SENSOR_REMOTE_RADIO=1: the image that is only a radio,
+# for the second chip of the two-chip rig.
+if(SENSOR_REMOTE_RADIO)
+  target_compile_definitions(${COMPONENT_LIB} PRIVATE SENSOR_REMOTE_RADIO=1)
+endif()
