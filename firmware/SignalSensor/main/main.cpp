@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.4.0";
+static const char *FW_VERSION = "1.4.3";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -191,6 +191,12 @@ static const int BLE_SCAN_MS = 2000;
 // way, and a blocked app_main stops pumping the console - the board then looks bricked instead of
 // out of range, which is exactly what a silent ESP32-C5 did.
 static const unsigned long WIFI_SCAN_DEADLINE_MS = 4500;
+
+// The 5 GHz pass needs its own, longer deadline. It carries many more channels than 2.4 GHz, and
+// the DFS ones may not be probed at all, so a single pass takes several times as long: measured on
+// this C5, 2.4 GHz finishes in about 2.3 s while 5 GHz is still running at 4.5 s. Cutting it off at
+// the 2.4 GHz deadline reports an empty band that was never scanned.
+static const unsigned long WIFI_SCAN_5G_DEADLINE_MS = 15000;
 
 // Marker before each blocking call: a board that stops answering names the sweep it died in
 // instead of just going quiet. Off by default, because every trace line is a line the app's
@@ -510,6 +516,10 @@ static int linkPeerAps = 0;
 static char linkLine[160];
 static size_t linkLen = 0;
 
+// Set while a console probe is using the radio: the radio-only loop sweeps on a timer, and a probe
+// racing it would either be refused or measure the loop's pass instead of its own.
+static volatile bool radioPaused = false;
+
 static void consolePump();
 
 /** One line down the wire. The other chip is the only reader, so a full UART is not waited on. */
@@ -630,6 +640,23 @@ static bool bandSelect(wifi_band_mode_t mode) {
 }
 #endif
 
+/**
+ * How long the pass for the band the radio is in gets.
+ *
+ * Only a board with a 5 GHz radio has two answers: that band takes about 9 s here against 2.3 s
+ * for 2.4 GHz, so a 5 GHz pass cut off at the 2.4 GHz deadline reports nothing while it is still
+ * scanning - which is what made the band look empty until it was measured.
+ */
+static unsigned long scanDeadline() {
+#if SENSOR_DUAL_BAND
+  wifi_band_mode_t now = WIFI_BAND_MODE_AUTO;
+  if (esp_wifi_get_band_mode(&now) == ESP_OK && now == WIFI_BAND_MODE_5G_ONLY) {
+    return WIFI_SCAN_5G_DEADLINE_MS;
+  }
+#endif
+  return WIFI_SCAN_DEADLINE_MS;
+}
+
 /** One pass over the band the radio is in. `total` carries across bands; the listing is shared. */
 static bool wifiBandScan(bool list, int &total) {
   TRACE("trace: scan call\r\n");
@@ -645,7 +672,7 @@ static bool wifiBandScan(bool list, int &total) {
     return false;
   }
   EventBits_t done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
-                                         pdMS_TO_TICKS(WIFI_SCAN_DEADLINE_MS));
+                                         pdMS_TO_TICKS(scanDeadline()));
   if ((done & SCAN_DONE_BIT) == 0) {
     // The radio refused to finish - a 5 GHz pass while the controller is busy is the usual
     // reason. Stop it and let the sweep carry on: an empty band is a finding, a wedged board is
@@ -681,6 +708,70 @@ static bool wifiBandScan(bool list, int &total) {
   // Frees whatever the driver still holds for this scan, so the next band starts clean.
   esp_wifi_clear_ap_list();
   return true;
+}
+
+/** The band the radio is in, named for the console. */
+static const char *bandName(wifi_band_mode_t mode) {
+  switch (mode) {
+    case WIFI_BAND_MODE_2G_ONLY:
+      return "2.4 GHz";
+    case WIFI_BAND_MODE_5G_ONLY:
+      return "5 GHz";
+    case WIFI_BAND_MODE_AUTO:
+      return "2.4 + 5 GHz";
+    default:
+      return "unknown";
+  }
+}
+
+/**
+ * Asks for one band and reports what the radio answered, then scans only that band.
+ *
+ * A return code of OK is not the same as the radio being there: a request while the controller is
+ * busy can be accepted and still leave the old band in place, so the mode is read back and the
+ * pass that follows is what the console sees. `band scan: 0 APs in 5 GHz` is then a real empty
+ * band; `asked 5 GHz -> rc ... now 2.4 GHz` is the switch being refused.
+ */
+static void bandProbe(wifi_band_mode_t wanted) {
+  wifi_band_mode_t before = WIFI_BAND_MODE_AUTO;
+  esp_err_t readBefore = esp_wifi_get_band_mode(&before);
+  esp_err_t err = esp_wifi_set_band_mode(wanted);
+  wifi_band_mode_t after = WIFI_BAND_MODE_AUTO;
+  esp_err_t readBack = esp_wifi_get_band_mode(&after);
+  say("band: was %s (%d), asked %s -> rc %d, now %s (%d)\r\n",
+      readBefore == ESP_OK ? bandName(before) : "?", (int)readBefore, bandName(wanted), (int)err,
+      readBack == ESP_OK ? bandName(after) : "?", (int)readBack);
+  // The scan's own outcome, not only its count. A pass that timed out also reports nothing, and
+  // "an empty band" and "a scan this deadline could not finish" are different answers: 5 GHz
+  // carries far more channels than 2.4, some of them DFS channels that may not be probed at all,
+  // so it is the band most likely to run past a deadline that 2.4 GHz never notices.
+  wifi_scan_config_t scan = {};
+  scan.channel = 0;
+  scan.show_hidden = true;
+  scan.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+  scan.scan_time.active.min = 80;
+  scan.scan_time.active.max = 240;
+  radioPaused = true;
+  xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
+  unsigned long started = nowMs();
+  esp_err_t start = esp_wifi_scan_start(&scan, false);
+  EventBits_t done = 0;
+  if (start == ESP_OK) {
+    unsigned long deadline = wanted == WIFI_BAND_MODE_5G_ONLY ? WIFI_SCAN_5G_DEADLINE_MS
+                                                              : WIFI_SCAN_DEADLINE_MS;
+    done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
+                               pdMS_TO_TICKS(deadline));
+    if ((done & SCAN_DONE_BIT) == 0) esp_wifi_scan_stop();
+  }
+  unsigned long took = nowMs() - started;
+  uint16_t found = 0;
+  bool complete = start == ESP_OK && (done & SCAN_DONE_BIT) != 0;
+  if (complete) esp_wifi_scan_get_ap_num(&found);
+  esp_wifi_clear_ap_list();
+  radioPaused = false;
+  say("band scan: start rc %d, completed %d after %lums, %d APs in %s\r\n", (int)start,
+      complete ? 1 : 0, took, (int)found,
+      readBack == ESP_OK ? bandName(after) : "the band the radio kept");
 }
 
 #endif  // !SENSOR_BLE_ONLY
@@ -758,7 +849,7 @@ static bool remoteBandScan() {
   xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
   if (esp_wifi_scan_start(&scan, false) != ESP_OK) return false;
   EventBits_t done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
-                                         pdMS_TO_TICKS(WIFI_SCAN_DEADLINE_MS));
+                                         pdMS_TO_TICKS(scanDeadline()));
   if ((done & SCAN_DONE_BIT) == 0) {
     esp_wifi_scan_stop();
     esp_wifi_clear_ap_list();
@@ -804,7 +895,7 @@ static void remoteLoop() {
       lastBeat = now;
       linkSend("H\n");
     }
-    if (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS) {
+    if (!radioPaused && (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS)) {
       lastScan = now;
 #if SENSOR_DUAL_BAND
       bandSelect(WIFI_BAND_MODE_2G_ONLY);
@@ -1201,7 +1292,7 @@ static void printStatus() {
 static void printHelp() {
   say("%s v%s esp32 (%s)\r\n", FW_TAG, FW_VERSION, CHIP_NAME);
   say("commands: help status gps scan scanap blescan bledetect stopscan gpspin <n> gpsbaud <n> "
-      "linkpins <rx> <tx> save reboot\r\n");
+      "linkpins <rx> <tx> band <2|5|auto> save reboot\r\n");
 }
 
 static void saveConfig() {
@@ -1287,6 +1378,22 @@ static void handleConsole(char *line) {
     gpsBegin();
     saveConfig();
     say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+  } else if (equalsIgnoreCase(verb, "band")) {
+#if SENSOR_DUAL_BAND && !SENSOR_BLE_ONLY
+    if (arg == nullptr) {
+      wifi_band_mode_t now = WIFI_BAND_MODE_AUTO;
+      esp_wifi_get_band_mode(&now);
+      say("band: %s (give band 2, band 5 or band auto)\r\n", bandName(now));
+    } else if (arg[0] == '5') {
+      bandProbe(WIFI_BAND_MODE_5G_ONLY);
+    } else if (arg[0] == '2') {
+      bandProbe(WIFI_BAND_MODE_2G_ONLY);
+    } else {
+      bandProbe(WIFI_BAND_MODE_AUTO);
+    }
+#else
+    say("band: this image has no radio to move\r\n");
+#endif
   } else if (equalsIgnoreCase(verb, "linkpins")) {
     // Two numbers, in the order this board reads them: rx then tx. A link that stays silent after
     // flashing is usually the two wires swapped, and this swaps them without a rebuild.
