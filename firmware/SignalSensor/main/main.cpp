@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.4.3";
+static const char *FW_VERSION = "1.4.9";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -153,8 +153,10 @@ static const char *CHIP_NAME = "esp32";
 
 static const int LINK_BAUD = 115200;
 
-// Three heartbeats at two seconds each: a wire silent this long is not a quiet band.
-static const unsigned long LINK_STALE_MS = 6000;
+// Long enough for the longest quiet stretch the far end can have: its loop sends a heartbeat at
+// the top of each pass and after every band, but one 5 GHz pass alone can hold it for nine
+// seconds, so a six-second window called a busy chip a dead wire.
+static const unsigned long LINK_STALE_MS = 20000;
 
 // How often the radio-only image sweeps both bands. A car covers a street between passes, and any
 // faster has the main board printing instead of listening.
@@ -513,12 +515,24 @@ static int linkTxPin = LINK_TX_PIN;
 static bool linkReady = false;
 static unsigned long linkLastHeard = 0;
 static int linkPeerAps = 0;
+// Counted on both ends: a link with nothing sent is a broken radio, a link with plenty sent and
+// nothing received is a broken wire, and the console has to be able to tell those apart.
+static unsigned long linkTxLines = 0;
+static unsigned long linkRxLines = 0;
+static unsigned long linkTxAttempts = 0;
+static int linkWriteRc = 0;
 static char linkLine[160];
 static size_t linkLen = 0;
 
 // Set while a console probe is using the radio: the radio-only loop sweeps on a timer, and a probe
 // racing it would either be refused or measure the loop's pass instead of its own.
 static volatile bool radioPaused = false;
+
+// A driver installed at boot has come up deaf on this board: the pins read as configured, the far
+// end keeps transmitting, and `status` says silent until the driver is installed again - which a
+// `linkpins` call does while running. So until the wire has said something, the link is re-armed
+// every few seconds; once a line arrives the driver is left alone.
+static unsigned long lastLinkArm = 0;
 
 static void consolePump();
 
@@ -532,7 +546,10 @@ static void linkSend(const char *fmt, ...) {
   va_end(ap);
   if (n <= 0) return;
   size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
-  uart_write_bytes(UART_NUM_0, line, len);
+  linkTxAttempts++;
+  int rc = uart_write_bytes(UART_NUM_0, line, len);
+  linkWriteRc = rc;
+  if (rc == (int)len) linkTxLines++;
 }
 
 static void linkBegin() {
@@ -561,6 +578,7 @@ static void linkBegin() {
 /** One line from the other chip. Anything arriving at all is proof of life. */
 static void linkHandleLine(char *line) {
   linkLastHeard = nowMs();
+  linkRxLines++;
   if (line[0] != 'A') return;
   char *save = nullptr;
   char *bssid = strtok_r(line + 1, " ", &save);
@@ -606,16 +624,20 @@ static void linkPump() {
 /** What `status` says about the wire, in the terms a rig is debugged with. */
 static void printLink() {
   if (!linkReady) {
-    say("link: off\r\n");
+    say("link: off (could not start the UART)\r\n");
     return;
   }
   unsigned long now = nowMs();
   if (linkLastHeard == 0) {
-    say("link: silent (rx %d tx %d)\r\n", linkRxPin, linkTxPin);
+    say("link: silent, rx 0 sent %lu/%lu rc %d installed %d (rx %d tx %d)\r\n", linkTxLines,
+        linkTxAttempts, linkWriteRc, (int)uart_is_driver_installed(UART_NUM_0), linkRxPin,
+        linkTxPin);
   } else if (now - linkLastHeard > LINK_STALE_MS) {
-    say("link: lost %lus (rx %d tx %d)\r\n", (now - linkLastHeard) / 1000UL, linkRxPin, linkTxPin);
+    say("link: lost %lus, heard %lu sent %lu (rx %d tx %d)\r\n", (now - linkLastHeard) / 1000UL,
+        linkRxLines, linkTxLines, linkRxPin, linkTxPin);
   } else {
-    say("link: ok, %d aps (rx %d tx %d)\r\n", linkPeerAps, linkRxPin, linkTxPin);
+    say("link: ok, %d aps, heard %lu sent %lu (rx %d tx %d)\r\n", linkPeerAps, linkRxLines,
+        linkTxLines, linkRxPin, linkTxPin);
   }
 }
 
@@ -900,8 +922,11 @@ static void remoteLoop() {
 #if SENSOR_DUAL_BAND
       bandSelect(WIFI_BAND_MODE_2G_ONLY);
       remoteBandScan();
+      // A beat between bands: a 5 GHz pass is long enough to look like a dead wire from the far end.
+      linkSend("H\n");
       bandSelect(WIFI_BAND_MODE_5G_ONLY);
       remoteBandScan();
+      linkSend("H\n");
       // Back to 2.4 GHz, which is where the next pass expects the radio.
       bandSelect(WIFI_BAND_MODE_2G_ONLY);
 #else
@@ -1292,7 +1317,7 @@ static void printStatus() {
 static void printHelp() {
   say("%s v%s esp32 (%s)\r\n", FW_TAG, FW_VERSION, CHIP_NAME);
   say("commands: help status gps scan scanap blescan bledetect stopscan gpspin <n> gpsbaud <n> "
-      "linkpins <rx> <tx> band <2|5|auto> save reboot\r\n");
+      "link linkpins <rx> <tx> band <2|5|auto> save reboot\r\n");
 }
 
 static void saveConfig() {
@@ -1378,6 +1403,8 @@ static void handleConsole(char *line) {
     gpsBegin();
     saveConfig();
     say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+  } else if (equalsIgnoreCase(verb, "link")) {
+    printLink();
   } else if (equalsIgnoreCase(verb, "band")) {
 #if SENSOR_DUAL_BAND && !SENSOR_BLE_ONLY
     if (arg == nullptr) {
@@ -1560,13 +1587,14 @@ extern "C" void app_main(void) {
 
 #if SENSOR_REMOTE_RADIO
   // The second chip's whole life: sweep both bands, hand the findings down the wire, say it is up.
-  say("link: radio only (rx %d tx %d)\r\n", linkRxPin, linkTxPin);
+  printLink();
   say("ready\r\n");
   remoteLoop();
 #endif
 
   discDone = xSemaphoreCreateBinary();
   bleBegin();
+ 
 
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
 #if SENSOR_BLE_ONLY
@@ -1581,6 +1609,10 @@ extern "C" void app_main(void) {
     // The other chip's findings join the table between one line of this board's own work and the
     // next, so every listing carries both radios.
     linkPump();
+    if (linkLastHeard == 0 && nowMs() - lastLinkArm >= 5000) {
+      lastLinkArm = nowMs();
+      linkBegin();
+    }
 
     unsigned long now = nowMs();
 
