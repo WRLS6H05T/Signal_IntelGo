@@ -141,28 +141,121 @@ object BleAddress {
  *
  * Every advertisement that carries manufacturer data names its company here, up front and in the
  * clear, which is why it is worth more than the address: a phone, a watch and a pair of earbuds all
- * hand out randomised addresses, and none of them can hide this field. The table is short for the
- * same reason as [BleVendor]'s - only identifiers checked against the SIG's assigned numbers.
+ * hand out randomised addresses, and none of them can hide this field.
  *
- * Apple, Google and Microsoft ship every kind of device off one identifier, so theirs name a vendor
- * and no kind; the service UUIDs decide for those.
+ * Every identifier below was read out of `company_identifiers.yaml` in the SIG's public
+ * assigned-numbers repository, and the comment on each line is that file's own name for it. A wrong
+ * identifier is worse than a missing one - it puts a real maker's name on a stranger's device - so
+ * nothing here is from memory: to add one, look it up and quote the entry.
+ *
+ * Not every maker's identifier can name a kind. Apple, Google, Microsoft, Samsung, Sony and Huawei
+ * ship every kind of device off one identifier, so theirs name a vendor and no kind; the name and
+ * the service UUIDs decide for those.
  */
 object BleCompany {
 
     private val byId: Map<Int, Pair<String, BleKind>> = mapOf(
+        // ---- platforms: one identifier, every kind of device ----
+        // Microsoft
         0x0006 to ("microsoft" to BleKind.COMPUTER),
+        // Apple, Inc.
         0x004C to ("apple" to BleKind.UNKNOWN),
+        // Google
         0x00E0 to ("google" to BleKind.UNKNOWN),
-        // Garmin International, Inc.
-        0x0087 to ("garmin" to BleKind.WEARABLE),
+        // Amazon.com Services LLC - Echo, Fire TV, Kindle.
+        0x0171 to ("amazon" to BleKind.UNKNOWN),
+
+        // ---- phones: the id names the maker, the name or services name the kind ----
+        // Nokia Mobile Phones
+        0x0001 to ("nokia" to BleKind.UNKNOWN),
+        // Motorola
+        0x0008 to ("motorola" to BleKind.UNKNOWN),
+        // Samsung Electronics Co. Ltd.
+        0x0075 to ("samsung" to BleKind.UNKNOWN),
+        // Sony Corporation - phones, TVs and headphones.
+        0x012D to ("sony" to BleKind.UNKNOWN),
+        // HUAWEI Technologies Co., Ltd.
+        0x027D to ("huawei" to BleKind.UNKNOWN),
+        // Xiaomi Inc.
+        0x038F to ("xiaomi" to BleKind.UNKNOWN),
+        // OnePlus Electronics (Shenzhen) Co., Ltd.
+        0x072F to ("oneplus" to BleKind.UNKNOWN),
+        // GuangDong Oppo Mobile Telecommunications Corp., Ltd.
+        0x079A to ("oppo" to BleKind.UNKNOWN),
+        // vivo Mobile Communication Co., Ltd.
+        0x0837 to ("vivo" to BleKind.UNKNOWN),
+        // Realme Chongqing Mobile Telecommunications Corp., Ltd.
+        0x08A4 to ("realme" to BleKind.UNKNOWN),
+        // HMD Global Oy - the Nokia phone licence.
+        0x0CC3 to ("hmd" to BleKind.UNKNOWN),
+
+        // ---- audio ----
         // Plantronics, Inc. - headsets.
         0x0055 to ("plantronics" to BleKind.AUDIO),
         // Harman International - JBL and Harman Kardon speakers and headphones.
         0x0057 to ("harman" to BleKind.AUDIO),
         // GN Hearing A/S - hearing instruments and the Jabra line.
         0x0089 to ("gn" to BleKind.AUDIO),
+        // Bose Corporation
+        0x009E to ("bose" to BleKind.AUDIO),
+        // Beats Electronics
+        0x00CC to ("beats" to BleKind.AUDIO),
+        // SENNHEISER electronic GmbH & Co. KG
+        0x0494 to ("sennheiser" to BleKind.AUDIO),
+        // Sonos Inc
+        0x05A7 to ("sonos" to BleKind.AUDIO),
+        // Skullcandy, Inc.
+        0x07C9 to ("skullcandy" to BleKind.AUDIO),
+        // Anker Innovations Limited - Soundcore audio, but power banks too, so no kind.
+        0x0CC2 to ("anker" to BleKind.UNKNOWN),
+
+        // ---- wearables and health ----
+        // Polar Electro OY
+        0x006B to ("polar" to BleKind.WEARABLE),
+        // Garmin International, Inc.
+        0x0087 to ("garmin" to BleKind.WEARABLE),
+        // Suunto Oy
+        0x009F to ("suunto" to BleKind.WEARABLE),
+        // Anhui Huami Information Technology Co., Ltd. - Amazfit.
+        0x0157 to ("huami" to BleKind.WEARABLE),
+        // Oura Health Oy
+        0x02B2 to ("oura" to BleKind.WEARABLE),
+        // Withings
+        0x03FF to ("withings" to BleKind.WEARABLE),
+        // Dexcom, Inc. - glucose sensors.
+        0x00D0 to ("dexcom" to BleKind.HEALTH),
+        // Abbott - FreeStyle glucose sensors.
+        0x03BB to ("abbott" to BleKind.HEALTH),
+
+        // ---- trackers and beacons ----
         // Gimbal, Inc. - beacons.
         0x008C to ("gimbal" to BleKind.BEACON),
+        // Tile, Inc.
+        0x067C to ("tile" to BleKind.TRACKER),
+        // CHIPOLO d.o.o.
+        0x08C3 to ("chipolo" to BleKind.TRACKER),
+
+        // ---- cars: phone-as-key and infotainment ----
+        // Volkswagen AG
+        0x011F to ("volkswagen" to BleKind.VEHICLE),
+        // Mercedes-Benz Group AG
+        0x017C to ("mercedes" to BleKind.VEHICLE),
+        // Tesla, Inc.
+        0x022B to ("tesla" to BleKind.VEHICLE),
+        // Bayerische Motoren Werke AG
+        0x05EB to ("bmw" to BleKind.VEHICLE),
+        // Ford Motor Company
+        0x0723 to ("ford" to BleKind.VEHICLE),
+        // Hyundai Motor Company
+        0x0826 to ("hyundai" to BleKind.VEHICLE),
+        // TOYOTA motor corporation
+        0x0977 to ("toyota" to BleKind.VEHICLE),
+
+        // ---- inputs and mixed ----
+        // Nintendo Co., Ltd. - Joy-Con and Pro Controllers.
+        0x0553 to ("nintendo" to BleKind.INPUT),
+        // Logitech International SA - keyboards and mice, but speakers too.
+        0x01DA to ("logitech" to BleKind.UNKNOWN),
     )
 
     fun of(companyId: Int): String? = byId[companyId]?.first
