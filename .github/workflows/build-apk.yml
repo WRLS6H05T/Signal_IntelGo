@@ -74,8 +74,8 @@ jobs:
           if os.path.exists(p):
               log = open(p, errors="replace").read()
           lines = [l.strip() for l in log.splitlines() if l.strip()]
-          print("
-".join(lines[-60:]))
+          for line in lines[-60:]:
+              print(line)
           emitted = 0
           for n in names[:8]:
               print("::error title=Failing test::" + n[:400])
