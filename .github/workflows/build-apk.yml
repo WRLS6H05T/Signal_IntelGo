@@ -47,7 +47,46 @@ jobs:
         run: chmod +x gradlew
 
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
+        # Teed to a file so the step below can put the real reason in an annotation: job logs
+        # need a token, annotations are public, and a red run nobody can read is a red run
+        # nobody fixes.
+        run: |
+          set -o pipefail
+          ./gradlew :app:testDebugUnitTest --console=plain 2>&1 | tee "$RUNNER_TEMP/unit.log"
+
+      - name: Say what failed
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          tmp = os.environ.get("RUNNER_TEMP", "/tmp")
+          names = []
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter("testcase"):
+                  if tc.find("failure") is not None or tc.find("error") is not None:
+                      names.append((tc.get("classname") or "?") + "." + (tc.get("name") or "?"))
+          log = ""
+          p = os.path.join(tmp, "unit.log")
+          if os.path.exists(p):
+              log = open(p, errors="replace").read()
+          lines = [l.strip() for l in log.splitlines() if l.strip()]
+          print("
+".join(lines[-60:]))
+          emitted = 0
+          for n in names[:8]:
+              print("::error title=Failing test::" + n[:400])
+              emitted += 1
+          for l in lines:
+              if emitted >= 10:
+                  break
+              if l.startswith("e: ") or "FAILED" in l or l.startswith("* What went wrong") or l.startswith("> "):
+                  print("::error title=Gradle::" + l[:400])
+                  emitted += 1
+          PY
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --console=plain
