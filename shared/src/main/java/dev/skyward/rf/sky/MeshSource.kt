@@ -529,8 +529,12 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
  * refused, and whether anything has actually arrived since. A connected client that has
  * delivered nothing is called out rather than counted as working, because a clean session is
  * forgotten on every drop and comes back subscribed to nothing.
+ *
+ * Public, not internal: the phone's unit tests pin what this line may say and they live in the
+ * app module, where `internal` from this one is invisible - a clean build could not compile them,
+ * which is what kept the APK workflow red.
  */
-internal fun mergeMeshStatus(
+fun mergeMeshStatus(
     mqtt: FeedStatus,
     core: FeedStatus,
     mqttEnabled: Boolean,
