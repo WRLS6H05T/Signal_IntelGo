@@ -853,23 +853,22 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val camera = remember { MapCameraState(startZoom = 11.0) }
     val tileStore = remember { TileStore(context, c.http) }
 
-    // Every switch starts off, and this state is per run rather than saved: the map opens on
-    // what it has caught and nothing else, and a layer is a deliberate tap in the INTEL box.
-    // PATH and SIG stay on below - those are the drive and the logged dots, not a device.
-    var showSats by remember { mutableStateOf(false) }
-    var showAir by remember { mutableStateOf(false) }
-    var showDrones by remember { mutableStateOf(false) }
-    var showMesh by remember { mutableStateOf(false) }
-    var showCells by remember { mutableStateOf(false) }
-    var showWatch by remember { mutableStateOf(false) }
+    // Every switch starts off and a layer is a deliberate tap in the INTEL box. The switches live
+    // in the container, not here: the map is recomposed away when the bottom bar opens Setup or
+    // the log, and a switch that forgot itself on the way back is a layer that never drew.
+    // Switching one on also starts the feed behind it - Container.setLayer - so a layer is never
+    // on over an empty feed. PATH and SIG stay on below: they are the drive and the dots.
+    val layers by c.mapLayers.collectAsState()
+    val showSats = Layer.SATELLITE in layers
+    val showAir = Layer.AIRCRAFT in layers
+    val showDrones = Layer.DRONE in layers
+    val showMesh = Layer.MESH in layers
+    val showCells = Layer.CELL in layers
+    val showWatch = Layer.WATCH in layers
     // Mapped cameras are their own layer: they are read from a web map, not heard here.
-    var showCameras by remember { mutableStateOf(false) }
-    // Off like the rest. Switching it on is also what asks for the list, so CelesTrak's receiver
-    // directory is never fetched until someone asks to see it.
-    var showKiwi by remember { mutableStateOf(false) }
-    LaunchedEffect(showKiwi) {
-        if (showKiwi) c.airspace.refreshKiwi()
-    }
+    val showCameras = Layer.CAMERA in layers
+    // The receiver directory is a read per human action, so it is fetched by the switch itself.
+    val showKiwi = Layer.KIWI in layers
     // Boards are status, not a layer: they no longer have a switch in the INTEL box.
     val showEsp32 = true
     var showPath by remember { mutableStateOf(true) }
@@ -1365,23 +1364,39 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 // caught, in the same row. The LIVE and LOGGED tables this replaces printed
                 // every layer name twice and put the two counts a table apart.
                 IntelPairHeader()
-                IntelPairRow("SAT", sky.sats.size, sky.loggedSats, showSats) { showSats = !showSats }
-                IntelPairRow("AIR", sky.aircraft.size, sky.loggedAircraft, showAir) { showAir = !showAir }
-                IntelPairRow("UAV", sky.drones.size, sky.loggedDrones, showDrones) { showDrones = !showDrones }
+                IntelPairRow("SAT", sky.sats.size, sky.loggedSats, showSats) {
+                    c.setLayer(Layer.SATELLITE, !showSats)
+                }
+                IntelPairRow("AIR", sky.aircraft.size, sky.loggedAircraft, showAir) {
+                    c.setLayer(Layer.AIRCRAFT, !showAir)
+                }
+                IntelPairRow("UAV", sky.drones.size, sky.loggedDrones, showDrones) {
+                    c.setLayer(Layer.DRONE, !showDrones)
+                }
                 // Every positioned node is written to the registry, so the logged column is the
                 // registry's count: it keeps counting a node after the feed stops listing it,
                 // which is exactly what the map is still drawing.
-                IntelPairRow("MESH", sky.mesh.size, loggedMesh.size, showMesh) { showMesh = !showMesh }
-                IntelPairRow("CELL", sky.cells.size, sky.loggedCells, showCells) { showCells = !showCells }
+                IntelPairRow("MESH", sky.mesh.size, loggedMesh.size, showMesh) {
+                    c.setLayer(Layer.MESH, !showMesh)
+                }
+                IntelPairRow("CELL", sky.cells.size, sky.loggedCells, showCells) {
+                    c.setLayer(Layer.CELL, !showCells)
+                }
                 // Cameras and TASERs were heard, not triangulated: the row is still a count of
                 // matched advertisers, not of confirmed installations.
-                IntelPairRow("WATCH", sky.watch.size, sky.loggedWatch, showWatch) { showWatch = !showWatch }
+                IntelPairRow("WATCH", sky.watch.size, sky.loggedWatch, showWatch) {
+                    c.setLayer(Layer.WATCH, !showWatch)
+                }
                 // Mapped, not caught: the camera layer has no LOGGED column because nothing here
                 // was heard, and a dash is the honest number for it.
-                IntelPairRow("CAM", sky.cameras.size, null, showCameras) { showCameras = !showCameras }
+                IntelPairRow("CAM", sky.cameras.size, null, showCameras) {
+                    c.setLayer(Layer.CAMERA, !showCameras)
+                }
                 // Same absence of a LOGGED column as CAM: a listed receiver was never caught
                 // here. Switching it on is also what asks for the list.
-                IntelPairRow("KIWI", sky.kiwi.size, null, showKiwi) { showKiwi = !showKiwi }
+                IntelPairRow("KIWI", sky.kiwi.size, null, showKiwi) {
+                    c.setLayer(Layer.KIWI, !showKiwi)
+                }
                 // One table for both phones, keyed by device: a network heard by either is a
                 // single row, so the two devices print the same numbers. Adding the peer's
                 // total to this phone's own counted every shared network twice, which is why
@@ -2408,6 +2423,11 @@ private fun TacticalMap(
                     // one has no ring to give it any weight over the photo basemap.
                     drawCircle(color = base.copy(alpha = 0.18f * a), radius = r * 1.75f, center = p)
                 }
+                // One glyph per marker, guarded on its own. The frame is wrapped in a catch as
+                // well, but a throw in here used to skip every marker after this one - which
+                // is how whole layers (the sky, the street, the receivers) vanished together
+                // while the ones drawn earlier stayed. A bad glyph now costs one marker.
+                try {
                 when (m.layer) {
                     Layer.AIRCRAFT -> drawPlaneArrow(p, m.headingDeg ?: 0f, r, color)
                     Layer.SATELLITE -> if (isIss(m)) drawStationIcon(p, iconR, color) else drawSatelliteIcon(p, r, color)
@@ -2443,6 +2463,9 @@ private fun TacticalMap(
                         WatchKind.POLICE_RADIO -> drawRadioIcon(p, r, color)
                         else -> drawCameraIcon(p, r, color)
                     }
+                }
+                } catch (t: Throwable) {
+                    CrashLog.recordQuiet(appContext, "map-glyph", t)
                 }
                 // A spot standing for several nodes must say so: drawing the dish alone is what
                 // made a whole logged mesh read as one node on the map.

@@ -111,6 +111,15 @@ class AirspaceEngine(
     private var cameraJob: Job? = null
     private var started = false
 
+    /**
+     * Whether a layer is on screen, so a feed nobody is looking at is not fetched.
+     *
+     * Set by the container. The camera ring is the expensive one - an Overpass read per pass -
+     * and the layer is switched on by the operator, so nothing is asked for until it is.
+     */
+    @Volatile
+    var layerVisible: (Layer) -> Boolean = { false }
+
     /** True once the receiver list has been read with a fix in hand, so "nearest" means it. */
     @Volatile
     private var kiwiHadFix = false
@@ -154,6 +163,20 @@ class AirspaceEngine(
     }
 
     /**
+     * Re-reads the element sets now, for the layer switch.
+     *
+     * The tick loop refreshes on a fifteen-minute clock, which is right for a running feed and
+     * wrong for a switch: the satellite layer turned on over an empty cache would otherwise wait
+     * out that clock. The tick loop publishes whatever comes back.
+     */
+    fun refreshSats() {
+        if (settings.current.offlineMode) return
+        scope.launch(Dispatchers.IO) {
+            sat.refresh((settings.current.satGroups + "stations").distinct())
+        }
+    }
+
+    /**
      * Re-reads the camera ring now, for the card's own retry.
      *
      * The loop asks every twenty seconds but the source answers at most every ten minutes, and a
@@ -192,7 +215,9 @@ class AirspaceEngine(
                     cameras = emptyList(),
                     camStatus = FeedStatus(false, "offline mode", System.currentTimeMillis(), 0),
                 )
-            } else if (obs != null) {
+            } else if (obs != null && layerVisible(Layer.CAMERA)) {
+                // Only while the layer is on: the quiet start leaves it off, and a read per
+                // twenty seconds for a layer nobody has switched on is a request with no reader.
                 cameraSource.refresh(obs)
                 _state.value = _state.value.copy(
                     cameras = cameraSource.cameras.value,

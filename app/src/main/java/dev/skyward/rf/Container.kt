@@ -247,6 +247,38 @@ class Container(context: Context) {
     private val _observer = MutableStateFlow<LatLon?>(null)
     val observer: StateFlow<LatLon?> = _observer
 
+    /**
+     * Which map layers the operator has switched on.
+     *
+     * Kept here rather than in the map screen: the map is recomposed away whenever the bottom bar
+     * opens another tab, and a switch held in that screen's own state was forgotten on the way
+     * back - which reads exactly like a layer that never draws.
+     */
+    val mapLayers = MutableStateFlow<Set<Layer>>(emptySet())
+
+    /**
+     * Switches a layer on or off, and starts the feed that fills it when it goes on.
+     *
+     * The quiet start leaves every feed off, and an INTEL switch only gates what is drawn: a
+     * satellite, aircraft, mesh, camera or receiver layer switched on over an empty feed drew
+     * nothing at all. One layer at a time, so asking for the sky does not also start the street.
+     */
+    fun setLayer(layer: Layer, on: Boolean) {
+        mapLayers.value = if (on) mapLayers.value + layer else mapLayers.value - layer
+        if (!on) return
+        when (layer) {
+            Layer.SATELLITE -> airspace.refreshSats()
+            Layer.AIRCRAFT -> settingsStore.update { it.copy(aircraftEnabled = true) }
+            Layer.MESH -> {
+                settingsStore.update { it.copy(meshMqttEnabled = true) }
+                mesh.start()
+            }
+            Layer.CAMERA -> airspace.refreshCameras()
+            Layer.KIWI -> airspace.refreshKiwi()
+            else -> Unit
+        }
+    }
+
     val airspace = AirspaceEngine(
         scope = scope,
         settings = settingsStore,
@@ -271,6 +303,9 @@ class Container(context: Context) {
     private var phoneFix: LatLon? = null
 
     init {
+        // The engine asks before it fetches a feed nobody is showing: the camera ring and the
+        // Kiwi directory are one request per pass each.
+        airspace.layerVisible = { layer -> layer in mapLayers.value }
         // Two devices on one network share what each of them can see: the other phone's sweeps
         // join this one's RF tables, and its fix stands in while this handset has none of its
         // own. A board on the dash travels with its phone, so when the board is the one holding
