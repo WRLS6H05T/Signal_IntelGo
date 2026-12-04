@@ -72,7 +72,8 @@ internal object Atlas {
     const val LAND = 0xFF2C4A32.toInt()
     const val GREEN = 0xFF37603A.toInt()
     const val WATER = 0xFF1B3D63.toInt()
-    const val ROAD = 0xFF9AA3AB.toInt()
+    /** Roads: the map's one grey, a step darker than the paper-white they are drawn on. */
+    const val ROAD = 0xFF747C85.toInt()
     /**
      * Built-up ground: a shade off the land, never a grey.
      *

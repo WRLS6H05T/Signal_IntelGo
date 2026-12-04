@@ -54,7 +54,7 @@ class MapPaletteTest {
         assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF707070.toInt())))
         assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF000000.toInt())))
         assertEquals(rgb(Atlas.BUILT), rgb(atlasPixel(0xFFB5B5B5.toInt())))
-        assertEquals(0x9A, (Atlas.ROAD shr 16) and 0xFF)
+        assertEquals(0x74, (Atlas.ROAD shr 16) and 0xFF)
     }
 
     @Test
