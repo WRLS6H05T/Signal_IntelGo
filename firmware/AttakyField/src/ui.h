@@ -28,6 +28,13 @@ struct UiView {
     uint32_t heapKb = 0;
     /** Live Core/Gamepad buttons, bit per action, so a press is visible on screen. */
     uint8_t keys = 0;
+    /** The expander's raw port-0 byte: 0xFF nothing pressed, 0x00 nothing wired. */
+    uint8_t keysRaw = 0xFF;
+    /** Why the board last restarted, and how many boots since power was applied. */
+    const char* boot = "poweron";
+    uint32_t boots = 1;
+    /** True while a phone is subscribed to the BLE stream. */
+    bool ble = false;
 };
 
 namespace ui {

@@ -9,7 +9,7 @@ phone over the USB-C cable.
 
 | Module | Needed? | Why |
 |---|---|---|
-| **Core: ESP32 1.0** | yes | screen, eight buttons, radios |
+| **Core: ESP32 1.0** | yes | screen, eight buttons, touch, radios |
 | **Power: Standard Cell** | optional | battery % and a low-battery LED; USB runs it without one |
 | **Control: Gamepad** | optional | D-pad / A / B / X / Y navigate alongside the Core keys |
 | **Control: Keyboard** | optional, ignored | it may stay attached; no key on it is ever read |
@@ -18,12 +18,19 @@ With only the Core attached, the eight Core buttons plus the screen are the
 whole interface. Nothing blocks on a module probe: a missing module removes a
 line from the status page, not a way to use the tool.
 
+ENTER has three independent sources on purpose - the expander keys, the BOOT
+pin on the MCU itself, and a tap on the capacitive panel - so one dead path is
+not an unusable tool. The status page's KEYS row prints the expander's raw byte
+beside the pressed names (`none ff` idle, `00` means nothing is being read),
+and its BOOT row names the reset reason and how many boots since power, which
+is how a restart loop is told from a still screen.
+
 ## Keys
 
 | Key | Core button | Gamepad | Action |
 |---|---|---|---|
 | Up / Down | D-pad | D-pad | move the selection |
-| Enter | SELECT | A | open the selected signal |
+| Enter | SELECT, BOOT, or a screen tap | A | open the selected signal |
 | Back | right shoulder (R2) | B | leave the detail page |
 | Filter | left shoulder (L1) | X | ALL → WIFI → BLE |
 | Rescan | right shoulder (R1) | Y or R1 | sweep both radios now |
@@ -58,9 +65,24 @@ stopscan    acknowledged; sweeps are on demand
 ```
 
 The status page's APP LINK row names the last verb and how long ago it arrived,
-so a cable that is carrying data is visible on the device. The page's KEYS row
-shows which buttons the expander currently reports, which tells a module that
-is not answering apart from a list with nothing to select.
+so a cable that is carrying data is visible on the device.
+
+## Without a cable: the BLE service
+
+The tool also advertises a GATT service and streams the same transcript there,
+so a phone can subscribe instead of plugging in.
+
+```
+service         7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70
+characteristic  7a1f5e21-3c6b-4a2e-9f1d-5b8c2d4e6f70  (notify)
+```
+
+On subscribe it sends `status`, the AP listing and the BLE listing in 20-byte
+notifications, closed by a line reading `END`. The app joins the chunks, splits
+on newlines and runs the same `Esp32Console` parser a wired poll uses, so a
+sweep heard over the air reaches the drive, map and log unchanged. A new dump
+follows every completed sweep; `APP LINK` on the status page shows
+`BLE subscribed` while a phone is listening.
 
 The transcript is the format `app/.../scan/Esp32Console.kt` parses, so the
 Attaky shows up as a sensor and its networks land in the drive record, the map

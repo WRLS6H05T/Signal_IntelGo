@@ -16,7 +16,10 @@
 // tool: the Core's eight buttons and the screen are the whole interface.
 
 #include <Arduino.h>
+#include <esp_attr.h>
+#include <esp_system.h>
 
+#include "blelink.h"
 #include "board.h"
 #include "console.h"
 #include "hw.h"
@@ -26,6 +29,25 @@
 namespace {
 
 UiView g_view;
+
+// Survives a reset, so the status page can say whether the board is restarting
+// underneath the user. Cold boot leaves garbage here, hence the sanity check.
+RTC_NOINIT_ATTR uint32_t g_boots;
+
+const char* resetName() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON: return "poweron";
+        case ESP_RST_EXT: return "ext";
+        case ESP_RST_SW: return "sw";
+        case ESP_RST_PANIC: return "panic";
+        case ESP_RST_INT_WDT: return "int_wdt";
+        case ESP_RST_TASK_WDT: return "task_wdt";
+        case ESP_RST_WDT: return "wdt";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_SDIO: return "sdio";
+        default: return "other";
+    }
+}
 bool g_dirty = true;
 uint32_t g_lastDraw = 0;
 uint32_t g_lastInput = 0;
@@ -49,7 +71,10 @@ Buttons readButtons() {
     b.down = k.down || g.down;
     b.left = k.left || g.left;
     b.right = k.right || g.right;
-    b.enter = k.enter || g.a;
+    // ENTER has three independent sources on purpose: the expander keys, the
+    // BOOT pin on the MCU itself, and a tap on the panel. One dead path is not
+    // an unusable tool.
+    b.enter = k.enter || g.a || hw::bootPressed() || hw::touchTapped();
     b.back = k.r2 || g.b;
     b.filter = k.l1 || g.x;
     b.rescan = k.r1 || g.r1 || g.y;
@@ -193,6 +218,7 @@ void setup() {
     console::begin();
     hw::begin();
     radio::begin();
+    blelink::begin();
     ui::begin();
 
     // The banner is what tells the app which family this board is; printing it
@@ -201,9 +227,12 @@ void setup() {
     console::banner();
 
     g_boot = millis();
+    g_boots = (g_boots > 100000UL) ? 1UL : g_boots + 1UL;
     // The first standalone sweep starts about a second after boot rather than
     // a full period later, so the list is not empty while the tool is opened.
     g_lastSweep = g_boot - SWEEP_PERIOD_MS + 1000UL;
+    g_view.boot = resetName();
+    g_view.boots = g_boots;
     g_view.gamepad = hw::gamepad().present;
     g_view.cell = hw::cellPresent();
     g_view.keyboard = hw::keyboardPresent();
@@ -249,8 +278,10 @@ void loop() {
                                        (b.left ? 4u : 0u) | (b.right ? 8u : 0u) |
                                        (b.enter ? 16u : 0u) | (b.filter ? 32u : 0u) |
                                        (b.rescan ? 64u : 0u) | (b.back ? 128u : 0u));
-        if (mask != g_view.keys) {
+        const uint8_t raw = hw::keysRaw();
+        if (mask != g_view.keys || raw != g_view.keysRaw) {
             g_view.keys = mask;
+            g_view.keysRaw = raw;
             if (g_view.screen == UI_STATUS) g_dirty = true;
         }
         handleEdges(b);
@@ -269,6 +300,9 @@ void loop() {
         sweepNow(true, true);
     }
 
+    // The wireless carrier sends the same dump a cable poll would have shown.
+    blelink::tick();
+
     if (g_dirty && now - g_lastDraw >= 200) {
         g_lastDraw = now;
         g_dirty = false;
@@ -276,6 +310,7 @@ void loop() {
         g_view.heapKb = ESP.getFreeHeap() / 1024;
         g_view.lastHostAgoS = (now - g_lastHost) / 1000UL;
         g_view.gamepad = hw::gamepad().present;
+        g_view.ble = blelink::subscribed();
         ui::render(g_view);
     }
 

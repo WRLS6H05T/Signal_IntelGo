@@ -29,6 +29,16 @@ void begin();
 /** The eight expander buttons, active low, as pressed booleans. */
 Keys keys();
 
+/** The expander's port-0 input byte as read: 0xFF means nothing is pressed. */
+uint8_t keysRaw();
+
+/** The Core's BOOT button, on the MCU's own pin rather than an expander. */
+bool bootPressed();
+
+/** The capacitive panel: a second, independent way to press ENTER. */
+bool touchBegin();
+bool touchTapped();
+
 /** The optional gamepad: all false when the module is absent. */
 Gamepad gamepad();
 

@@ -18,7 +18,7 @@ class FirmwareTranscriptTest {
 
     /** Exactly what the tool prints for `status`. */
     private val status = """
-        Signal IntelGo sensor field 1.0.2 (Attaky Core, ESP32-S3)
+        Signal IntelGo sensor field 1.1.0 (Attaky Core, ESP32-S3)
         APs found: 2
         BLE devices: 2
         GPS: not detected

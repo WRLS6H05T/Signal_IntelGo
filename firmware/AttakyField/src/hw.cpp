@@ -13,6 +13,8 @@ bool g_gpLeft = false;
 bool g_gpRight = false;
 bool g_cell = false;
 bool g_keyboard = false;
+bool g_touch = false;
+bool g_touchDown = false;
 uint8_t g_ledBits = 0xFF;
 
 bool probe(uint8_t addr) {
@@ -104,11 +106,26 @@ void begin() {
     // ignored. No key on it is ever read: nothing in this tool requires one.
     g_keyboard = probe(I2C_KB_LEFT) || probe(I2C_KB_RIGHT);
 
-    Serial.printf("[HW] core keys=%s gamepad=%s cell=%s keyboard=%s\n",
+    // BOOT is a direct MCU pin, so it keeps working when no expander answers.
+    pinMode(PIN_BOOT, INPUT_PULLUP);
+    const bool touch = touchBegin();
+    // touchBegin pulses CTP_RESET through the LED output register, so the
+    // cached colour no longer matches what the chip holds.
+    g_ledBits = 0xFF;
+
+    Serial.printf("[HW] core keys=%s gamepad=%s cell=%s keyboard=%s touch=%s\n",
                   g_aw59 ? "ok" : "absent",
                   (g_gpLeft || g_gpRight) ? "ok" : "absent",
                   g_cell ? "ok" : "absent",
-                  g_keyboard ? "ignored" : "absent");
+                  g_keyboard ? "ignored" : "absent",
+                  touch ? "ok" : "absent");
+}
+
+uint8_t keysRaw() {
+    if (!g_aw59) return 0xFF;
+    uint8_t p0 = 0xFF, p1 = 0xFF;
+    if (!aw9523Read(I2C_AW_IO, p0, p1)) return 0xFF;
+    return p0;
 }
 
 Keys keys() {
@@ -157,6 +174,33 @@ Gamepad gamepad() {
 
 bool cellPresent() { return g_cell; }
 bool keyboardPresent() { return g_keyboard; }
+
+bool bootPressed() { return digitalRead(PIN_BOOT) == LOW; }
+
+bool touchBegin() {
+    // CTP_RESET is AW9523 @ 0x59 P13, active low; the LED channels stay off.
+    if (g_aw59) {
+        writeReg(I2C_AW_IO, 0x03, 0x07);
+        delay(10);
+        writeReg(I2C_AW_IO, 0x03, 0x0F);
+        delay(350);
+    }
+    if (!probe(I2C_TOUCH)) return false;
+    if (!writeReg(I2C_TOUCH, 0x00, 0x00)) return false;  // normal working mode
+    delay(50);
+    g_touch = true;
+    return true;
+}
+
+bool touchTapped() {
+    if (!g_touch) return false;
+    uint8_t st = 0;
+    if (!readRegs(I2C_TOUCH, 0x02, &st, 1)) return false;
+    const bool down = (st & 0x0F) != 0;
+    const bool fresh = down && !g_touchDown;
+    g_touchDown = down;
+    return fresh;
+}
 
 bool battery(int& percent, float& volts) {
     if (!g_cell) return false;

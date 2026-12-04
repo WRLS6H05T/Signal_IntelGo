@@ -1,10 +1,9 @@
 #include "console.h"
 
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <stdio.h>
 #include <string.h>
-
-#include <driver/gpio.h>
 
 #include "board.h"
 #include "hw.h"
@@ -22,88 +21,19 @@ bool g_hostSeen = false;
 // CH340X (the board running on its battery) cannot float the line.
 constexpr int PIN_UART_RX = 44;
 
+// One sweep's listing is capped: the app reads what arrives in its poll
+// window, and a mall's 90 networks would push the BLE half past it. The BLE
+// link sends the same cap, so a phone sees what a cable would have shown.
+constexpr int MAX_LINES = 24;
+
 bool known(const char* line) {
-    static const char* const kVerbs[] = {"status", "gps", "scanap", "scan", "ap",
+    static const char* const kVerbs[] = {"status", "gps",   "scanap", "scan",   "ap",
                                          "blescan", "bledetect", "ble", "stopscan",
-                                         "dump", "help", "?", "reboot"};
+                                         "dump",   "help",  "?",      "reboot"};
     for (const char* v : kVerbs) {
         if (strcmp(line, v) == 0) return true;
     }
     return false;
-}
-
-// One sweep's listing is capped: the app reads what arrives in its poll
-// window, and a mall's 90 networks would push the BLE half past it.
-constexpr int MAX_LINES = 24;
-
-void listWifi() {
-    const int total = radio::wifiCount();
-    Serial.printf("APs found: %d\r\n", total);
-
-    radio::sortFor(1);
-    const int n = radio::orderCount();
-    const int show = n < MAX_LINES ? n : MAX_LINES;
-    for (int i = 0; i < show; i++) {
-        const FieldSignal* s = radio::at(i);
-        if (s == nullptr) continue;
-        char mac[18];
-        radio::formatMac(s->mac, mac);
-        // A hidden network has no name to print; its address and channel are
-        // still the finding.
-        if (s->name[0] != '\0') {
-            Serial.printf("AP %s RSSI %d CH %u SSID=%s\r\n", mac, (int)s->rssi,
-                          (unsigned)s->channel, s->name);
-        } else {
-            Serial.printf("AP %s RSSI %d CH %u\r\n", mac, (int)s->rssi, (unsigned)s->channel);
-        }
-    }
-    if (n > show) Serial.printf("; %d more not listed\r\n", n - show);
-}
-
-void listBle() {
-    const int total = radio::bleCount();
-    Serial.printf("BLE devices: %d\r\n", total);
-
-    radio::sortFor(2);
-    const int n = radio::orderCount();
-    const int show = n < MAX_LINES ? n : MAX_LINES;
-    for (int i = 0; i < show; i++) {
-        const FieldSignal* s = radio::at(i);
-        if (s == nullptr) continue;
-        char mac[18];
-        radio::formatMac(s->mac, mac);
-        // No name is a finding too; an empty NAME= would only give the parser
-        // a field with nothing in it.
-        if (s->name[0] != '\0') {
-            Serial.printf("BLE %s RSSI %d NAME=%s\r\n", mac, (int)s->rssi, s->name);
-        } else {
-            Serial.printf("BLE %s RSSI %d\r\n", mac, (int)s->rssi);
-        }
-    }
-    if (n > show) Serial.printf("; %d more not listed\r\n", n - show);
-}
-
-void status() {
-    int pct = -1;
-    float volts = 0.0f;
-    const bool hasCell = hw::battery(pct, volts);
-
-    Serial.printf("Signal IntelGo sensor field 1.0.2 (Attaky Core, ESP32-S3)\r\n");
-    Serial.printf("APs found: %d\r\n", radio::wifiCount());
-    Serial.printf("BLE devices: %d\r\n", radio::bleCount());
-    // This board has no GNSS: the Attaky's only positioning module is the
-    // LoRa-GPS expand, whose pins this firmware never claims. Saying so is the
-    // honest answer, and the app shows the board as having no fix rather than
-    // a fix of zero.
-    Serial.printf("GPS: not detected\r\n");
-    Serial.printf("link: off\r\n");
-    Serial.printf("modules: gamepad=%s keyboard=%s\r\n", hw::gamepad().present ? "ok" : "absent",
-                  hw::keyboardPresent() ? "ignored" : "absent");
-    if (hasCell) {
-        Serial.printf("battery: %d%% %.2fV\r\n", pct, volts);
-    } else {
-        Serial.printf("battery: usb\r\n");
-    }
 }
 
 void help() {
@@ -115,6 +45,7 @@ void help() {
     Serial.printf("  dump                  status and both listings in one go\r\n");
     Serial.printf("  stopscan              acknowledged; sweeps are on demand\r\n");
     Serial.printf("  reboot                restart the board\r\n");
+    Serial.printf("  Same lines arrive over BLE on the field service.\r\n");
 }
 
 /** Runs one verb. False means the line was not a verb and nothing was asked. */
@@ -139,25 +70,21 @@ bool handle(char* line) {
     g_lastVerb[sizeof g_lastVerb - 1] = '\0';
 
     if (strcmp(line, "status") == 0) {
-        status();
+        console::statusTo(Serial);
     } else if (strcmp(line, "gps") == 0) {
         Serial.printf("GPS: not detected\r\n");
     } else if (strcmp(line, "scanap") == 0 || strcmp(line, "scan") == 0 ||
                strcmp(line, "ap") == 0) {
         radio::wifiSweep();
-        listWifi();
+        console::listWifiTo(Serial);
     } else if (strcmp(line, "blescan") == 0 || strcmp(line, "bledetect") == 0 ||
                strcmp(line, "ble") == 0) {
         radio::bleSweep(3000);
-        listBle();
+        console::listBleTo(Serial);
+    } else if (strcmp(line, "dump") == 0) {
+        console::dumpTo(Serial);
     } else if (strcmp(line, "stopscan") == 0) {
         Serial.printf("stopscan: acknowledged, sweeps are on demand\r\n");
-    } else if (strcmp(line, "dump") == 0) {
-        // The whole table on demand: a host that just connected can take one
-        // copy of everything the screen holds instead of waiting out a cycle.
-        status();
-        listWifi();
-        listBle();
     } else if (strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
         help();
     } else if (strcmp(line, "reboot") == 0) {
@@ -184,10 +111,89 @@ void begin() {
 }
 
 void banner() {
-    Serial.printf("\r\nSignal IntelGo sensor field 1.0.2\r\n");
+    Serial.printf("\r\nSignal IntelGo sensor field 1.1.0\r\n");
     Serial.printf("Attaky Core (ESP32-S3), Wi-Fi 2.4 GHz + BLE\r\n");
     Serial.printf("console: status / gps / scanap / blescan / help\r\n\r\n");
     Serial.flush();
+}
+
+void statusTo(Print& out) {
+    int pct = -1;
+    float volts = 0.0f;
+    const bool hasCell = hw::battery(pct, volts);
+
+    out.printf("Signal IntelGo sensor field 1.1.0 (Attaky Core, ESP32-S3)\r\n");
+    out.printf("APs found: %d\r\n", radio::wifiCount());
+    out.printf("BLE devices: %d\r\n", radio::bleCount());
+    // This board has no GNSS: the Attaky's only positioning module is the
+    // LoRa-GPS expand, whose pins this firmware never claims. Saying so is the
+    // honest answer, and the app shows the board as having no fix rather than
+    // a fix of zero.
+    out.printf("GPS: not detected\r\n");
+    out.printf("link: off\r\n");
+    out.printf("modules: gamepad=%s keyboard=%s\r\n", hw::gamepad().present ? "ok" : "absent",
+               hw::keyboardPresent() ? "ignored" : "absent");
+    if (hasCell) {
+        out.printf("battery: %d%% %.2fV\r\n", pct, volts);
+    } else {
+        out.printf("battery: usb\r\n");
+    }
+}
+
+void listWifiTo(Print& out) {
+    const int total = radio::wifiCount();
+    out.printf("APs found: %d\r\n", total);
+
+    radio::sortFor(1);
+    const int n = radio::orderCount();
+    const int show = n < MAX_LINES ? n : MAX_LINES;
+    for (int i = 0; i < show; i++) {
+        const FieldSignal* s = radio::at(i);
+        if (s == nullptr) continue;
+        char mac[18];
+        radio::formatMac(s->mac, mac);
+        // A hidden network has no name to print; its address and channel are
+        // still the finding.
+        if (s->name[0] != '\0') {
+            out.printf("AP %s RSSI %d CH %u SSID=%s\r\n", mac, (int)s->rssi, (unsigned)s->channel,
+                       s->name);
+        } else {
+            out.printf("AP %s RSSI %d CH %u\r\n", mac, (int)s->rssi, (unsigned)s->channel);
+        }
+    }
+    if (n > show) out.printf("; %d more not listed\r\n", n - show);
+}
+
+void listBleTo(Print& out) {
+    const int total = radio::bleCount();
+    out.printf("BLE devices: %d\r\n", total);
+
+    radio::sortFor(2);
+    const int n = radio::orderCount();
+    const int show = n < MAX_LINES ? n : MAX_LINES;
+    for (int i = 0; i < show; i++) {
+        const FieldSignal* s = radio::at(i);
+        if (s == nullptr) continue;
+        char mac[18];
+        radio::formatMac(s->mac, mac);
+        // No name is a finding too; an empty NAME= would only give the parser
+        // a field with nothing in it.
+        if (s->name[0] != '\0') {
+            out.printf("BLE %s RSSI %d NAME=%s\r\n", mac, (int)s->rssi, s->name);
+        } else {
+            out.printf("BLE %s RSSI %d\r\n", mac, (int)s->rssi);
+        }
+    }
+    if (n > show) out.printf("; %d more not listed\r\n", n - show);
+}
+
+void dumpTo(Print& out) {
+    statusTo(out);
+    listWifiTo(out);
+    listBleTo(out);
+    // A chunked carrier has no packet boundaries of its own; this line is the
+    // one thing the receiver needs to know the transcript is complete.
+    out.printf("END\r\n");
 }
 
 bool poll() {

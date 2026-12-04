@@ -53,6 +53,9 @@ const FieldSignal* at(int index);  // index into the sorted order
 const char* authLabel(uint8_t auth);
 const char* bandLabel(uint8_t channel);
 
+/** Increments on every sweep; the BLE link publishes when this changes. */
+uint32_t sweepSerial();
+
 /** Turns 6 address bytes into AA:BB:CC:DD:EE:FF. */
 void formatMac(const uint8_t mac[6], char out[18]);
 

@@ -175,6 +175,8 @@ class UsbBoards(private val context: Context) {
     }
 
     enum class Transport(val label: String) {
+        /** No cable: the field tool's BLE service, streamed as the same transcript. */
+        BLE("BLE"),
         NATIVE_USB("native USB"),
         CP210X("CP210x"),
         CH34X("CH34x"),
@@ -274,6 +276,18 @@ class UsbBoards(private val context: Context) {
 
     private val _state = MutableStateFlow<List<Board>>(emptyList())
     val state: StateFlow<List<Board>> = _state
+
+    /**
+     * Boards that answer over the air rather than on a cable.
+     *
+     * Kept apart from [devices] because that map is the USB watcher's: it is cleared when the
+     * cable comes out, and wiping the wireless boards with it would make a tool on the other side
+     * of the room disappear every time a dongle was unplugged.
+     */
+    private val wireless = ConcurrentHashMap<Int, Board>()
+
+    /** The BLE side of the roster: one central, retried on its own. */
+    private val bleLink = BleBoardLink(context, onDump = ::ingestWireless, onGone = ::forgetWireless)
 
     /** Called whenever the roster changes; [dev.skyward.rf.sky.Esp32Source] mirrors it. */
     @Volatile
@@ -404,6 +418,9 @@ class UsbBoards(private val context: Context) {
             for (device in mgr.deviceList.values) onAttached(device)
         }
         ensureWatchdog()
+        // The wireless half of the same roster: it runs whenever the cable
+        // watcher does, so one switch turns on boards however they answer.
+        bleLink.start()
     }
 
     fun stop() {
@@ -416,6 +433,8 @@ class UsbBoards(private val context: Context) {
         manual.clear()
         devices.clear()
         attached.clear()
+        bleLink.stop()
+        wireless.clear()
         publish()
     }
 
@@ -774,6 +793,9 @@ class UsbBoards(private val context: Context) {
     ) {
         runCatching {
             when (transport) {
+                // No bridge to configure: a wireless board has no port at all.
+                Transport.BLE -> Unit
+
                 Transport.NATIVE_USB, Transport.CDC_ACM -> {
                     // SET_LINE_CODING at the requested rate, one stop bit, no parity, 8 data.
                     val line = byteArrayOf(
@@ -1095,9 +1117,53 @@ class UsbBoards(private val context: Context) {
     }
 
     private fun publish() {
-        val list = devices.values.sortedBy { it.attachedAt }
+        val list = (devices.values + wireless.values).sortedBy { it.attachedAt }
         _state.value = list
         onChange?.invoke(list)
+    }
+
+    /** Stable id for a wireless board: negative, so it can never collide with a USB device id. */
+    private fun wirelessId(key: String): Int =
+        -(((key.hashCode().toLong() and 0x7FFFFFFF) % 100_000L).toInt() + 1)
+
+    /**
+     * Folds one dump into the roster. Called by [BleBoardLink] with the text between the first
+     * line and `END` - the same lines a cable poll would have printed.
+     */
+    fun ingestWireless(key: String, text: String) {
+        if (key.isBlank() || text.isBlank()) return
+        val id = wirelessId(key)
+        val prev = wireless[id]
+        val reading = Esp32Console.parse(text)
+        val sweep = Esp32Console.parseScan(text)
+        val board = Board(
+            deviceId = id,
+            vendorId = 0,
+            productId = 0,
+            label = "SignalSensor (BLE)",
+            family = BoardFamily.SIGNALSENSOR,
+            version = Regex("""field\s+(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty(),
+            transport = Transport.BLE,
+            chip = "ESP32-S3",
+            raw = text.replace('\n', ' ').trim().take(160),
+            // The banner only has to be captured once: a dump repeats it, but a later
+            // transcript without one must not erase what named the silicon.
+            banner = prev?.banner?.takeIf { it.isNotBlank() }
+                ?: text.lineSequence().firstOrNull { it.contains("Signal IntelGo") }.orEmpty(),
+            reading = reading,
+            sweep = sweep,
+            active = true,
+            attachedAt = prev?.attachedAt ?: System.currentTimeMillis(),
+        )
+        wireless[id] = board
+        publish()
+        if (!sweep.isEmpty) onSweep?.invoke(board.key, sweep)
+    }
+
+    /** The tool stopped answering; its card goes rather than showing a stale sweep. */
+    fun forgetWireless(key: String) {
+        if (key.isBlank()) return
+        if (wireless.remove(wirelessId(key)) != null) publish()
     }
 }
 

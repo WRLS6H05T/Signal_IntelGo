@@ -1,0 +1,136 @@
+#include "blelink.h"
+
+#include <Arduino.h>
+#include <BLE2902.h>
+#include <BLECharacteristic.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+
+#include "console.h"
+#include "radio.h"
+
+namespace {
+
+bool g_subscribed = false;
+bool g_force = false;
+uint32_t g_lastSent = 0;
+uint32_t g_dumps = 0;
+BLECharacteristic* g_char = nullptr;
+BLEServer* g_server = nullptr;
+
+/**
+ * Pushes the transcript out in notifications.
+ *
+ * BLE gives a characteristic no message boundaries, so the text is cut into
+ * chunks that fit the smallest MTU any phone will offer. The receiver joins
+ * them back together and splits on newlines; `END` is what tells it the dump
+ * is complete. Chunks are paced because Bluedroid will drop notifications sent
+ * faster than the connection can carry them.
+ */
+class NotifyPrint : public Print {
+   public:
+    size_t write(uint8_t c) override {
+        g_buf[g_len++] = c;
+        if (g_len == sizeof g_buf) send();
+        return 1;
+    }
+
+    size_t write(const uint8_t* data, size_t n) override {
+        for (size_t i = 0; i < n; i++) write(data[i]);
+        return n;
+    }
+
+    void flush() override { send(); }
+
+   private:
+    uint8_t g_buf[20];
+    uint8_t g_len = 0;
+    uint8_t g_since = 0;
+
+    void send() {
+        if (g_len == 0) return;
+        if (g_char != nullptr && g_subscribed) {
+            g_char->setValue(g_buf, g_len);
+            g_char->notify();
+            // ~8 chunks per pause: enough to keep a 20-byte link busy without
+            // overflowing the controller's buffers mid-dump.
+            if (++g_since >= 8) {
+                g_since = 0;
+                delay(6);
+            }
+        }
+        g_len = 0;
+    }
+};
+
+NotifyPrint g_out;
+
+class ServerCb : public BLEServerCallbacks {
+    void onConnect(BLEServer* server) override {
+        (void)server;
+        // One phone at a time: a second central would share the same stream.
+        BLEDevice::getAdvertising()->stop();
+    }
+
+    void onDisconnect(BLEServer* server) override {
+        (void)server;
+        g_subscribed = false;
+        // Advertising has to be restarted by hand, or the tool disappears from
+        // the phone until it is power-cycled.
+        BLEDevice::getAdvertising()->start();
+    }
+};
+
+class DataCb : public BLECharacteristicCallbacks {
+    void onSubscribe(BLECharacteristic* characteristic, ble_gap_conn_desc* desc,
+                     uint16_t subValue) override {
+        (void)characteristic;
+        (void)desc;
+        // Bit 0 is notifications: the value a CCCD write leaves behind.
+        g_subscribed = (subValue & 0x0001) != 0;
+        if (g_subscribed) g_force = true;
+    }
+};
+
+}  // namespace
+
+namespace blelink {
+
+void begin() {
+    // A phone that negotiates a larger MTU still gets chunks of 20 bytes: the
+    // smallest ATT payload is the one every central can carry.
+    BLEDevice::setMTU(185);
+
+    g_server = BLEDevice::createServer();
+    g_server->setCallbacks(new ServerCb());
+
+    BLEService* service = g_server->createService(SERVICE_UUID);
+    g_char = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+    g_char->addDescriptor(new BLE2902());
+    g_char->setCallbacks(new DataCb());
+    service->start();
+
+    BLEAdvertising* adv = BLEDevice::getAdvertising();
+    adv->addServiceUUID(SERVICE_UUID);
+    adv->setScanResponse(true);
+    adv->setMinPreferred(0x06);  // iOS-friendly connection interval
+    adv->start();
+
+    g_lastSent = 0;
+}
+
+void tick() {
+    if (!g_subscribed) return;
+    const uint32_t serial = radio::sweepSerial();
+    if (!g_force && serial == g_lastSent) return;
+    g_force = false;
+    g_lastSent = serial;
+    console::dumpTo(g_out);
+    g_out.flush();
+    g_dumps++;
+}
+
+bool subscribed() { return g_subscribed; }
+uint32_t dumpsSent() { return g_dumps; }
+
+}  // namespace blelink

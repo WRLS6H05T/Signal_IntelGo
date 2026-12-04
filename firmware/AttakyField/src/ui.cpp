@@ -224,10 +224,12 @@ void drawStatus(const UiView& v) {
     int n = 0;
 
     rows[n].label = "FIRMWARE";
-    snprintf(rows[n++].value, 36, "field 1.0.2");
+    snprintf(rows[n++].value, 36, "field 1.1.0");
 
-    rows[n].label = "RADIO";
-    snprintf(rows[n++].value, 36, "Wi-Fi + BLE / ESP32-S3");
+    // Why it restarted: a brownout or panic loop and a still screen look the
+    // same from outside, and only the board can say which one it is.
+    rows[n].label = "BOOT";
+    snprintf(rows[n++].value, 36, "%s  x%lu", v.boot, (unsigned long)v.boots);
 
     rows[n].label = "MODULES";
     snprintf(rows[n++].value, 36, "gp %s / cell %s / kb %s", v.gamepad ? "ok" : "-",
@@ -240,6 +242,8 @@ void drawStatus(const UiView& v) {
     if (v.hostSeen) {
         snprintf(rows[n++].value, 36, "%lus ago / %s", (unsigned long)v.lastHostAgoS,
                  v.lastVerb[0] ? v.lastVerb : "poll");
+    } else if (v.ble) {
+        snprintf(rows[n++].value, 36, "BLE subscribed");
     } else {
         snprintf(rows[n++].value, 36, "standalone");
     }
@@ -263,7 +267,9 @@ void drawStatus(const UiView& v) {
             if (held[0] != '\0') strncat(held, " ", sizeof held - strlen(held) - 1);
             strncat(held, names[i], sizeof held - strlen(held) - 1);
         }
-        snprintf(rows[n++].value, 36, "%s", held[0] ? held : "none");
+        // The raw byte as well as the names: 0xFF is an idle expander, 0x00 is
+        // one that is not wired or not configured as an input.
+        snprintf(rows[n++].value, 36, "%s %02x", held[0] ? held : "none", (unsigned)v.keysRaw);
     }
 
     rows[n].label = "UPTIME";
