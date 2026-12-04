@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.5.1";
+static const char *FW_VERSION = "1.5.2";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -528,6 +528,11 @@ static size_t linkLen = 0;
 // reinstall issued from the NimBLE host task while this task was inside uart_read_bytes took the
 // board off USB, so nothing outside the loop touches the driver.
 static bool linkArmed = false;
+
+// The main board's own beat. The second chip sends heartbeats of its own and hears nothing back
+// otherwise, so without this its `status` can never say the wire is alive - and a rig where only
+// one end can vouch for the cable is a rig that hides a broken wire until it matters.
+static unsigned long lastLinkBeat = 0;
 
 // Set while a console probe is using the radio: the radio-only loop sweeps on a timer, and a probe
 // racing it would either be refused or measure the loop's pass instead of its own.
@@ -1619,6 +1624,11 @@ extern "C" void app_main(void) {
       linkBegin();
     }
     unsigned long now = nowMs();
+
+    if (now - lastLinkBeat >= 5000) {
+      lastLinkBeat = now;
+      linkSend("H\n");
+    }
 
     // Quiet sweeps: counts and advert only, so a poll transcript is never filled with a sweep
     // nobody asked for.
