@@ -32,17 +32,17 @@ import kotlin.math.sqrt
  * renderer thrash: one scratch buffer, one path per ink colour.
  */
 
-// One notch darker than they were drawn: the ball sat bright enough to pull the eye off the
+// Two notches darker than they were drawn: the ball sat bright enough to pull the eye off the
 // markers on top of it. The coast and the rim keep their weight - they are what gives the
 // sphere an edge - so only the water and the land fills move.
-private const val OCEAN_LIT = 0xFF0F2338
-private const val OCEAN_MID = 0xFF060F18
-private const val OCEAN_DARK = 0xFF03070C
-private const val LAND_LIT = 0xFF26425C
-private const val LAND_MID = 0xFF34546C
-private const val LAND_DARK = 0xFF0B1723
+private const val OCEAN_LIT = 0xFF0B1B2B
+private const val OCEAN_MID = 0xFF040C13
+private const val OCEAN_DARK = 0xFF020509
+private const val LAND_LIT = 0xFF1E3549
+private const val LAND_MID = 0xFF2A4559
+private const val LAND_DARK = 0xFF08121C
 private const val COAST = 0xFF86BCDF
-private const val GRID_WATER = 0xFF1E374E
+private const val GRID_WATER = 0xFF182B3C
 private const val RIM = 0xFF5AC8FF
 
 /**
