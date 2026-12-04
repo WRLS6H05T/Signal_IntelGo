@@ -147,9 +147,15 @@ void handleEdges(const Buttons& b) {
         return;
     }
 
-    if (enter && g_view.screen == UI_LIST && radio::orderCount() > 0) {
-        g_view.screen = UI_DETAIL;
-        g_dirty = true;
+    if (enter && g_view.screen == UI_LIST) {
+        // An empty list is not a dead button: the only useful action there is a
+        // sweep, so ENTER starts one instead of doing nothing.
+        if (radio::orderCount() == 0) {
+            sweepNow(true, true);
+        } else {
+            g_view.screen = UI_DETAIL;
+            g_dirty = true;
+        }
         return;
     }
 
@@ -235,7 +241,19 @@ void loop() {
 
     if (now - g_lastInput >= 30) {
         g_lastInput = now;
-        handleEdges(readButtons());
+        const Buttons b = readButtons();
+        // Held state is published for the status page, not for the actions:
+        // seeing which key the expander reports is what separates a module that
+        // is not answering from one whose action had nothing to act on.
+        const uint8_t mask = (uint8_t)((b.up ? 1u : 0u) | (b.down ? 2u : 0u) |
+                                       (b.left ? 4u : 0u) | (b.right ? 8u : 0u) |
+                                       (b.enter ? 16u : 0u) | (b.filter ? 32u : 0u) |
+                                       (b.rescan ? 64u : 0u) | (b.back ? 128u : 0u));
+        if (mask != g_view.keys) {
+            g_view.keys = mask;
+            if (g_view.screen == UI_STATUS) g_dirty = true;
+        }
+        handleEdges(b);
     }
 
     if (now - g_lastPower >= 5000) {

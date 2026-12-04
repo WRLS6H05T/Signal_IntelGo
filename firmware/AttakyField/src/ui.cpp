@@ -224,7 +224,7 @@ void drawStatus(const UiView& v) {
     int n = 0;
 
     rows[n].label = "FIRMWARE";
-    snprintf(rows[n++].value, 36, "field 1.0.1");
+    snprintf(rows[n++].value, 36, "field 1.0.2");
 
     rows[n].label = "RADIO";
     snprintf(rows[n++].value, 36, "Wi-Fi + BLE / ESP32-S3");
@@ -251,12 +251,25 @@ void drawStatus(const UiView& v) {
         snprintf(rows[n++].value, 36, "USB only");
     }
 
-    rows[n].label = "HEAP";
-    snprintf(rows[n++].value, 36, "%lu KB free", (unsigned long)v.heapKb);
+    // Live key state: a press that never reaches an action still shows here,
+    // which is how a dead expander is told apart from a quiet list.
+    rows[n].label = "KEYS";
+    {
+        static const char* const names[8] = {"up", "down", "left", "right",
+                                             "enter", "L1", "R1", "R2"};
+        char held[36] = {0};
+        for (int i = 0; i < 8; i++) {
+            if (!(v.keys & (1u << i))) continue;
+            if (held[0] != '\0') strncat(held, " ", sizeof held - strlen(held) - 1);
+            strncat(held, names[i], sizeof held - strlen(held) - 1);
+        }
+        snprintf(rows[n++].value, 36, "%s", held[0] ? held : "none");
+    }
 
     rows[n].label = "UPTIME";
-    snprintf(rows[n++].value, 36, "%02lu:%02lu:%02lu", (unsigned long)(v.uptimeS / 3600),
-             (unsigned long)((v.uptimeS / 60) % 60), (unsigned long)(v.uptimeS % 60));
+    snprintf(rows[n++].value, 36, "%02lu:%02lu:%02lu  %luK", (unsigned long)(v.uptimeS / 3600),
+             (unsigned long)((v.uptimeS / 60) % 60), (unsigned long)(v.uptimeS % 60),
+             (unsigned long)v.heapKb);
 
     int y = LIST_Y + 1;
     for (int i = 0; i < n; i++) {

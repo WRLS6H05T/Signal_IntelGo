@@ -53,8 +53,14 @@ status      banner, counts, modules, battery
 gps         "GPS: not detected" (this board has no GNSS)
 scanap      a Wi-Fi sweep, printed as AP <mac> RSSI <dbm> CH <n> SSID=<name>
 blescan     a BLE sweep, printed as BLE <addr> RSSI <dbm> NAME=<name>
+dump        status plus both listings, for a host that wants one copy of everything
 stopscan    acknowledged; sweeps are on demand
 ```
+
+The status page's APP LINK row names the last verb and how long ago it arrived,
+so a cable that is carrying data is visible on the device. The page's KEYS row
+shows which buttons the expander currently reports, which tells a module that
+is not answering apart from a list with nothing to select.
 
 The transcript is the format `app/.../scan/Esp32Console.kt` parses, so the
 Attaky shows up as a sensor and its networks land in the drive record, the map

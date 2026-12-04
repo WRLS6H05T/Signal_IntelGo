@@ -26,6 +26,8 @@ struct UiView {
     bool hostSeen = false;
     char lastVerb[10] = {0};
     uint32_t heapKb = 0;
+    /** Live Core/Gamepad buttons, bit per action, so a press is visible on screen. */
+    uint8_t keys = 0;
 };
 
 namespace ui {
