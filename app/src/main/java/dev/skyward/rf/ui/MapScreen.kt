@@ -81,6 +81,7 @@ import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.Esp32Node
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.peer.PeerProtocol
+import dev.skyward.rf.scan.Esp32Console
 import dev.skyward.rf.scan.UsbBoards
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.core.Layer
@@ -181,6 +182,19 @@ private data class HwEntry(
 )
 
 /**
+ * The card's one line about the wire to the second chip.
+ *
+ * The number beside the state is how many networks that chip is contributing now, not how many
+ * lines it has ever sent: the firmware keeps one row per network and drops the rows it has stopped
+ * hearing, so this figure matches the listing printed beside it.
+ */
+internal fun c5LinkLine(r: Esp32Console.Reading): String = when {
+    r.link == null -> "\u2014"
+    r.peerAps != null -> "${r.link} \u00b7 ${r.peerAps} aps"
+    else -> r.link.orEmpty()
+}
+
+/**
  * Hardware you actually attached: ESP32 boards on a cable, plus Meshtastic devices heard
  * directly over BLE. MQTT mesh nodes are remote reports rather than attached devices, so they
  * stay out of this list.
@@ -234,11 +248,7 @@ private fun buildHardware(
                     // The inter-board wire, in the board's own terms: `aps` is the second chip's
                     // contribution, so a link that reads `lost` with a frozen count is visible as
                     // exactly that rather than as a rig that has simply stopped finding networks.
-                    "C5 link" to when {
-                        r.link == null -> "\u2014"
-                        r.peerAps != null -> "${r.link} \u00b7 ${r.peerAps} aps"
-                        else -> r.link.orEmpty()
-                    },
+                    "C5 link" to c5LinkLine(r),
                     "GNSS" to gnss,
                     // Whether the board has a GPS module at all, which decides whether its
                     // position can be believed or borrowed as the observer.

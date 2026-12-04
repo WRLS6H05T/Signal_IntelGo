@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.5.3";
+static const char *FW_VERSION = "1.5.4";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -169,6 +169,14 @@ static const unsigned long REMOTE_SCAN_MS = 5000;
 // around it, so the cap is sized to leave the second band room rather than crowd it out.
 static const int MAX_AP_LINES = 64;
 static const int MAX_BLE_LINES = 32;
+
+// How long a network counts as still being heard.
+//
+// The second chip sweeps every REMOTE_SCAN_MS (five seconds), so a row that has not been
+// refreshed in six passes is not in the air around the rig any more. Without this the table - and
+// the count the console and both apps read - only ever grew: every network ever heard stayed
+// "current" and the number climbed all drive while the listing was capped at MAX_AP_LINES.
+static const unsigned long AP_FRESH_MS = 30000;
 
 // A sweep nobody asked for keeps the counts and the BLE advert fresh, and prints nothing but its
 // totals: the app's poll then always has room in the transcript for the sweep it asked for. Both
@@ -434,6 +442,10 @@ struct ApEntry {
   char ssid[33];
   int rssi;
   int ch;
+  /** True when this row arrived down the wire from the second chip. */
+  bool peer;
+  /** When it was last heard, in milliseconds since boot: a row nobody refreshed is not current. */
+  unsigned long heard;
 };
 
 static ApEntry apTop[MAX_AP_LINES];
@@ -458,12 +470,20 @@ static void onWifiEvent(void *arg, esp_event_base_t base, int32_t id, void *data
  * loudest ones. Keeping them sorted as they arrive means the cap falls on the tail instead of on
  * whatever happened to be scanned last.
  */
-static void apRemember(const char *bssid, const char *ssid, size_t ssidLen, int rssi, int ch) {
+static void apRemember(const char *bssid, const char *ssid, size_t ssidLen, int rssi, int ch,
+                       bool fromPeer) {
+  unsigned long now = nowMs();
+  bool peer = fromPeer;
   // One network, one line. The second chip sweeps its two bands as separate passes, and a pass
   // whose band the radio refused reports the band it was already in, so without this the listing
   // carries every nearby network twice and the app logs each of them.
   for (int i = 0; i < apTopCount; i++) {
     if (strcmp(apTop[i].bssid, bssid) == 0) {
+      // Heard again, so it is current whoever heard it - even when the new reading is no louder
+      // and the row keeps the level it already had.
+      apTop[i].heard = now;
+      apTop[i].peer = apTop[i].peer || fromPeer;
+      peer = apTop[i].peer;
       if (rssi <= apTop[i].rssi) return;  // heard again, no louder: the first reading stands
       // Louder: drop the old row and fall through, so the new reading lands in its sorted place.
       for (int j = i; j + 1 < apTopCount; j++) apTop[j] = apTop[j + 1];
@@ -480,6 +500,8 @@ static void apRemember(const char *bssid, const char *ssid, size_t ssidLen, int 
   copyText(apTop[at].ssid, sizeof(apTop[at].ssid), ssid, ssidLen);
   apTop[at].rssi = rssi;
   apTop[at].ch = ch;
+  apTop[at].peer = peer;
+  apTop[at].heard = now;
   if (apTopCount < MAX_AP_LINES) apTopCount++;
 }
 
@@ -498,6 +520,39 @@ static void apPrint(int total) {
   if (total > apTopCount) say("; %d more not listed\r\n", total - apTopCount);
 }
 
+/**
+ * Drops rows nobody has heard for AP_FRESH_MS, keeping the strongest-first order.
+ *
+ * The table is what the listing prints and the count below is what it holds, so a network that is
+ * no longer in the air has to leave it: a listing that only ever grows is a listing that keeps
+ * claiming networks the rig has already driven away from.
+ */
+static int apPrune(unsigned long now) {
+  int kept = 0;
+  for (int i = 0; i < apTopCount; i++) {
+    if (now - apTop[i].heard > AP_FRESH_MS) continue;
+    if (kept != i) apTop[kept] = apTop[i];
+    kept++;
+  }
+  apTopCount = kept;
+  return kept;
+}
+
+/**
+ * How many networks the second chip is contributing right now.
+ *
+ * Not the lines it has ever sent - that number only climbs - and not every row in the table
+ * either, because the row it sent a minute ago belongs to a sweep that is over.
+ */
+static int peerApCount() {
+  apPrune(nowMs());
+  int n = 0;
+  for (int i = 0; i < apTopCount; i++) {
+    if (apTop[i].peer) n++;
+  }
+  return n;
+}
+
 // ---------------------------------------------------------------- link (the second radio)
 //
 // The rig is two chips: this one owns the console, the GPS and the cable, and the second one owns
@@ -514,7 +569,6 @@ static int linkRxPin = LINK_RX_PIN;
 static int linkTxPin = LINK_TX_PIN;
 static bool linkReady = false;
 static unsigned long linkLastHeard = 0;
-static int linkPeerAps = 0;
 // Counted on both ends: a link with nothing sent is a broken radio, a link with plenty sent and
 // nothing received is a broken wire, and the console has to be able to tell those apart.
 static unsigned long linkTxLines = 0;
@@ -602,8 +656,7 @@ static void linkHandleLine(char *line) {
     while (*ssid == ' ') ssid++;
   }
   apRemember(bssid, ssid != nullptr ? ssid : "", ssid != nullptr ? strlen(ssid) : 0, atoi(rssi),
-             atoi(ch));
-  linkPeerAps++;
+             atoi(ch), true);
 }
 
 static void linkPump() {
@@ -646,8 +699,10 @@ static void printLink() {
   } else if (now - linkLastHeard > LINK_STALE_MS) {
     state = "lost";
   }
+  // `aps` is the far end's live contribution, so it matches the listing printed beside it. The
+  // line count (`heard`) is a wire counter and is allowed to climb: it says the cable works.
   say("link: %s, aps %d, heard %lu, sent %lu/%lu rc %d installed %d (rx %d tx %d)\r\n", state,
-      linkPeerAps, linkRxLines, linkTxLines, linkTxAttempts, linkWriteRc,
+      peerApCount(), linkRxLines, linkTxLines, linkTxAttempts, linkWriteRc,
       (int)uart_is_driver_installed(UART_NUM_0), linkRxPin, linkTxPin);
 }
 
@@ -731,7 +786,7 @@ static bool wifiBandScan(bool list, int &total) {
                    records[i].bssid[4], records[i].bssid[5]);
           apRemember(bssid, (const char *)records[i].ssid, strnlen((const char *)records[i].ssid,
                                                                      sizeof(records[i].ssid)),
-                     records[i].rssi, records[i].primary);
+                     records[i].rssi, records[i].primary, false);
         }
       }
       free(records);
@@ -829,9 +884,11 @@ static int wifiSweep(bool list) {
   // This build has no Wi-Fi radio of its own, so a sweep is the second chip's findings. They are
   // printed under this board's fix, which is what the app reads from a board carrying both bands:
   // the radio is on the other end of the wire, the position is this board's.
-  if (!list) return linkPeerAps;
-  apPrint(linkPeerAps);
-  return linkPeerAps;
+  // The count and the listing are one number: what the second chip is contributing now.
+  int peer = peerApCount();
+  if (!list) return peer;
+  apPrint(peer);
+  return peer;
 #else
   if (list) apTopCount = 0;
   int total = 0;
