@@ -507,3 +507,71 @@ fun DrawScope.drawKiwiIcon(at: Offset, r: Float, tint: Color) {
         drawCircle(tint, radius = 0.22f, center = Offset(0f, -2.06f))
     }
 }
+
+/**
+ * A live wreck: a car seen from above with an impact burst at its nose.
+ *
+ * It is a filled body, not an outline of one, for the same reason the aircraft is a filled
+ * triangle: at five pixels a stroked car is a grey smudge over a photo basemap. The burst is
+ * what separates it from a parked car - this is the one glyph on the map that means something
+ * has just gone wrong - and the two short skid marks behind it say the same thing twice.
+ */
+fun DrawScope.drawWreckIcon(at: Offset, r: Float, tint: Color) {
+    val bodyW = r * 1.62f
+    val bodyH = r * 0.84f
+    val tailX = at.x - bodyW / 2f
+
+    // Skid marks behind the car: the pair a hard stop leaves.
+    for (side in -1..1 step 2) {
+        drawLine(
+            color = tint.dim(0.5f),
+            start = Offset(tailX - r * 0.62f, at.y + side * r * 0.24f),
+            end = Offset(tailX - r * 0.12f, at.y + side * r * 0.24f),
+            strokeWidth = r * 0.15f,
+        )
+    }
+
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(tailX, at.y - bodyH / 2f),
+        size = Size(bodyW, bodyH),
+        cornerRadius = CornerRadius(r * 0.3f),
+    )
+    // The cabin, darker: without it the body is a pill rather than a vehicle.
+    drawRoundRect(
+        color = tint.dim(0.4f),
+        topLeft = Offset(at.x - bodyW * 0.14f, at.y - bodyH * 0.3f),
+        size = Size(bodyW * 0.32f, bodyH * 0.6f),
+        cornerRadius = CornerRadius(r * 0.12f),
+    )
+
+    // The impact burst: three spikes off the nose, which is what makes it a collision.
+    val nose = Offset(at.x + bodyW / 2f, at.y)
+    drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y - r * 0.48f), r * 0.15f)
+    drawLine(tint, nose, Offset(nose.x + r * 0.88f, nose.y), r * 0.15f)
+    drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y + r * 0.48f), r * 0.15f)
+}
+
+/**
+ * A live medical call: the cross every map in the world uses for one.
+ *
+ * Two filled bars, nothing else. A stretcher or an ambulance van would be a more literal glyph
+ * and a worse one: at five pixels a van is the mesh dish, and a cross is still a cross. The
+ * bars are drawn wider than the shape needs so the arms survive the marker's own antialiasing.
+ */
+fun DrawScope.drawMedicalIcon(at: Offset, r: Float, tint: Color) {
+    val arm = r * 0.36f
+    val span = r * 1.12f
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(at.x - span, at.y - arm),
+        size = Size(span * 2f, arm * 2f),
+        cornerRadius = CornerRadius(arm * 0.5f),
+    )
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(at.x - arm, at.y - span),
+        size = Size(arm * 2f, span * 2f),
+        cornerRadius = CornerRadius(arm * 0.5f),
+    )
+}

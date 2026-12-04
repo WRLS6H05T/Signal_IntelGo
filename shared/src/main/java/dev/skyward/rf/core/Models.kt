@@ -55,9 +55,13 @@ data class RfObservation(
  * CAMERA and KIWI are the two layers this app never writes: a mapped camera and a public
  * KiwiSDR are positions read from somebody else's list, not a radio catch, so they are fetched
  * and listed rather than caught.
+ *
+ * WRECK and MEDIC are the same kind of thing: live dispatch calls read from a public CAD feed,
+ * not radio catches. A crash that has been cleared is not this phone's intel, so neither layer
+ * is ever written to the registry.
  */
 @Serializable
-enum class Layer { SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI }
+enum class Layer { SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI, WRECK, MEDIC }
 
 /**
  * The two kinds of camera a street carries: a plate reader and a surveillance camera.
@@ -146,6 +150,48 @@ data class KiwiSdrView(
             return mhz(loHz) + "\u2013" + mhz(hiHz) + " MHz"
         }
 }
+/**
+ * The two kinds of live dispatch call this app plots: a wreck on the road and a medical call.
+ *
+ * WRECK is a collision or a hit-and-run; MEDIC is the response an ambulance was requested for.
+ * The two overlap, because an injury collision is both - [IncidentView.medical] is what says so.
+ */
+enum class IncidentKind { WRECK, MEDIC }
+
+/**
+ * A live call from a public dispatch feed: a car wreck or a medical emergency.
+ *
+ * Nothing here was heard by this phone. These are the positions a dispatch centre published for
+ * the calls it is running right now, so they belong on the street they are on and they go away
+ * when the centre clears them - which is the opposite of an entity, and why nothing is logged.
+ *
+ * [type] is the centre's own wording and is deliberately not rewritten: "1183-Trfc
+ * Collision-Unkn Inj" is what the dispatcher typed, and paraphrasing it would be this app
+ * saying something the feed did not.
+ */
+data class IncidentView(
+    val id: String,
+    val kind: IncidentKind,
+    val lat: Double,
+    val lon: Double,
+    /** The call type as the centre logged it, code and phrase included. */
+    val type: String,
+    /** Where it is, in the centre's words: "NB 110 TORRANCE #1 LN". */
+    val place: String = "",
+    /** The centre or agency that logged the call. */
+    val agency: String = "",
+    /** When the call was opened. */
+    val at: Long = 0L,
+    /** The latest line added to the log, when there is one. */
+    val detail: String = "",
+    /** Units assigned, as the log counts them. */
+    val units: Int = 0,
+    /** An ambulance was requested: the one fact a wreck card is read for. */
+    val medical: Boolean = false,
+    /** Which feed this came from, so the card never leaves the source to be guessed. */
+    val source: String = "",
+    val distanceKm: Double = 0.0,
+)
 
 data class SatView(
     val noradId: String,

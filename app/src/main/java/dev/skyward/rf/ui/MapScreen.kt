@@ -77,6 +77,8 @@ import dev.skyward.rf.core.CameraView
 import dev.skyward.rf.core.CellView
 import dev.skyward.rf.core.CrashLog
 import dev.skyward.rf.core.KiwiSdrView
+import dev.skyward.rf.core.IncidentKind
+import dev.skyward.rf.core.IncidentView
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.Esp32Node
@@ -144,6 +146,8 @@ data class MapMarker(
     val feedUrl: String? = null,
     /** The public KiwiSDR this marker is, when it is a receiver rather than a catch. */
     val kiwi: KiwiSdrView? = null,
+    /** The live dispatch call this marker is, when it is a wreck or a medical emergency. */
+    val incident: IncidentView? = null,
     /** How many nodes this one marker stands for: see [foldCoincident]. */
     val stack: Int = 1,
 
@@ -354,6 +358,10 @@ private fun markerColor(m: MapMarker, entityRing: Color = Sky.logged): Color = w
     m.layer == Layer.CAMERA -> if (m.camera == CameraKind.CCTV) Sky.cctv else Sky.watchFlock
     // A KiwiSDR is not a catch either: it is a receiver standing somewhere else, to be tuned.
     m.layer == Layer.KIWI -> Sky.kiwi
+    // A live call is not a catch and has no radio score: it is what the dispatch centre says is
+    // happening on the road, in the two colours that separate a crash from a medical response.
+    m.layer == Layer.WRECK -> Sky.wreck
+    m.layer == Layer.MEDIC -> Sky.medic
     m.layer == Layer.WATCH -> when (m.watch) {
         WatchKind.FLOCK -> Sky.watchFlock
         WatchKind.AXON -> Sky.watchAxon
@@ -413,6 +421,10 @@ fun buildMarkers(
     showCameras: Boolean = true,
     /** Public KiwiSDR receivers: read from the Kiwi directory, heard by nobody on this phone. */
     showKiwi: Boolean = true,
+    /** Live wrecks from the dispatch log. */
+    showWrecks: Boolean = true,
+    /** Live calls an ambulance was requested for: the medical half of the same table. */
+    showMedic: Boolean = true,
     /** "km" or "mi": the marker card is the only place a distance is written down. */
     distanceUnit: String,
     minScore: Int,
@@ -796,6 +808,52 @@ fun buildMarkers(
             ),
         )
     }
+    // ---- live dispatch calls: wrecks and medical emergencies ----
+    // The one pair of layers that is about right now rather than about a radio. Nothing here
+    // was caught, so nothing carries a LOGGED number, and a call with no radio score must never
+    // be filtered out as a weak dot.
+    //
+    // A collision with an ambulance en route is both things at once, and it is drawn once: as
+    // the wreck whenever the wreck layer is on, and as a medical call only when the medical
+    // layer is the one showing it. Two pins on one street for one call is how a map stops being
+    // readable.
+    if (showWrecks || showMedic) sky.incidents.forEach { i: IncidentView ->
+        val wreck = i.kind == IncidentKind.WRECK
+        val asMedical = if (wreck) !showWrecks && showMedic && i.medical else showMedic
+        if (wreck && !showWrecks && !asMedical) return@forEach
+        if (!wreck && !asMedical) return@forEach
+        val layer = if (wreck && showWrecks) Layer.WRECK else Layer.MEDIC
+        val opened = if (i.at > 0) SimpleDateFormat("HH:mm", Locale.US).format(Date(i.at)) else "\u2014"
+        out.add(
+            MapMarker(
+                key = (if (layer == Layer.WRECK) "WRECK:" else "MEDIC:") + i.source + ":" + i.id,
+                layer = layer,
+                incident = i,
+                lat = i.lat,
+                lon = i.lon,
+                title = i.type.ifBlank { if (wreck) "Wreck" else "Medical call" },
+                subtitle = if (layer == Layer.WRECK) {
+                    "wreck \u00b7 live dispatch"
+                } else {
+                    "medical \u00b7 live dispatch"
+                },
+                score = 100,
+                logged = false,
+                lines = listOfNotNull(
+                    "Source" to i.source,
+                    "Type" to i.type.ifBlank { "\u2014" },
+                    "Location" to i.place.ifBlank { "\u2014" },
+                    "Agency" to i.agency.ifBlank { "\u2014" },
+                    "Opened" to opened,
+                    "Units" to i.units.toString(),
+                    "Ambulance" to if (i.medical) "requested" else "not on the log",
+                    if (i.detail.isNotBlank()) "Latest" to i.detail else null,
+                    "Distance" to Units.distance(i.distanceKm, distanceUnit, 1),
+                    "Position" to String.format(Locale.US, "%.5f, %.5f", i.lat, i.lon),
+                ),
+            ),
+        )
+    }
     // One non-finite coordinate would poison the frame's transform and take every marker
     // after it with it, so a bad fix is dropped here rather than in the draw loop.
     return out.filter { it.lat.isFinite() && it.lon.isFinite() }
@@ -870,6 +928,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val showCameras = Layer.CAMERA in layers
     // The receiver directory is a read per human action, so it is fetched by the switch itself.
     val showKiwi = Layer.KIWI in layers
+    // Live dispatch calls. Both layers read the same table, so the first one on asks for it.
+    val showWrecks = Layer.WRECK in layers
+    val showMedic = Layer.MEDIC in layers
     // Boards are status, not a layer: they no longer have a switch in the INTEL box.
     val showEsp32 = true
     var showPath by remember { mutableStateOf(true) }
@@ -920,7 +981,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val markers by produceState(
         initialValue = emptyList<MapMarker>(),
         sky, showSats, showAir, showDrones, showMesh, showCells, showEsp32, showWatch,
-        showCameras, showKiwi, settings.dropWeakDots, settings.distanceUnit,
+        showCameras, showKiwi, showWrecks, showMedic, settings.dropWeakDots, settings.distanceUnit,
         peerIntel,
         crew, loggedMesh,
     ) {
@@ -938,6 +999,8 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 showWatch = showWatch,
                 showCameras = showCameras,
                 showKiwi = showKiwi,
+                showWrecks = showWrecks,
+                showMedic = showMedic,
                 distanceUnit = settings.distanceUnit,
                 minScore = if (settings.dropWeakDots) 20 else 0,
                 peerEntities = peerIntel,
@@ -1450,6 +1513,15 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 // here. Switching it on is also what asks for the list.
                 IntelPairRow("KIWI", sky.kiwi.size, null, showKiwi) {
                     c.setLayer(Layer.KIWI, !showKiwi)
+                }
+                // Live dispatch, mapped to nothing this phone heard: like CAM and KIWI, there is
+                // no LOGGED number to show. A wreck with an ambulance on it is counted in both
+                // rows - it is a crash and a medical call - but it is only drawn once.
+                IntelPairRow("WRECK", sky.liveWrecks, null, showWrecks) {
+                    c.setLayer(Layer.WRECK, !showWrecks)
+                }
+                IntelPairRow("MEDIC", sky.liveMedical, null, showMedic) {
+                    c.setLayer(Layer.MEDIC, !showMedic)
                 }
                 // One table for both phones, keyed by device: a network heard by either is a
                 // single row, so the two devices print the same numbers. Adding the peer's
@@ -2252,7 +2324,9 @@ private fun TacticalMap(
                             // The ball does not draw mesh nodes or receivers, so it must not
                             // answer a tap for them either: an invisible pin taking the tap
                             // would open a card for something that is not on screen.
-                            if (gt > 0.5f && (m.layer == Layer.MESH || m.layer == Layer.KIWI)) continue
+                            val groundOnly = m.layer == Layer.MESH || m.layer == Layer.KIWI ||
+                                m.layer == Layer.WRECK || m.layer == Layer.MEDIC
+                            if (gt > 0.5f && groundOnly) continue
                             val p = Offset(pp.x, pp.y)
                             if (p.x < -40f || p.y < -40f || p.x > w + 40f || p.y > h + 40f) continue
                             val d = sqrt((p.x - tap.x) * (p.x - tap.x) + (p.y - tap.y) * (p.y - tap.y))
@@ -2462,7 +2536,11 @@ private fun TacticalMap(
                 // on the ball the whole mesh is one city on a continent and the receivers are
                 // pins in countries nobody is looking at. Both belong to the flat map, so the
                 // skip is here, before the projection, and they cost the globe nothing.
-                if (cull && (m.layer == Layer.MESH || m.layer == Layer.KIWI)) continue
+                if (cull && (m.layer == Layer.MESH || m.layer == Layer.KIWI ||
+                        m.layer == Layer.WRECK || m.layer == Layer.MEDIC)
+                ) {
+                    continue
+                }
                 vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
                 // whatever has rotated round the back of the sphere is not drawn
                 if (cull && pa.front <= 0.02f) continue
@@ -2508,6 +2586,9 @@ private fun TacticalMap(
                 val r = baseR * when (m.layer) {
                     Layer.CAMERA -> 1.5f
                     Layer.KIWI -> 1.6f
+                    // A call is the smallest layer on the map and the one being looked for, so
+                    // it is drawn a step up rather than competing with the dots around it.
+                    Layer.WRECK, Layer.MEDIC -> 1.45f
                     else -> 1f
                 }
                 // The station is drawn a size up: it is one object, and it should read as one.
@@ -2561,6 +2642,9 @@ private fun TacticalMap(
                         Layer.MESH -> drawDishIcon(p, r, color)
                         Layer.ESP32 -> drawChipIcon(p, r, color)
                         Layer.KIWI -> drawKiwiIcon(p, r, color)
+                        // A crash is a car with an impact burst; a medical call is a cross.
+                        Layer.WRECK -> drawWreckIcon(p, r, color)
+                        Layer.MEDIC -> drawMedicalIcon(p, r, color)
                         // A plate reader keeps the lens-on-a-bracket the watch layer uses; a
                         // CCTV dome gets its own glyph so the two do not read as the same box.
                         Layer.CAMERA -> if (m.camera == CameraKind.CCTV) {

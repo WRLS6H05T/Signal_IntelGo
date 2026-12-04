@@ -7,6 +7,8 @@ import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.Esp32Node
 import dev.skyward.rf.core.FeedStatus
 import dev.skyward.rf.core.KiwiSdrView
+import dev.skyward.rf.core.IncidentKind
+import dev.skyward.rf.core.IncidentView
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.Layer
@@ -48,6 +50,8 @@ class AirspaceEngine(
     private val aircraftSource: AircraftSource,
     private val cameraSource: CameraSource,
     private val kiwiSource: KiwiSource,
+    /** Live dispatch calls: wrecks and medical emergencies, read from public CAD feeds. */
+    private val incidentSource: IncidentSource,
     private val mesh: MeshSource,
     private val esp32: Esp32Source,
     private val rf: RfScanner,
@@ -71,12 +75,16 @@ class AirspaceEngine(
         val cameras: List<CameraView> = emptyList(),
         /** Public KiwiSDR receivers: HF stations elsewhere, read from the Kiwi directory. */
         val kiwi: List<KiwiSdrView> = emptyList(),
+        /** Live dispatch calls around the fix: wrecks and medical emergencies. */
+        val incidents: List<IncidentView> = emptyList(),
         val satStatus: FeedStatus = FeedStatus(),
         val acStatus: FeedStatus = FeedStatus(),
         /** The mesh feeds as their clients report them: connection, refusals and message age. */
         val meshStatus: FeedStatus = FeedStatus(),
         val camStatus: FeedStatus = FeedStatus(),
         val kiwiStatus: FeedStatus = FeedStatus(),
+        /** The dispatch feeds as they report themselves: coverage, failure and call count. */
+        val incidentStatus: FeedStatus = FeedStatus(),
         val tleCount: Int = 0,
         val tleAgeMs: Long = 0L,
         val lastTick: Long = 0L,
@@ -89,6 +97,12 @@ class AirspaceEngine(
         val loggedCells: Int get() = cells.count { it.logged }
         val loggedEsp32: Int get() = esp32.count { it.logged }
         val loggedWatch: Int get() = watch.count { it.logged }
+
+        /** Crashes on the ground right now, as the dispatch log has them. */
+        val liveWrecks: Int get() = incidents.count { it.kind == IncidentKind.WRECK }
+
+        /** Calls with an ambulance on them: the medical half, wrecks included. */
+        val liveMedical: Int get() = incidents.count { it.medical }
     }
 
     private val _state = MutableStateFlow(SkyState())
@@ -111,6 +125,7 @@ class AirspaceEngine(
     private var tickJob: Job? = null
     private var aircraftJob: Job? = null
     private var cameraJob: Job? = null
+    private var incidentJob: Job? = null
     private var started = false
 
     /**
@@ -131,6 +146,7 @@ class AirspaceEngine(
         tickJob = scope.launch(Dispatchers.Default) { tickLoop() }
         aircraftJob = scope.launch(Dispatchers.IO) { aircraftLoop() }
         cameraJob = scope.launch(Dispatchers.IO) { cameraLoop() }
+        incidentJob = scope.launch(Dispatchers.IO) { incidentLoop() }
     }
 
     fun stop() {
@@ -138,6 +154,7 @@ class AirspaceEngine(
         tickJob?.cancel()
         aircraftJob?.cancel()
         cameraJob?.cancel()
+        incidentJob?.cancel()
     }
 
     /**
@@ -160,6 +177,68 @@ class AirspaceEngine(
                 kiwi = kiwiSource.kiwis.value,
                 kiwiStatus = result,
             )
+        }
+    }
+
+    /**
+     * Reads the dispatch calls now, for the layer switch.
+     *
+     * The loop below asks every half minute, which is right for a running layer and wrong for a
+     * switch: a wreck layer turned on over an empty table would otherwise look like a road with
+     * nothing on it for half a minute. Forces past the source's own one-minute floor.
+     */
+    fun refreshIncidents() {
+        if (settings.current.offlineMode) return
+        val obs = observer.value ?: return
+        scope.launch(Dispatchers.IO) {
+            incidentSource.refresh(obs, force = true)
+            _state.value = _state.value.copy(
+                incidents = incidentSource.incidents.value,
+                incidentStatus = incidentSource.status.value,
+            )
+        }
+    }
+
+    /**
+     * Live dispatch calls: wrecks and medical emergencies.
+     *
+     * Both layers read one table, so one read fills both, and neither is asked for unless one of
+     * them is on screen. Offline mode clears them: a call is a street fact like any other.
+     */
+    private suspend fun incidentLoop() {
+        while (scope.isActive && started) {
+            val cfg = settings.current
+            val obs = observer.value
+            val now = System.currentTimeMillis()
+            when {
+                cfg.offlineMode -> {
+                    _state.value = _state.value.copy(
+                        incidents = emptyList(),
+                        incidentStatus = FeedStatus(false, "offline mode", now, 0),
+                    )
+                }
+                obs != null && (layerOn(Layer.WRECK) || layerOn(Layer.MEDIC)) -> {
+                    incidentSource.refresh(obs)
+                    _state.value = _state.value.copy(
+                        incidents = incidentSource.incidents.value,
+                        incidentStatus = incidentSource.status.value,
+                    )
+                }
+                else -> {
+                    // Off means gone. Leaving the last table in state is what kept cleared calls
+                    // on the map after their layer was switched off.
+                    _state.value = _state.value.copy(
+                        incidents = emptyList(),
+                        incidentStatus = FeedStatus(
+                            false,
+                            if (obs == null) "no fix to centre on" else "dispatch layers off",
+                            now,
+                            0,
+                        ),
+                    )
+                }
+            }
+            delay(30_000L)
         }
     }
 
@@ -395,6 +474,8 @@ class AirspaceEngine(
                 camStatus = FeedStatus(false, "offline mode", now, 0),
                 kiwi = emptyList(),
                 kiwiStatus = FeedStatus(false, "offline mode", now, 0),
+                incidents = emptyList(),
+                incidentStatus = FeedStatus(false, "offline mode", now, 0),
                 meshStatus = FeedStatus(false, "offline mode", now, 0),
                 observer = observer.value,
                 lastTick = now,

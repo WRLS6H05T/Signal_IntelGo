@@ -48,6 +48,18 @@ object Sky {
      */
     val kiwi = Color(0xFF818CF8)
 
+    /**
+     * A live wreck: cone orange, the colour a road works in. It has to sit beside the watch
+     * layer's rose without reading as a surveillance hit, because a crash is not one.
+     */
+    val wreck = Color(0xFFFF6B35)
+
+    /**
+     * A live medical call: the pale blue of the Star of Life. The glyph is a cross, so the
+     * colour only has to say "not a crash", not carry the whole meaning on its own.
+     */
+    val medic = Color(0xFF7DD3FC)
+
     /** A CC1101 carrier: yellow, because it is a different band and a different kind of thing. */
     val subGhz = Color(0xFFFDE047)
 

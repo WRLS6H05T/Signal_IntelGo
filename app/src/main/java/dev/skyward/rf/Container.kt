@@ -26,6 +26,7 @@ import dev.skyward.rf.sky.AircraftSource
 import dev.skyward.rf.sky.AirspaceEngine
 import dev.skyward.rf.sky.CameraSource
 import dev.skyward.rf.sky.KiwiSource
+import dev.skyward.rf.sky.IncidentSource
 import dev.skyward.rf.scan.EspTerminal
 import dev.skyward.rf.sky.Esp32Source
 import dev.skyward.rf.sky.MeshSource
@@ -131,6 +132,9 @@ class Container(context: Context) {
 
     /** Public KiwiSDR receivers: the Kiwi directory, keyless, read only when asked for. */
     val kiwi = KiwiSource(http)
+
+    /** Live dispatch calls: wrecks and medical emergencies, keyless CAD feeds. */
+    val incidents = IncidentSource(http)
     val mesh = MeshSource { settingsStore.current }
     val esp32Usb = UsbBoards(appContext)
     val esp32 = Esp32Source({ settingsStore.current }, esp32Usb)
@@ -267,6 +271,10 @@ class Container(context: Context) {
             add(Layer.AIRCRAFT)
             add(Layer.CAMERA)
             add(Layer.KIWI)
+            // A crash and a medical call are the two things on this map that are happening now
+            // and matter before they are found by radio, so both open switched on.
+            add(Layer.WRECK)
+            add(Layer.MEDIC)
             // The mesh layer follows the Setup switches rather than opening on its own: the
             // broker is a subscription to somebody else's server, and a MESH card sitting on
             // the map over a feed nobody switched on is what "the mesh tab popped up even
@@ -294,6 +302,8 @@ class Container(context: Context) {
                 Layer.SATELLITE -> airspace.refreshSats()
                 Layer.CAMERA -> airspace.refreshCameras()
                 Layer.KIWI -> airspace.refreshKiwi()
+                // Both dispatch layers read one table, so either switch asks for it.
+                Layer.WRECK, Layer.MEDIC -> airspace.refreshIncidents()
                 // The layer is on screen, so the nodes it is waiting for have a reader even
                 // though the Setup switch for the broker still says off.
                 Layer.MESH -> mesh.start(forceMeshtastic = true)
@@ -314,6 +324,7 @@ class Container(context: Context) {
         aircraftSource = aircraft,
         cameraSource = cameras,
         kiwiSource = kiwi,
+        incidentSource = incidents,
         mesh = mesh,
         esp32 = esp32,
         rf = rf,
@@ -726,6 +737,9 @@ class Container(context: Context) {
         if (!settingsStore.current.offlineMode) {
             if (Layer.CAMERA in mapLayers.value) airspace.refreshCameras()
             if (Layer.KIWI in mapLayers.value) airspace.refreshKiwi()
+            if (Layer.WRECK in mapLayers.value || Layer.MEDIC in mapLayers.value) {
+                airspace.refreshIncidents()
+            }
             if (Layer.MESH in mapLayers.value) mesh.start(forceMeshtastic = true)
         }
 
