@@ -26,16 +26,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.skyward.rf.Container
+import dev.skyward.rf.core.BleIdentity
+import dev.skyward.rf.core.BleKind
 import dev.skyward.rf.core.Geo
+import dev.skyward.rf.core.MacAddress
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.RfObservation
 import dev.skyward.rf.core.SignalScale
 import dev.skyward.rf.core.Units
+import dev.skyward.rf.core.WifiBand
+import dev.skyward.rf.core.WifiSecurity
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.ui.theme.Sky
 import java.text.SimpleDateFormat
@@ -334,6 +342,27 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
     }
 }
 
+/**
+ * What a row can honestly say beyond the address and the level, in the order it is read: how the
+ * network is secured, which band it is on, and what the identifiers prove about the device.
+ *
+ * The maker of a BLE advertiser comes from its company id and the services it lists, never from its
+ * address, which is why a phone handing out a randomised address still names its platform. A Wi-Fi
+ * BSSID has no such field and no registry on the phone, so the row says only what the address's own
+ * bits say - and the bits say "someone made this up" or "this is a virtual interface", not a maker.
+ */
+internal fun observationFacts(o: RfObservation): List<String> = listOfNotNull(
+    if (o.kind == RfKind.WIFI && o.security.isNotBlank()) WifiSecurity.label(o.security) else null,
+    WifiBand.of(o.freqMhz).takeIf { it.isNotBlank() },
+    if (o.kind == RfKind.BLE) {
+        BleIdentity.label(o.name, o.id, o.companyId, o.serviceUuids)
+            .takeIf { it != BleKind.UNKNOWN.label }
+    } else {
+        null
+    },
+    MacAddress.identity(o.id, o.kind).takeIf { it.isNotBlank() },
+)
+
 @Composable
 private fun ObservationRow(o: RfObservation) {
     val color = Color(SignalScale.colorOfDbm(o.rssi))
@@ -356,7 +385,6 @@ private fun ObservationRow(o: RfObservation) {
                 // The address is already the headline for a BLE device, so its name goes here.
                 (if (o.kind == RfKind.BLE) o.name else o.id) +
                     (if (o.channel > 0) " · ch ${o.channel}" else "") +
-                    (if (o.security.isNotBlank()) " · ${o.security}" else "") +
                     // Which radio heard it: this handset, the other phone, or a board on the
                     // cable. Without the tag a peer's find looked like the phone's own.
                     (if (o.source.isNotBlank() && o.source != "local") " · ${o.source}" else ""),
@@ -364,6 +392,27 @@ private fun ObservationRow(o: RfObservation) {
                 fontSize = 9.sp,
                 maxLines = 1,
             )
+            val facts = observationFacts(o)
+            if (facts.isNotEmpty()) {
+                // An open network is the one a scan is out looking for, so the word that says
+                // so is the only coloured part of the line.
+                val open = WifiSecurity.isOpen(o.security)
+                Text(
+                    buildAnnotatedString {
+                        facts.forEachIndexed { i, fact ->
+                            if (i > 0) append(" \u00b7 ")
+                            if (i == 0 && open) {
+                                withStyle(SpanStyle(color = Sky.warn)) { append(fact) }
+                            } else {
+                                append(fact)
+                            }
+                        }
+                    },
+                    color = Sky.textDim,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         Box(

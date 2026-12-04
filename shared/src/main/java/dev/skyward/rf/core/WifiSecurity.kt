@@ -36,3 +36,22 @@ object WifiSecurity {
     /** True for a network with no key: open, or OWE's passwordless encryption. */
     fun isOpen(raw: String): Boolean = label(raw) == OPEN || label(raw) == OWE
 }
+
+/**
+ * Which band a network is on, read from the frequency the scan reported.
+ *
+ * The channel alone does not say it: channel 6 is 2.4 GHz and channel 36 is 5 GHz, but a 6 GHz
+ * network also has low channel numbers, and the frequency is the one field that is unambiguous. The
+ * ranges are the three Wi-Fi bands as they are actually allocated, not the theoretical edges, so a
+ * scan result on a boundary still lands in a band instead of falling through.
+ */
+object WifiBand {
+
+    fun of(freqMhz: Int): String = when (freqMhz) {
+        in 2400..2500 -> "2.4 GHz"
+        in 5150..5895 -> "5 GHz"
+        in 5925..7125 -> "6 GHz"
+        // A board's console sweep, an older record, or a radio that reports no frequency.
+        else -> ""
+    }
+}
