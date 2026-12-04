@@ -1049,7 +1049,10 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // often holds no USB port of its own while it is sweeping, so the cable link is the
         // honest sign that two ESP32s are attached. One board alone stays single width.
         val dualBoards = usbBoards.size >= 2 ||
-            usbBoards.any { it.reading.link?.equals("ok", ignoreCase = true) == true }
+            usbBoards.any { it.reading.link?.equals("ok", ignoreCase = true) == true } ||
+            // The peer lines are built from the board's own status answer, so a card carrying
+            // them is a card with a second chip behind it even when only one port enumerates.
+            hardware.any { it.detail.contains("C5 link", ignoreCase = true) }
         val statusWidth = if (dualBoards) {
             (LocalConfiguration.current.screenWidthDp - 20).coerceIn(216, 432).dp
         } else {
@@ -1137,50 +1140,61 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     open = espOpen,
                     onToggle = { espOpen = !espOpen },
                 ) {
-                    // C3 on one side, C5 on the other: the card is twice as wide for two
-                    // boards, so each gets a column of its own with the lines it had alone.
-                    val entryUi: @Composable (HwEntry) -> Unit = { h ->
-                        Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
-                        Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
-                        if (espOpen) {
-                            h.lines.forEach { (k, v) ->
-                                Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
-                            }
-                            if (h.assignKey.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                val assign = settings.scanAssign[h.assignKey].orEmpty()
-                                    .ifBlank { ScanPlan.defaultBand(h.dualBand) }
-                                ScanLine(
-                                    code = assign,
-                                    options = ScanPlan.bandOptions(h.dualBand, h.bleCap),
-                                    gpsAvailable = h.gpsCap,
-                                    onPick = { code ->
-                                        c.settingsStore.update {
-                                            it.copy(scanAssign = it.scanAssign + (h.assignKey to code))
-                                        }
-                                    },
-                                )
-                                if (!h.dualBand) {
-                                    Text(
-                                        "single band: no 5 GHz radio reported",
-                                        color = Sky.textDim,
-                                        fontSize = 8.sp,
-                                        maxLines = 1,
-                                    )
+                    // C3 on the left, C5 on the right, in the doubled card. Two boards on the
+                    // cable are two entries; on this rig the C5 usually holds no USB port of its
+                    // own while it sweeps, so the second chip arrives as the first board's peer
+                    // lines and takes the right-hand column to itself.
+                    val boards = hardware.filter { it.assignKey.isNotBlank() }
+                    val ordered = boards.sortedBy { chipRank(it) }
+                    val peerLines = ordered.firstOrNull()?.lines.orEmpty()
+                        .filter { it.first in PeerLineKeys }
+                    val assigned = { h: HwEntry ->
+                        settings.scanAssign[h.assignKey].orEmpty()
+                            .ifBlank { ScanPlan.defaultBand(h.dualBand) }
+                    }
+                    val onAssign = { h: HwEntry, code: String -> assignBand(c, h, code) }
+                    when {
+                        ordered.size >= 2 -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ordered.take(2).forEach { h ->
+                                Column(Modifier.weight(1f)) {
+                                    HwEntryBlock(h, espOpen, assigned(h)) { code -> onAssign(h, code) }
                                 }
                             }
                         }
-                    }
-                    val shown = hardware.take(if (dualBoards) 2 else 3)
-                    if (dualBoards) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            shown.forEach { h ->
-                                Column(Modifier.weight(1f)) { entryUi(h) }
+                        ordered.size == 1 && dualBoards -> {
+                            val h = ordered[0]
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    HwEntryBlock(
+                                        h,
+                                        espOpen,
+                                        assigned(h),
+                                        lines = h.lines.filterNot { it.first in PeerLineKeys },
+                                    ) { code -> onAssign(h, code) }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text("C5 \u00b7 via cable", color = Sky.esp32, fontSize = 11.sp, maxLines = 1)
+                                    Text(
+                                        "the second chip, down the wire",
+                                        color = Sky.textDim,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                    )
+                                    if (peerLines.isEmpty()) {
+                                        Text("no answer from it yet", color = Sky.textDim, fontSize = 9.sp)
+                                    } else {
+                                        peerLines.forEach { (k, v) ->
+                                            Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        shown.forEach { h -> entryUi(h) }
+                        else -> hardware.take(3).forEach { h ->
+                            HwEntryBlock(h, espOpen, assigned(h)) { code -> onAssign(h, code) }
+                        }
                     }
+                    val shown = if (ordered.size >= 2) ordered.take(2) else hardware.take(3)
                     if (hardware.size > shown.size) {
                         Text("+${hardware.size - shown.size} more", color = Sky.textDim, fontSize = 9.sp)
                     }
@@ -1699,6 +1713,62 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
 
 /** One card's width in the top-left status stack, in dp. */
 private val StatusCardWidth = 216.dp
+
+/**
+ * The lines a second chip contributes down the cable, rather than the board's own.
+ *
+ * They are split out so a rig whose C5 holds no USB port can still show it: the C3's card is
+ * what carries them, and they are what the right-hand column of the doubled card is made of.
+ */
+private val PeerLineKeys = setOf("C5 link", "APs seen", "BLE seen", "Sub-GHz")
+
+/** C3 left, C5 right: the cable's enumeration order is not the rig's order. */
+private fun chipRank(h: HwEntry): Int = when {
+    h.lines.any { it.first == "Chip" && it.second.contains("C3", ignoreCase = true) } -> 0
+    h.lines.any { it.first == "Chip" && it.second.contains("C5", ignoreCase = true) } -> 1
+    else -> 2
+}
+
+/** Remembers which sweep a board's scan line asked for. */
+private fun assignBand(c: Container, h: HwEntry, code: String) {
+    c.settingsStore.update { it.copy(scanAssign = it.scanAssign + (h.assignKey to code)) }
+}
+
+/**
+ * One attached board as it reads in the ESP32 card: identity, then its lines when the card is
+ * open, then the band its scan was given.
+ */
+@Composable
+private fun HwEntryBlock(
+    h: HwEntry,
+    open: Boolean,
+    assigned: String,
+    lines: List<Pair<String, String>> = h.lines,
+    onAssign: (String) -> Unit,
+) {
+    Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
+    Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
+    if (!open) return
+    lines.forEach { (k, v) ->
+        Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
+    }
+    if (h.assignKey.isBlank()) return
+    Spacer(Modifier.height(4.dp))
+    ScanLine(
+        code = assigned,
+        options = ScanPlan.bandOptions(h.dualBand, h.bleCap),
+        gpsAvailable = h.gpsCap,
+        onPick = onAssign,
+    )
+    if (!h.dualBand) {
+        Text(
+            "single band: no 5 GHz radio reported",
+            color = Sky.textDim,
+            fontSize = 8.sp,
+            maxLines = 1,
+        )
+    }
+}
 
 /**
  * One box in the top-left status stack.
