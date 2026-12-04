@@ -7,16 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * What the live scan row says under each network: security, band, and the identifier facts.
+ * What the live scan row says under each network: security, band, maker and the identifier facts.
  *
  * The point of the extra line is that each part of it is evidence the observation actually carries -
- * a stated security mode, a reported frequency, a SIG company id, the address's own bits - and never
- * a guess. A row with nothing to add adds nothing, so an ordinary closed network stays two lines.
+ * a stated security mode, a reported frequency, a SIG company id or an IEEE prefix, the address's
+ * own bits - and never a guess. A row with nothing to add adds nothing, so an ordinary closed
+ * network on an unknown prefix stays two lines.
  */
 class ObservationFactsTest {
 
+    /** An unseeded, globally administered prefix: the row must add nothing about the maker. */
     private fun wifi(
-        id: String = "00:1C:B3:11:22:33",
+        id: String = "00:00:00:11:22:33",
         security: String = "WPA2",
         freq: Int = 2437,
     ) = RfObservation(
@@ -51,13 +53,28 @@ class ObservationFactsTest {
     }
 
     @Test
-    fun `a virtual BSSID is called out, a real one is not`() {
+    fun `a seeded prefix names the maker of a real access point`() {
+        assertEquals(
+            listOf("WPA2", "5 GHz", "tp-link"),
+            observationFacts(wifi(id = "50:C7:BF:11:22:33", freq = 5745)),
+        )
+        assertEquals(
+            listOf("WPA3", "2.4 GHz", "ubiquiti"),
+            observationFacts(wifi(id = "78:8A:20:33:44:55", security = "WPA3")),
+        )
+    }
+
+    @Test
+    fun `a virtual BSSID is tagged and never given a maker`() {
+        // The local bit is set on the same octets as a TP-Link block: a hotspot, not an AP.
+        assertEquals(
+            listOf("WPA2", "2.4 GHz", "local BSSID"),
+            observationFacts(wifi(id = "52:C7:BF:11:22:33")),
+        )
         assertEquals(
             listOf("WPA2", "2.4 GHz", "local BSSID"),
             observationFacts(wifi(id = "DA:11:22:33:44:55")),
         )
-        // A normal access point adds nothing beyond its security and band.
-        assertEquals(listOf("WPA2", "2.4 GHz"), observationFacts(wifi()))
     }
 
     @Test

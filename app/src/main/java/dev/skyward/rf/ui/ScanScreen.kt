@@ -44,6 +44,7 @@ import dev.skyward.rf.core.SignalScale
 import dev.skyward.rf.core.Units
 import dev.skyward.rf.core.WifiBand
 import dev.skyward.rf.core.WifiSecurity
+import dev.skyward.rf.core.WifiVendor
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.ui.theme.Sky
 import java.text.SimpleDateFormat
@@ -354,11 +355,13 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
 internal fun observationFacts(o: RfObservation): List<String> = listOfNotNull(
     if (o.kind == RfKind.WIFI && o.security.isNotBlank()) WifiSecurity.label(o.security) else null,
     WifiBand.of(o.freqMhz).takeIf { it.isNotBlank() },
-    if (o.kind == RfKind.BLE) {
-        BleIdentity.label(o.name, o.id, o.companyId, o.serviceUuids)
+    when (o.kind) {
+        // A BLE maker comes from the advertisement naming its company; a BSSID has no such field,
+        // so its maker comes from the prefix in the registry's table.
+        RfKind.BLE -> BleIdentity.label(o.name, o.id, o.companyId, o.serviceUuids)
             .takeIf { it != BleKind.UNKNOWN.label }
-    } else {
-        null
+        RfKind.WIFI -> WifiVendor.of(o.id)
+        RfKind.SUBGHZ -> null
     },
     MacAddress.identity(o.id, o.kind).takeIf { it.isNotBlank() },
 )

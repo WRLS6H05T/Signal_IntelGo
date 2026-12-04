@@ -29,12 +29,18 @@ enum class MacKind(val label: String) {
 /** Reads the two bits of an address that are not a maker's. */
 object MacAddress {
 
-    /** The first octet, or null when the string cannot be read as an address at all. */
-    fun firstOctet(mac: String): Int? {
+    /** The twelve address digits, upper case, or null when the string is not an address. */
+    fun digits(mac: String): String? {
         val hex = mac.uppercase().filter { it in "0123456789ABCDEF" }
-        if (hex.length < 2) return null
-        return hex.substring(0, 2).toIntOrNull(16)
+        return if (hex.length >= 12) hex.take(12) else null
     }
+
+    /** `AA:BB:CC`: the 24-bit prefix an IEEE block is assigned as. */
+    fun oui(mac: String): String? =
+        digits(mac)?.take(6)?.chunked(2)?.joinToString(":")
+
+    /** The first octet, or null when the string cannot be read as an address at all. */
+    fun firstOctet(mac: String): Int? = digits(mac)?.take(2)?.toIntOrNull(16)
 
     /** [MacKind] for a well-formed address, or null when it is not one. */
     fun kindOf(mac: String): MacKind? {

@@ -126,14 +126,10 @@ object BleVendor {
 object BleAddress {
 
     /** The twelve address digits, upper case, or null when the string is not an address. */
-    fun digits(mac: String): String? {
-        val hex = mac.uppercase().filter { it in "0123456789ABCDEF" }
-        return if (hex.length >= 12) hex.take(12) else null
-    }
+    fun digits(mac: String): String? = MacAddress.digits(mac)
 
     /** `AA:BB:CC` for any well-formed address; whether it is really IEEE-assigned is unknowable here. */
-    fun oui(mac: String): String? =
-        digits(mac)?.take(6)?.chunked(2)?.joinToString(":")
+    fun oui(mac: String): String? = MacAddress.oui(mac)
 }
 
 /**
