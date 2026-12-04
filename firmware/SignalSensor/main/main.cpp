@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.4.9";
+static const char *FW_VERSION = "1.5.1";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -524,15 +524,20 @@ static int linkWriteRc = 0;
 static char linkLine[160];
 static size_t linkLen = 0;
 
+// The install that receives happens here, once, in the task that reads the port. A delete and
+// reinstall issued from the NimBLE host task while this task was inside uart_read_bytes took the
+// board off USB, so nothing outside the loop touches the driver.
+static bool linkArmed = false;
+
 // Set while a console probe is using the radio: the radio-only loop sweeps on a timer, and a probe
 // racing it would either be refused or measure the loop's pass instead of its own.
 static volatile bool radioPaused = false;
 
-// A driver installed at boot has come up deaf on this board: the pins read as configured, the far
-// end keeps transmitting, and `status` says silent until the driver is installed again - which a
-// `linkpins` call does while running. So until the wire has said something, the link is re-armed
-// every few seconds; once a line arrives the driver is left alone.
-static unsigned long lastLinkArm = 0;
+// The link is installed twice and then left alone: once at boot so the pads are configured, and
+// once from the main loop after the BLE controller has synced, which is the install that has been
+// seen to receive. Both happen in the task that reads the port - a delete and reinstall issued from
+// the NimBLE host task while this one is inside uart_read_bytes took the board off USB once - so the
+// second install waits for a flag the loop checks, and there is no timer.
 
 static void consolePump();
 
@@ -627,18 +632,18 @@ static void printLink() {
     say("link: off (could not start the UART)\r\n");
     return;
   }
+  // Every branch states the same four facts, so the line cannot claim silence while the table is
+  // filling: aps is what the other chip contributed, heard is lines parsed from it.
   unsigned long now = nowMs();
+  const char *state = "ok";
   if (linkLastHeard == 0) {
-    say("link: silent, rx 0 sent %lu/%lu rc %d installed %d (rx %d tx %d)\r\n", linkTxLines,
-        linkTxAttempts, linkWriteRc, (int)uart_is_driver_installed(UART_NUM_0), linkRxPin,
-        linkTxPin);
+    state = "silent";
   } else if (now - linkLastHeard > LINK_STALE_MS) {
-    say("link: lost %lus, heard %lu sent %lu (rx %d tx %d)\r\n", (now - linkLastHeard) / 1000UL,
-        linkRxLines, linkTxLines, linkRxPin, linkTxPin);
-  } else {
-    say("link: ok, %d aps, heard %lu sent %lu (rx %d tx %d)\r\n", linkPeerAps, linkRxLines,
-        linkTxLines, linkRxPin, linkTxPin);
+    state = "lost";
   }
+  say("link: %s, aps %d, heard %lu, sent %lu/%lu rc %d installed %d (rx %d tx %d)\r\n", state,
+      linkPeerAps, linkRxLines, linkTxLines, linkTxAttempts, linkWriteRc,
+      (int)uart_is_driver_installed(UART_NUM_0), linkRxPin, linkTxPin);
 }
 
 #if !SENSOR_BLE_ONLY
@@ -1609,11 +1614,10 @@ extern "C" void app_main(void) {
     // The other chip's findings join the table between one line of this board's own work and the
     // next, so every listing carries both radios.
     linkPump();
-    if (linkLastHeard == 0 && nowMs() - lastLinkArm >= 5000) {
-      lastLinkArm = nowMs();
+    if (!linkArmed && bleSynced) {
+      linkArmed = true;
       linkBegin();
     }
-
     unsigned long now = nowMs();
 
     // Quiet sweeps: counts and advert only, so a poll transcript is never filled with a sweep
