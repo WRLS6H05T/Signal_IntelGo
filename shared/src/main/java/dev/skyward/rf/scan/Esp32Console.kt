@@ -382,19 +382,34 @@ object Esp32Console {
      * after the address, so whatever follows the MAC is used when it looks like a name.
      */
     private fun ssidOf(line: String, mac: String): String {
-        SSID_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return clean(it) }
+        SSID_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return label(it) }
         val after = line.substringAfter(mac, "")
         return clean(after)
     }
 
     /** BLE has no SSID; the advertiser's name sits either side of the address. */
     private fun nameOf(line: String, mac: String): String {
-        SSID_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return clean(it) }
-        NAME_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return clean(it) }
+        SSID_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return label(it) }
+        NAME_LABELLED.find(line)?.groupValues?.getOrNull(1)?.let { return label(it) }
         val after = clean(line.substringAfter(mac, ""))
         if (after.isNotBlank()) return after
         return clean(line.substringBefore(mac))
     }
+
+    /**
+     * A value that came after its own label, taken as printed.
+     *
+     * Numbers are kept: an SSID or a device name is not a measurement, and `MySpectrumWiFif0-5G`
+     * is not the network `MySpectrumWiFif G`. Only a field label that follows it ends the value,
+     * which is how a line that prints `SSID: home CH: 6` still yields `home`.
+     */
+    private fun label(value: String): String =
+        value.split(FIELD_END)[0].trim().trim('"').trim().take(32)
+
+    /** A field label that follows a value on the same line: `RSSI -50`, `CH: 6`, `BSSID=...`. */
+    private val FIELD_END = Regex(
+        """(?i)\s+(?:rssi|signal|dbm|ch|chan|channel|bssid|mac|enc|auth|security)\s*[:=\s]""",
+    )
 
     /** Strips the punctuation and field labels a console line wraps around a value. */
     private fun clean(value: String): String = value
