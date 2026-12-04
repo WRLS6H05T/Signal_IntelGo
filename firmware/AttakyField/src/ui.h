@@ -1,0 +1,36 @@
+// The 320x240 screen: one list, one detail, one status page.
+//
+// Drawn at 4 Hz only when something changed. Nothing on the screen needs a
+// timer to stay correct, so a still device stays still.
+
+#pragma once
+
+#include <stdint.h>
+
+enum UiScreen : uint8_t { UI_LIST = 0, UI_DETAIL = 1, UI_STATUS = 2 };
+
+struct UiView {
+    int screen = UI_LIST;
+    int filter = 0;  // 0 all, 1 Wi-Fi, 2 BLE
+    int sel = 0;     // row in the filtered order
+    int top = 0;     // first visible row
+    bool scanning = false;
+    int batteryPct = -1;
+    float volts = 0.0f;
+    bool gamepad = false;
+    bool cell = false;
+    bool keyboard = false;
+    uint32_t uptimeS = 0;
+    uint32_t hostPolls = 0;
+    uint32_t lastHostAgoS = 0;
+    bool hostSeen = false;
+    char lastVerb[10] = {0};
+    uint32_t heapKb = 0;
+};
+
+namespace ui {
+
+void begin();
+void render(const UiView& view);
+
+}  // namespace ui

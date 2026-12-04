@@ -1,0 +1,244 @@
+// Signal IntelGo Field - the handheld end of the Signal_IntelGo app.
+//
+// A field tool built for the Attaky Core: it sweeps Wi-Fi and BLE, shows what
+// it hears on the Core's own screen, and hands the same findings to the phone
+// over the USB-C cable the Core already uses for its console.
+//
+// Hardware this needs:
+//
+//   Core: ESP32 1.0        required - screen, buttons, radios
+//   Power: Standard Cell   optional - battery level; USB runs it without one
+//   Control: Gamepad       optional - D-pad/ABXY navigate alongside the Core keys
+//   Control: Keyboard      never read; it can stay attached and ignored
+//
+// Nothing here requires a module beyond the Core. Every module is probed, and
+// a missing one removes a line from the status screen, not a way to use the
+// tool: the Core's eight buttons and the screen are the whole interface.
+
+#include <Arduino.h>
+
+#include "board.h"
+#include "console.h"
+#include "hw.h"
+#include "radio.h"
+#include "ui.h"
+
+namespace {
+
+UiView g_view;
+bool g_dirty = true;
+uint32_t g_lastDraw = 0;
+uint32_t g_lastInput = 0;
+uint32_t g_lastPower = 0;
+uint32_t g_lastSweep = 0;
+uint32_t g_lastHost = 0;
+uint32_t g_boot = 0;
+
+struct Buttons {
+    bool up = false, down = false, left = false, right = false;
+    bool enter = false, back = false, filter = false, rescan = false;
+};
+
+Buttons g_prev;
+
+Buttons readButtons() {
+    const hw::Keys k = hw::keys();
+    const hw::Gamepad g = hw::gamepad();
+    Buttons b;
+    b.up = k.up || g.up;
+    b.down = k.down || g.down;
+    b.left = k.left || g.left;
+    b.right = k.right || g.right;
+    b.enter = k.enter || g.a;
+    b.back = k.r2 || g.b;
+    b.filter = k.l1 || g.x;
+    b.rescan = k.r1 || g.r1 || g.y;
+    return b;
+}
+
+void clampSelection() {
+    const int n = radio::orderCount();
+    if (n == 0) {
+        g_view.sel = 0;
+        g_view.top = 0;
+        return;
+    }
+    if (g_view.sel >= n) g_view.sel = n - 1;
+    if (g_view.sel < 0) g_view.sel = 0;
+    // Keep the selection on screen: the list scrolls under a fixed window
+    // rather than the window following a free cursor.
+    if (g_view.sel < g_view.top) g_view.top = g_view.sel;
+    if (g_view.sel >= g_view.top + 7) g_view.top = g_view.sel - 6;
+}
+
+void moveSelection(int delta) {
+    const int n = radio::orderCount();
+    if (n == 0) return;
+    g_view.sel += delta;
+    clampSelection();
+    g_dirty = true;
+}
+
+void refreshFilter() {
+    radio::sortFor(g_view.filter);
+    clampSelection();
+    g_dirty = true;
+}
+
+void sweepNow(bool wifi, bool ble) {
+    g_view.scanning = true;
+    g_dirty = true;
+    hw::led(4);
+    if (wifi) radio::wifiSweep();
+    if (ble) radio::bleSweep(3000);
+    g_view.scanning = false;
+    refreshFilter();
+    g_lastSweep = millis();
+    hw::led(1);
+    g_dirty = true;
+}
+
+void updatePower() {
+    int pct = -1;
+    float volts = 0.0f;
+    const bool ok = hw::battery(pct, volts);
+    if (ok) {
+        if (pct != g_view.batteryPct) g_dirty = true;
+        g_view.batteryPct = pct;
+        g_view.volts = volts;
+        hw::led(pct <= 15 ? 3 : 1);
+    } else {
+        g_view.batteryPct = -1;
+    }
+}
+
+void handleEdges(const Buttons& b) {
+    const bool up = b.up && !g_prev.up;
+    const bool down = b.down && !g_prev.down;
+    const bool left = b.left && !g_prev.left;
+    const bool right = b.right && !g_prev.right;
+    const bool enter = b.enter && !g_prev.enter;
+    const bool back = b.back && !g_prev.back;
+    const bool filter = b.filter && !g_prev.filter;
+    const bool rescan = b.rescan && !g_prev.rescan;
+    g_prev = b;
+
+    if (back) {
+        if (g_view.screen == UI_DETAIL) {
+            g_view.screen = UI_LIST;
+            g_dirty = true;
+        }
+        return;
+    }
+
+    if (enter && g_view.screen == UI_LIST && radio::orderCount() > 0) {
+        g_view.screen = UI_DETAIL;
+        g_dirty = true;
+        return;
+    }
+
+    if (filter) {
+        // ALL -> WIFI -> BLE -> ALL. A filter is a view of the same table, so
+        // switching it never starts a sweep.
+        g_view.filter = (g_view.filter + 1) % 3;
+        refreshFilter();
+        return;
+    }
+
+    if (rescan) {
+        sweepNow(true, true);
+        return;
+    }
+
+    if (up) moveSelection(-1);
+    if (down) moveSelection(+1);
+
+    if (left || right) {
+        if (g_view.screen == UI_DETAIL) {
+            moveSelection(left ? -1 : +1);
+        } else {
+            g_view.screen = (g_view.screen == UI_STATUS) ? UI_LIST : UI_STATUS;
+            g_dirty = true;
+        }
+    }
+}
+
+}  // namespace
+
+void setup() {
+    const uint32_t t0 = millis();
+
+    console::begin();
+    hw::begin();
+    radio::begin();
+    ui::begin();
+
+    // The banner is what tells the app which family this board is; printing it
+    // before the first sweep means a phone that plugs in mid-cycle still
+    // identifies the tool instead of filing it as an unidentified ESP32.
+    console::banner();
+
+    g_boot = millis();
+    // The first standalone sweep starts about a second after boot rather than
+    // a full period later, so the list is not empty while the tool is opened.
+    g_lastSweep = g_boot - SWEEP_PERIOD_MS + 1000UL;
+    g_view.gamepad = hw::gamepad().present;
+    g_view.cell = hw::cellPresent();
+    g_view.keyboard = hw::keyboardPresent();
+    g_view.heapKb = ESP.getFreeHeap() / 1024;
+
+    refreshFilter();
+    updatePower();
+    g_view.screen = UI_LIST;
+    g_dirty = true;
+
+    Serial.printf("[APP] booted in %lu ms, free heap %lu KB\r\n", (unsigned long)(millis() - t0),
+                  (unsigned long)g_view.heapKb);
+    Serial.flush();
+}
+
+void loop() {
+    const uint32_t now = millis();
+
+    // The host's verbs come first: a poll that arrives while the UI is drawing
+    // would otherwise wait a whole frame for a reply.
+    if (console::poll()) {
+        g_lastHost = millis();
+        g_view.hostPolls = console::polls();
+        g_view.hostSeen = true;
+        strncpy(g_view.lastVerb, console::lastVerb(), sizeof g_view.lastVerb - 1);
+        g_view.lastVerb[sizeof g_view.lastVerb - 1] = '\0';
+        refreshFilter();
+        g_dirty = true;
+    }
+
+    if (now - g_lastInput >= 30) {
+        g_lastInput = now;
+        handleEdges(readButtons());
+    }
+
+    if (now - g_lastPower >= 5000) {
+        g_lastPower = now;
+        updatePower();
+    }
+
+    // Standalone sweeps. A host that polled in the last 25 s is already
+    // driving the radio with scanap/blescan; sweeping behind its back would
+    // spend the same antenna twice and cut its listing short.
+    const bool hostActive = console::hostSeen() && (now - g_lastHost < 25000UL);
+    if (!hostActive && now - g_lastSweep >= SWEEP_PERIOD_MS) {
+        sweepNow(true, true);
+    }
+
+    if (g_dirty && now - g_lastDraw >= 200) {
+        g_lastDraw = now;
+        g_dirty = false;
+        g_view.uptimeS = (now - g_boot) / 1000UL;
+        g_view.heapKb = ESP.getFreeHeap() / 1024;
+        g_view.lastHostAgoS = (now - g_lastHost) / 1000UL;
+        g_view.gamepad = hw::gamepad().present;
+        ui::render(g_view);
+    }
+
+    delay(4);
+}
