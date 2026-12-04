@@ -470,34 +470,40 @@ fun DrawScope.drawDroneIcon(at: Offset, r: Float, tint: Color) {
 }
 
 /**
- * A public KiwiSDR: a filled globe under a whip antenna.
+ * A public KiwiSDR: a receiver mast with a whip above it.
  *
- * The glyph has to say "somewhere else". The mesh dish is a radio you or a neighbour put up, the
- * tower is a mast the handset hears, and this is a receiver on the far side of the internet, so it
- * gets the planet with a mast rather than a third dish.
+ * It has to say "somewhere else" - the mesh dish is a radio you or a neighbour put up, the cell
+ * tower is a mast the handset hears, and this is somebody else's antenna on the far side of the
+ * internet - without borrowing either glyph. A ball on a stick did not read as a tower at all:
+ * the disc and the whip merged into one lollipop. A mast does, and it is what the layer is called.
  *
- * Filled for the same reason the dish now is: a hollow circle with a hairline meridian vanished
- * into the basemap at four pixels, and the receiver read as a smudge next to the aircraft pins
- * that draw cleanly. A solid disc with a darker meridian keeps the read at any size.
+ * The body is a filled triangle for the same reason the dish is filled: solid shapes read at four
+ * pixels, and a lattice of hairlines read as dirt on the photo basemap. The dim braces are what
+ * keep the solid body reading as a mast rather than a wedge, and the whip and its tip are what
+ * make it an antenna.
  */
+private object KiwiGlyph {
+    /** Unit-sized mast, scaled by the marker radius: nothing is allocated per marker per frame. */
+    val mast: Path = Path().apply {
+        moveTo(0f, -1.1f)
+        lineTo(0.78f, 1.05f)
+        lineTo(-0.78f, 1.05f)
+        close()
+    }
+}
+
 fun DrawScope.drawKiwiIcon(at: Offset, r: Float, tint: Color) {
-    drawCircle(color = tint, radius = r * 0.9f, center = at)
-    // One meridian, darkened rather than drawn in the outside colour: a notch that says globe
-    // without a second stroke thin enough to disappear.
-    drawArc(
-        color = tint.dim(0.35f),
-        startAngle = 0f,
-        sweepAngle = 360f,
-        useCenter = false,
-        topLeft = Offset(at.x - r * 0.36f, at.y - r * 0.9f),
-        size = Size(r * 0.72f, r * 1.8f),
-        style = Stroke(width = r * 0.26f),
-    )
-    // The whip, filled to the same weight: what makes it a receiver and not a planet.
-    drawLine(
-        color = tint,
-        start = Offset(at.x, at.y - r * 0.8f),
-        end = Offset(at.x, at.y - r * 1.6f),
-        strokeWidth = r * 0.3f,
-    )
+    withTransform({
+        translate(at.x, at.y)
+        scale(r, r, Offset.Zero)
+    }) {
+        drawPath(KiwiGlyph.mast, tint)
+        // Two crossed braces and a foot: the lattice that makes the body a mast.
+        drawLine(tint.dim(0.35f), Offset(-0.44f, 0.55f), Offset(0.44f, 0.12f), 0.13f)
+        drawLine(tint.dim(0.35f), Offset(-0.44f, 0.12f), Offset(0.44f, 0.55f), 0.13f)
+        drawLine(tint.dim(0.35f), Offset(-0.62f, 0.84f), Offset(0.62f, 0.84f), 0.11f)
+        // The whip, with its tip: what makes it a receiver and not just a tower.
+        drawLine(tint, Offset(0f, -1.0f), Offset(0f, -2.0f), 0.22f)
+        drawCircle(tint, radius = 0.22f, center = Offset(0f, -2.06f))
+    }
 }

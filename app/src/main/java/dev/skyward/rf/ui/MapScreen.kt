@@ -1040,11 +1040,10 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
         // the table flows over these cards rather than shoving them aside.
-        // A rig with two boards on the cable gets a card twice as wide, so each board's lines -
-        // the C5 link state among them - have room instead of ending in an ellipsis. The boards
-        // stay stacked: two columns inside one doubled card would leave each one narrower than
-        // it was at the single width, which is the opposite of what was asked for. A screen too
-        // narrow for the pair gets what fits rather than a card running off it.
+        // A rig with two boards on the cable gets a card twice as wide, split into one column
+        // per board: the C3 on the left, the C5 on the right. Collapsed, the card is the two
+        // names and nothing else; opening it is what fills both columns with their detail. A
+        // screen too narrow for the pair gets what fits rather than a card running off it.
         // Two boards, or one board answering a second chip down the wire: on this rig the C5
         // often holds no USB port of its own while it is sweeping, so the cable link is the
         // honest sign that two ESP32s are attached. One board alone stays single width.
@@ -1173,18 +1172,23 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                                     ) { code -> onAssign(h, code) }
                                 }
                                 Column(Modifier.weight(1f)) {
+                                    // The name stays when the card is shut: the second chip has
+                                    // no port of its own to be listed by, so this line is the
+                                    // only thing that says it is there at all.
                                     Text("C5 \u00b7 via cable", color = Sky.esp32, fontSize = 11.sp, maxLines = 1)
-                                    Text(
-                                        "the second chip, down the wire",
-                                        color = Sky.textDim,
-                                        fontSize = 9.sp,
-                                        maxLines = 1,
-                                    )
-                                    if (peerLines.isEmpty()) {
-                                        Text("no answer from it yet", color = Sky.textDim, fontSize = 9.sp)
-                                    } else {
-                                        peerLines.forEach { (k, v) ->
-                                            Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
+                                    if (espOpen) {
+                                        Text(
+                                            "the second chip, down the wire",
+                                            color = Sky.textDim,
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                        )
+                                        if (peerLines.isEmpty()) {
+                                            Text("no answer from it yet", color = Sky.textDim, fontSize = 9.sp)
+                                        } else {
+                                            peerLines.forEach { (k, v) ->
+                                                Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
@@ -1735,8 +1739,12 @@ private fun assignBand(c: Container, h: HwEntry, code: String) {
 }
 
 /**
- * One attached board as it reads in the ESP32 card: identity, then its lines when the card is
- * open, then the band its scan was given.
+ * One attached board as it reads in the ESP32 card: its name, then - only once the card is open -
+ * its transport line, its readings, and the band its scan was given.
+ *
+ * Shut, a board is one line. The card is the two names side by side until it is opened, which is
+ * what makes a doubled card readable at a glance instead of a block of text that has to be
+ * collapsed to get out of the map's way.
  */
 @Composable
 private fun HwEntryBlock(
@@ -1747,8 +1755,8 @@ private fun HwEntryBlock(
     onAssign: (String) -> Unit,
 ) {
     Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
-    Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
     if (!open) return
+    Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
     lines.forEach { (k, v) ->
         Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
     }
@@ -1804,7 +1812,8 @@ private fun StatusCard(
             }
             if (onToggle != null) {
                 Spacer(Modifier.width(5.dp))
-                Text(if (open) "▼" else "▲", color = Sky.textDim, fontSize = 9.sp)
+                // Down when there is something below to drop into, up once it is open.
+                Text(if (open) "▲" else "▼", color = Sky.textDim, fontSize = 9.sp)
             }
         }
         content()
