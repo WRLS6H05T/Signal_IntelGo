@@ -62,6 +62,15 @@ class ObservationFactsTest {
             listOf("WPA3", "2.4 GHz", "ubiquiti"),
             observationFacts(wifi(id = "78:8A:20:33:44:55", security = "WPA3")),
         )
+        // The box an ISP hands out, and the camera on the next wall: most of a street's other SSIDs.
+        assertEquals(
+            listOf("WPA2", "2.4 GHz", "sagemcom"),
+            observationFacts(wifi(id = "34:8A:AE:11:22:33")),
+        )
+        assertEquals(
+            listOf("WPA2", "2.4 GHz", "hikvision"),
+            observationFacts(wifi(id = "C0:56:E3:11:22:33")),
+        )
     }
 
     @Test

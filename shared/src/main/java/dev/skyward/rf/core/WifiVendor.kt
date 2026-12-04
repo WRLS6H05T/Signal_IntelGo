@@ -31,15 +31,15 @@ object WifiVendor {
         // Espressif Inc. - ESP8266/ESP32 modules, which is most of the sensor and camera boards.
         "espressif" to listOf("24:0A:C4", "84:0D:8E", "A4:CF:12"),
         // TP-LINK TECHNOLOGIES CO.,LTD. - home routers, extenders and the Omada line.
-        "tp-link" to listOf("00:1D:0F", "14:CC:20", "50:C7:BF", "D8:47:32"),
+        "tp-link" to listOf("00:1D:0F", "14:CC:20", "50:C7:BF", "D8:47:32", "F8:1A:67"),
         // Ubiquiti Inc - UniFi access points.
         "ubiquiti" to listOf("04:18:D6", "74:AC:B9", "78:8A:20"),
         // NETGEAR - home routers and the Orbi mesh.
         "netgear" to listOf("00:1B:2F", "00:24:B2", "2C:30:33", "84:1B:5E"),
         // ASUSTek COMPUTER INC. - the RT/GT router line.
         "asus" to listOf("2C:56:DC", "34:97:F6", "38:2C:4A"),
-        // D-Link Corporation
-        "d-link" to listOf("00:1E:58"),
+        // D-Link Corporation / D-Link International
+        "d-link" to listOf("00:1E:58", "E4:6F:13"),
         // Cisco-Linksys, LLC
         "linksys" to listOf("00:1D:7E"),
         // TRENDnet, Inc.
@@ -50,12 +50,47 @@ object WifiVendor {
         "google" to listOf("00:1A:11", "F4:F5:D8"),
         // Amazon Technologies Inc.
         "amazon" to listOf("44:65:0D"),
+
+        // --- The gateway an ISP hands out: the box whose SSID is the first one seen from a window.
+
+        // Sagemcom Broadband SAS - the Sky and BT home hubs, and a long run of ISP CPE.
+        "sagemcom" to listOf("34:8A:AE", "7C:03:D8"),
+        // Vantiva USA LLC - formerly Technicolor, which is the same boxes under the old name.
+        "vantiva" to listOf("44:32:C8", "8C:04:FF"),
+        // Commscope - the Arris cable gateways, SURFboard and the Virgin Media hubs.
+        "commscope" to listOf("00:1D:CF", "78:71:9C"),
+        // Compal Broadband Networks, Inc.
+        "compal" to listOf("38:43:7D"),
+        // HUAWEI TECHNOLOGIES CO.,LTD - ONTs and routers for a number of ISPs.
+        "huawei" to listOf("00:E0:FC", "48:46:FB", "70:72:3C", "4C:1F:CC"),
+        // zte corporation
+        "zte" to listOf("00:15:EB"),
+        // Arcadyan Corporation - the CPE behind several ISP router designs.
+        "arcadyan" to listOf("88:03:55"),
+
+        // --- The camera on a pole or a wall.
+
         // Axis Communications AB - the camera on a pole.
         "axis" to listOf("00:40:8C"),
-        // Hangzhou Hikvision Digital Technology Co.,Ltd.
-        "hikvision" to listOf("44:19:B6", "4C:BD:8F", "BC:AD:28"),
+        // Hangzhou Hikvision Digital Technology Co.,Ltd. - including the EZVIZ line.
+        "hikvision" to listOf("44:19:B6", "4C:BD:8F", "BC:AD:28", "C0:56:E3", "28:57:BE"),
         // Zhejiang Dahua Technology Co., Ltd.
-        "dahua" to listOf("3C:EF:8C", "90:02:A9", "E0:50:8B"),
+        "dahua" to listOf("3C:EF:8C", "90:02:A9", "E0:50:8B", "3C:E3:6B"),
+        // Reolink Innovation Limited
+        "reolink" to listOf("EC:71:DB"),
+        // Zhejiang Uniview Technologies Co., Ltd.
+        "uniview" to listOf("48:EA:63"),
+        // SAMSUNG TECHWIN CO.,LTD - the Wisenet cameras, now sold as Hanwha Vision.
+        "hanwha" to listOf("00:09:18"),
+        // Vivotek, Inc.
+        "vivotek" to listOf("00:02:D1"),
+        // Xiaomi Communications Co Ltd - the Mi and Imou cameras.
+        "xiaomi" to listOf("64:CC:2E"),
+        // Ring LLC
+        "ring" to listOf("5C:47:5E"),
+        // Wyze Labs Inc
+        "wyze" to listOf("2C:AA:8E"),
+
         // VMware, Inc. - a virtual adapter, which is a BSSID on a laptop and not an access point.
         "vmware" to listOf("00:0C:29"),
     )

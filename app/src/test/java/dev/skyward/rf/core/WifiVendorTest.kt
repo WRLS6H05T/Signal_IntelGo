@@ -28,6 +28,7 @@ class WifiVendorTest {
         "14:CC:20" to "tp-link",
         "50:C7:BF" to "tp-link",
         "D8:47:32" to "tp-link",
+        "F8:1A:67" to "tp-link",
         // Ubiquiti Inc
         "04:18:D6" to "ubiquiti",
         "74:AC:B9" to "ubiquiti",
@@ -41,8 +42,9 @@ class WifiVendorTest {
         "2C:56:DC" to "asus",
         "34:97:F6" to "asus",
         "38:2C:4A" to "asus",
-        // D-Link Corporation
+        // D-Link Corporation / D-Link International
         "00:1E:58" to "d-link",
+        "E4:6F:13" to "d-link",
         // Cisco-Linksys, LLC
         "00:1D:7E" to "linksys",
         // TRENDnet, Inc.
@@ -54,16 +56,53 @@ class WifiVendorTest {
         "F4:F5:D8" to "google",
         // Amazon Technologies Inc.
         "44:65:0D" to "amazon",
+        // Sagemcom Broadband SAS
+        "34:8A:AE" to "sagemcom",
+        "7C:03:D8" to "sagemcom",
+        // Vantiva USA LLC, formerly Technicolor
+        "44:32:C8" to "vantiva",
+        "8C:04:FF" to "vantiva",
+        // Commscope - the Arris gateways
+        "00:1D:CF" to "commscope",
+        "78:71:9C" to "commscope",
+        // Compal Broadband Networks, Inc.
+        "38:43:7D" to "compal",
+        // HUAWEI TECHNOLOGIES CO.,LTD
+        "00:E0:FC" to "huawei",
+        "48:46:FB" to "huawei",
+        "70:72:3C" to "huawei",
+        "4C:1F:CC" to "huawei",
+        // zte corporation
+        "00:15:EB" to "zte",
+        // Arcadyan Corporation
+        "88:03:55" to "arcadyan",
         // Axis Communications AB
         "00:40:8C" to "axis",
         // Hangzhou Hikvision Digital Technology Co.,Ltd.
         "44:19:B6" to "hikvision",
         "4C:BD:8F" to "hikvision",
         "BC:AD:28" to "hikvision",
+        "C0:56:E3" to "hikvision",
+        "28:57:BE" to "hikvision",
         // Zhejiang Dahua Technology Co., Ltd.
         "3C:EF:8C" to "dahua",
         "90:02:A9" to "dahua",
         "E0:50:8B" to "dahua",
+        "3C:E3:6B" to "dahua",
+        // Reolink Innovation Limited
+        "EC:71:DB" to "reolink",
+        // Zhejiang Uniview Technologies Co., Ltd.
+        "48:EA:63" to "uniview",
+        // SAMSUNG TECHWIN CO.,LTD, now Hanwha Vision
+        "00:09:18" to "hanwha",
+        // Vivotek, Inc.
+        "00:02:D1" to "vivotek",
+        // Xiaomi Communications Co Ltd
+        "64:CC:2E" to "xiaomi",
+        // Ring LLC
+        "5C:47:5E" to "ring",
+        // Wyze Labs Inc
+        "2C:AA:8E" to "wyze",
         // VMware, Inc.
         "00:0C:29" to "vmware",
     )
@@ -90,6 +129,8 @@ class WifiVendorTest {
         // block. The tag and the maker are separate answers, and this is where they part.
         assertNull(WifiVendor.of("52:C7:BF:11:22:33"))
         assertNull(WifiVendor.of("DA:11:22:33:44:55"))
+        // A local bit on a gateway's octets is still only a hotspot.
+        assertNull(WifiVendor.of("36:4A:AE:11:22:33"))
         // The same address is still tagged as a virtual interface by the bit reader.
         assertEquals("local BSSID", MacAddress.identity("52:C7:BF:11:22:33", RfKind.WIFI))
     }
