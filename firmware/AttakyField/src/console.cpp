@@ -109,7 +109,7 @@ void begin() {
 }
 
 void banner() {
-    Serial.printf("\r\nSignal IntelGo sensor field 1.1.0\r\n");
+    Serial.printf("\r\nSignal IntelGo sensor field 1.2.0\r\n");
     Serial.printf("Attaky Core (ESP32-S3), Wi-Fi 2.4 GHz + BLE\r\n");
     Serial.printf("console: status / gps / scanap / blescan / help\r\n\r\n");
     Serial.flush();
@@ -120,7 +120,7 @@ void statusTo(Print& out) {
     float volts = 0.0f;
     const bool hasCell = hw::battery(pct, volts);
 
-    out.printf("Signal IntelGo sensor field 1.1.0 (Attaky Core, ESP32-S3)\r\n");
+    out.printf("Signal IntelGo sensor field 1.2.0 (Attaky Core, ESP32-S3)\r\n");
     out.printf("APs found: %d\r\n", radio::wifiCount());
     out.printf("BLE devices: %d\r\n", radio::bleCount());
     // This board has no GNSS: the Attaky's only positioning module is the

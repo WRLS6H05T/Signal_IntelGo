@@ -12,7 +12,7 @@ namespace hw {
 
 struct Keys {
     bool up = false, down = false, left = false, right = false;
-    bool enter = false, l1 = false, r1 = false, r2 = false;
+    bool enter = false, l1 = false, r2 = false;
     bool pwr = false;
 };
 
@@ -26,7 +26,7 @@ struct Gamepad {
 /** Starts the shared I2C bus and probes/initialises everything it finds. */
 void begin();
 
-/** The eight expander buttons, active low, as pressed booleans. */
+/** The seven expander buttons, active low, as pressed booleans. */
 Keys keys();
 
 /** The expander's port-0 input byte as read: 0xFF means nothing is pressed. */

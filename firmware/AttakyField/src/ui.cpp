@@ -224,7 +224,7 @@ void drawStatus(const UiView& v) {
     int n = 0;
 
     rows[n].label = "FIRMWARE";
-    snprintf(rows[n++].value, 36, "field 1.1.0");
+    snprintf(rows[n++].value, 36, "field 1.2.0");
 
     // Why it restarted: a brownout or panic loop and a still screen look the
     // same from outside, and only the board can say which one it is.
@@ -260,7 +260,7 @@ void drawStatus(const UiView& v) {
     rows[n].label = "KEYS";
     {
         static const char* const names[8] = {"up", "down", "left", "right",
-                                             "enter", "L1", "R1", "R2"};
+                                             "enter", "L1", "sweep", "back"};
         char held[36] = {0};
         for (int i = 0; i < 8; i++) {
             if (!(v.keys & (1u << i))) continue;

@@ -76,7 +76,9 @@ Buttons readButtons() {
     b.enter = k.enter || g.a || hw::bootPressed() || hw::touchTapped();
     b.back = k.r2 || g.b;
     b.filter = k.l1 || g.x;
-    b.rescan = k.r1 || g.r1 || g.y;
+    // A Core has no R1: its top-right shoulder is R2, and R2 is BACK. The
+    // short press of POWER is the only free button left for a sweep.
+    b.rescan = k.pwr || g.r1 || g.y;
     return b;
 }
 

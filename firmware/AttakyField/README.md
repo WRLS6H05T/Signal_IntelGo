@@ -14,8 +14,11 @@ phone over the USB-C cable.
 | **Control: Gamepad** | optional | D-pad / A / B / X / Y navigate alongside the Core keys |
 | **Control: Keyboard** | optional, ignored | it may stay attached; no key on it is ever read |
 
-With only the Core attached, the eight Core buttons plus the screen are the
-whole interface. Nothing blocks on a module probe: a missing module removes a
+With only the Core attached, its seven expander buttons, its BOOT button and
+the screen are the whole interface. The front keys are UP, DOWN, LEFT, RIGHT
+and SELECT on expander `0x59` P00-P04; the top edge adds L1 (P05), R2 (P06)
+and POWER (P07). POWER's long press is a hardware switch, so only its short
+press is a key. Nothing blocks on a module probe: a missing module removes a
 line from the status page, not a way to use the tool.
 
 ENTER has three independent sources on purpose - the expander keys, the BOOT
@@ -31,9 +34,9 @@ is how a restart loop is told from a still screen.
 |---|---|---|---|
 | Up / Down | D-pad | D-pad | move the selection |
 | Enter | SELECT, BOOT, or a screen tap | A | open the selected signal |
-| Back | right shoulder (R2) | B | leave the detail page |
-| Filter | left shoulder (L1) | X | ALL → WIFI → BLE |
-| Rescan | right shoulder (R1) | Y or R1 | sweep both radios now |
+| Back | top-right shoulder (R2) | B | leave the detail page |
+| Filter | top-left shoulder (L1) | X | ALL → WIFI → BLE |
+| Rescan | POWER, short press | Y or R1 | sweep both radios now |
 | Screen | D-pad left/right | D-pad | list ↔ status (or next signal in detail) |
 
 ## Build and flash
