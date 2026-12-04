@@ -163,6 +163,10 @@ bool battery(int& percent, float& volts) {
     uint8_t b[2];
     if (!readRegs(I2C_FUEL, 0x02, b, 2)) return false;  // VCELL, 1.25 mV/LSB
     volts = (float)(((uint16_t)b[0] << 8) | b[1]) * 0.00125f;
+    // A gauge that answers while no cell is fitted (the module powered from
+    // USB) reports a near-zero pack. That is not a flat battery, it is no
+    // battery: calling it 0 % would paint the LED red on a healthy device.
+    if (volts < 2.8f) return false;
     if (!readRegs(I2C_FUEL, 0x04, b, 2)) return false;  // SOC, 1/256 %
     percent = (int)((((uint16_t)b[0] << 8) | b[1]) / 256.0f);
     if (percent < 0) percent = 0;

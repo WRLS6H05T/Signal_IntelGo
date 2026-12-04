@@ -224,7 +224,7 @@ void drawStatus(const UiView& v) {
     int n = 0;
 
     rows[n].label = "FIRMWARE";
-    snprintf(rows[n++].value, 36, "field 1.0.0");
+    snprintf(rows[n++].value, 36, "field 1.0.1");
 
     rows[n].label = "RADIO";
     snprintf(rows[n++].value, 36, "Wi-Fi + BLE / ESP32-S3");
@@ -279,6 +279,19 @@ void begin() {
     tft.setRotation(3);
     tft.fillScreen(BG);
     tft.setTextPadding(0);
+    tft.setTextWrap(false);
+
+    // The backlight is a PWM pin and must be driven by the firmware. Leaving it
+    // only to TFT_eSPI is not enough on this Core: the library drives a plain
+    // HIGH at best, and with the pin undriven the panel flickers. LEDC at
+    // 20 kHz keeps the PWM out of the audible band.
+    ledcAttach(PIN_TFT_BL, BACKLIGHT_PWM_HZ, 8);
+    backlight(100);
+}
+
+void backlight(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    ledcWrite(PIN_TFT_BL, (uint32_t)pct * 255u / 100u);
 }
 
 void render(const UiView& v) {

@@ -33,4 +33,7 @@ namespace ui {
 void begin();
 void render(const UiView& view);
 
+/** Backlight duty, 0-100. The Core's backlight is a PWM pin, not a switch. */
+void backlight(uint8_t pct);
+
 }  // namespace ui

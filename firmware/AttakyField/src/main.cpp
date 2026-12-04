@@ -99,6 +99,7 @@ void sweepNow(bool wifi, bool ble) {
 }
 
 void updatePower() {
+    static int lastDuty = -1;
     int pct = -1;
     float volts = 0.0f;
     const bool ok = hw::battery(pct, volts);
@@ -106,9 +107,24 @@ void updatePower() {
         if (pct != g_view.batteryPct) g_dirty = true;
         g_view.batteryPct = pct;
         g_view.volts = volts;
-        hw::led(pct <= 15 ? 3 : 1);
+        // A low reading is only believable when the voltage agrees with it: a
+        // gauge that says 0 % at 4.0 V has not learned the pack yet, and a red
+        // LED on a healthy battery reads as a fault.
+        const bool low = pct <= 15 && volts < 3.5f;
+        hw::led(low ? 3 : 1);
+        const int duty = low ? 45 : 100;
+        if (duty != lastDuty) {
+            lastDuty = duty;
+            ui::backlight((uint8_t)duty);
+        }
     } else {
+        if (g_view.batteryPct != -1) g_dirty = true;
         g_view.batteryPct = -1;
+        hw::led(1);
+        if (lastDuty != 100) {
+            lastDuty = 100;
+            ui::backlight(100);
+        }
     }
 }
 
@@ -191,6 +207,11 @@ void setup() {
     updatePower();
     g_view.screen = UI_LIST;
     g_dirty = true;
+
+    // One frame before any radio work: if the panel and its backlight are
+    // healthy this is a still picture, which is also the fastest way to tell a
+    // display fault from a radio fault when the tool is first powered on.
+    ui::render(g_view);
 
     Serial.printf("[APP] booted in %lu ms, free heap %lu KB\r\n", (unsigned long)(millis() - t0),
                   (unsigned long)g_view.heapKb);
