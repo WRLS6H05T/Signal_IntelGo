@@ -110,7 +110,9 @@ class Esp32SweepTest {
     @Test
     fun `the sensor firmware is polled with the verbs its console actually has`() {
         assertEquals(
-            listOf("gps\r\n", "scanap\r\n", "blescan\r\n"),
+            // `status` first: it is the only verb that prints the wire the second chip's
+            // findings arrive on, and the app has to see that wire on every poll.
+            listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n"),
             Esp32Console.commands(BoardFamily.SIGNALSENSOR),
         )
     }

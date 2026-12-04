@@ -210,11 +210,18 @@ private fun buildHardware(
             HwEntry(
                 id = b.key,
                 title = b.label,
-                detail = "USB \u00b7 ${b.transport.label}",
+                // The wire to the second chip is on the summary line, not only inside the card:
+                // an operator looking at a rig that has stopped hearing 5 GHz needs to see the
+                // link state without opening anything.
+                detail = "USB \u00b7 ${b.transport.label}" +
+                    (r.link?.let { " \u00b7 C5 link $it" } ?: ""),
                 lines = listOf(
                     "Firmware" to b.version.ifBlank { "\u2014" },
                     "Chip" to b.chip.ifBlank { String.format("%04x:%04x", b.vendorId, b.productId) },
-                    "APs seen" to seen(n?.wifiCount ?: 0),
+                    // On this rig the APs a C3 prints are the second chip's: the C3 image has no
+                    // Wi-Fi radio, so the count is what the C5 found and sent down the wire.
+                    "APs seen" to if (!telemetry) "\u2014" else
+                        (n?.wifiCount ?: 0).toString() + (r.link?.let { " \u00b7 via C5" } ?: ""),
                     "Sub-GHz" to when (r.subGhz) {
                         true -> "CC1101 \u00b7 ${n?.subGhzHits ?: 0} carriers"
                         false -> "no radio"
@@ -223,7 +230,15 @@ private fun buildHardware(
                     "BLE seen" to seen(n?.bleCount ?: 0),
                     // Only one wired board holds the cable at a time; the rest are listed but
                     // waiting, which is what stops two consoles fighting over one port.
-                    "Link" to if (b.active) "active" else "waiting",
+                    "Cable" to if (b.active) "active" else "waiting",
+                    // The inter-board wire, in the board's own terms: `aps` is the second chip's
+                    // contribution, so a link that reads `lost` with a frozen count is visible as
+                    // exactly that rather than as a rig that has simply stopped finding networks.
+                    "C5 link" to when {
+                        r.link == null -> "\u2014"
+                        r.peerAps != null -> "${r.link} \u00b7 ${r.peerAps} aps"
+                        else -> r.link.orEmpty()
+                    },
                     "GNSS" to gnss,
                     // Whether the board has a GPS module at all, which decides whether its
                     // position can be believed or borrowed as the observer.
@@ -240,8 +255,10 @@ private fun buildHardware(
                 assignKey = b.key,
                 // The board's own chip wins when the node table has no entry for it: a card
                 // that lost its 5 GHz choices because a node lookup missed is exactly the bug
-                // this flag exists to prevent.
-                dualBand = n?.dualBand ?: b.dualBand,
+                // this flag exists to prevent. A 5 GHz row in the listing is the rig's 5 GHz
+                // radio answering - on a C3 that radio is the C5's, arriving over the wire - so
+                // the card offers the band that produced the row.
+                dualBand = (n?.dualBand ?: b.dualBand) || b.sweep.aps.any { it.channel > 14 },
                 bleCap = n?.hasBle ?: true,
                 // The module being fitted is what the GPS switch is for, so a board that
                 // answered "no fix" but has a receiver still gets the switch: hasGps alone is

@@ -41,6 +41,14 @@ class LiveCableTest {
                 identity?.family,
             )
 
+            // `status` is what the desk now asks on every poll: it is the only verb that prints
+            // the wire to the second chip, and the panel's link line is read from it.
+            val status = exchange(link, "status\r\n", 2_500)
+            val reading = Esp32Console.parse(status)
+            if (greeting.contains("C3", ignoreCase = true) || greeting.contains("C5", ignoreCase = true)) {
+                assertEquals("link state missing from: $status", "ok", reading.link)
+            }
+
             val text = exchange(link, "scanap\r\n", 4_000)
             val sweep = Esp32Console.parseScan(text)
             assertTrue("no networks parsed from: $text", sweep.aps.isNotEmpty())

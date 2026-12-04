@@ -1,6 +1,8 @@
 package dev.skyward.rf.scan
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,6 +80,50 @@ class BoardTranscriptTest {
         assertEquals("", hidden.ssid)
         assertEquals(157, hidden.channel)
         assertEquals(-86, hidden.rssi)
+    }
+
+    /**
+     * The C3's `status` reply, verbatim from COM6: the banner, its fix, and the wire to the C5.
+     *
+     * `aps 21` on the link line is the second chip's contribution, not a sweep total - the C3
+     * image has no Wi-Fi radio - so it has to be read as the link's count and nothing else.
+     */
+    private val statusTranscript = """
+        SignalSensor v1.5.3 esp32 (ESP32-C3)
+        BLE devices: 0
+        GPS: 3D fix, Sats: 17, HDOP: 0.70
+        Lat: 34.230636
+        Lon: -86.147103
+        Alt: 337
+        GPS pin: 3 baud: 9600
+        link: ok, aps 21, heard 98, sent 52/52 rc 82 installed 1 (rx 3 tx 2)
+    """.trimIndent()
+
+    @Test
+    fun `status reports the wire to the second chip`() {
+        val r = Esp32Console.parse(statusTranscript)
+        assertEquals("ok", r.link)
+        assertEquals(21, r.peerAps)
+        // The link's own count is not the board's AP sweep: reading `aps 21` as a sweep total
+        // would put 21 networks on a panel that has no rows to go with them.
+        assertNull(r.wifi)
+        assertFalse(r.isEmpty)
+    }
+
+    @Test
+    fun `a wire that has gone quiet says so, and says it with its own count`() {
+        val r = Esp32Console.parse("link: lost, aps 0, heard 184, sent 0/52 rc 0 installed 1 (rx 2 tx 3)")
+        assertEquals("lost", r.link)
+        assertEquals(0, r.peerAps)
+    }
+
+    @Test
+    fun `every poll of the rig asks for the wire, not only the first`() {
+        val verbs = Esp32Console.commandsFor(BoardFamily.SIGNALSENSOR, null, "w24+ble", identify = false)
+        assertTrue(verbs.any { it.startsWith("status") })
+        // The rest of the poll is unchanged: the wire is asked about beside the sweeps it carries.
+        assertTrue(verbs.any { it.startsWith("scanap") })
+        assertTrue(verbs.any { it.startsWith("blescan") })
     }
 
     @Test

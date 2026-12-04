@@ -68,7 +68,9 @@ class ScanPlanTest {
     @Test
     fun `a ble only assignment asks the board for ble and a fix`() {
         assertEquals(
-            listOf("gps\r\n", "blescan\r\n"),
+            // `status` is not a sweep: it is the only verb that prints the wire to the second
+            // chip, so it leads every poll whatever the assignment.
+            listOf("status\r\n", "gps\r\n", "blescan\r\n"),
             Esp32Console.commandsFor(BoardFamily.SIGNALSENSOR, null, ScanPlan.BLE),
         )
     }
@@ -76,7 +78,7 @@ class ScanPlanTest {
     @Test
     fun `a wi-fi assignment asks for no ble sweep`() {
         assertEquals(
-            listOf("gps\r\n", "scanap\r\n"),
+            listOf("status\r\n", "gps\r\n", "scanap\r\n"),
             Esp32Console.commandsFor(BoardFamily.SIGNALSENSOR, null, ScanPlan.W24),
         )
     }
@@ -117,7 +119,7 @@ class ScanPlanTest {
     }
 
     @Test
-    fun `a board with no chip reported is asked who it is on every poll`() {
+    fun `status leads every poll, whether or not the chip is known`() {
         val identified = Esp32Console.commandsFor(
             BoardFamily.SIGNALSENSOR,
             null,
@@ -126,10 +128,11 @@ class ScanPlanTest {
         )
         assertEquals("status\r\n", identified.first())
         assertTrue(identified.any { it.startsWith("scanap") })
-        // Only while the chip is unknown: a board that has named itself is not asked again.
-        assertFalse(
-            Esp32Console.commandsFor(BoardFamily.SIGNALSENSOR, null, ScanPlan.W24)
-                .any { it.startsWith("status") },
+        // Not only while the chip is unknown: `status` is also the only verb that prints the
+        // link to the second chip, and a link state that is never refreshed is not a link state.
+        assertEquals(
+            identified,
+            Esp32Console.commandsFor(BoardFamily.SIGNALSENSOR, null, ScanPlan.W24),
         )
     }
 

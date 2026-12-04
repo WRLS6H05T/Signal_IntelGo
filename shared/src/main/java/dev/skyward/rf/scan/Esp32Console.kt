@@ -29,10 +29,18 @@ object Esp32Console {
         val subGhz: Boolean? = null,
         /** Drones broadcasting Remote ID that the board heard on its last BLE sweep. */
         val remoteId: Int? = null,
+        /**
+         * The board's own account of the wire to its second radio: `ok`, `lost`, `silent` or
+         * `off`. Only this project's firmware prints one; every other board leaves it null.
+         */
+        val link: String? = null,
+        /** Networks the second chip sent down that wire, as the board counted them. */
+        val peerAps: Int? = null,
     ) {
         /** Nothing worth showing: the poll produced no numbers at all. */
         val isEmpty: Boolean
-            get() = wifi == null && ble == null && sats == null && lat == null && lon == null
+            get() = wifi == null && ble == null && sats == null && lat == null && lon == null &&
+                link == null
 
         /** Newer values win; a field this poll did not mention keeps its earlier value. */
         fun merge(other: Reading): Reading = Reading(
@@ -47,6 +55,8 @@ object Esp32Console {
             gps = other.gps ?: gps,
             subGhz = other.subGhz ?: subGhz,
             remoteId = other.remoteId ?: remoteId,
+            link = other.link ?: link,
+            peerAps = other.peerAps ?: peerAps,
         )
     }
 
@@ -112,7 +122,11 @@ object Esp32Console {
         BoardFamily.MARAUDER -> listOf("stopscan\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
         // The project's own sensor sweeps once per verb and has finished printing before the
         // next command is read, so there is never a sweep left running to stop.
-        BoardFamily.SIGNALSENSOR -> listOf("gps\r\n", "scanap\r\n", "blescan\r\n")
+        // `status` leads on every poll, not only the first: it is the only verb that prints the
+        // wire to the second chip, and without it the app sees the C5's networks arrive while
+        // having no idea whether the link carrying them is alive, lost or silent.
+        BoardFamily.SIGNALSENSOR ->
+            listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
         // An unidentified board is not a board without a console: it is usually one that was
         // mid-sweep for the whole probe window. It is asked who it is - `status` is answered with
         // the banner that names the firmware - and given a fix request, which is all a headless
@@ -211,6 +225,17 @@ object Esp32Console {
     private val FIX_YES = Regex("""(?i)(?:\bfix\b\s*[:=]\s*(?:yes|true|ok|valid|acquired|on|1)\b|\b(?:gps|gnss)\s*[:=]\s*(?:fix|3d|valid|acquired)\b)""")
     private val FIX_NO = Regex("""(?i)(?:\bfix\b\s*[:=]\s*(?:no|false|none|invalid|lost|off|0)\b|\b(?:gps|gnss)\s*[:=]\s*(?:no\s*fix|none|lost|waiting|searching)\b)""")
 
+    /**
+     * The wire to the second radio: `link: ok, aps 21, heard 98, sent 52/52 rc 82 installed 1`.
+     *
+     * The state is the whole point - a rig whose link says `lost` still lists the networks it
+     * heard before the wire went quiet, and those are not this sweep's findings.
+     */
+    private val LINK_STATE = Regex("""(?i)\blink\s*[:=]\s*(ok|lost|silent|off|up|down|no\s+link)\b""")
+
+    /** The `aps N` inside that same line: the networks the second chip contributed, not a sweep. */
+    private val LINK_PEER_APS = Regex("""(?i)\blink\s*:[^\n]*?\baps\s*[:=]?\s*(\d+)\b""")
+
     /** Turns a poll's transcript into a [Reading]; never throws. */
     fun parse(text: String): Reading {
         var out = Reading()
@@ -253,6 +278,11 @@ object Esp32Console {
             // The count is read from the original transcript: its line is scrubbed out of `own`
             // so that nothing else can read the drone's fields as the board's own.
             remoteId = REMOTE_ID_COUNT.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull(),
+            link = LINK_STATE.find(own)?.groupValues?.getOrNull(1)
+                ?.lowercase()?.replace(Regex("""\s+"""), " "),
+            // Read from the link line alone: an `aps 21` elsewhere belongs to a sweep total and
+            // is already [wifi].
+            peerAps = LINK_PEER_APS.find(own)?.groupValues?.getOrNull(1)?.toIntOrNull(),
         )
         // A board saying "cc1101" or printing a carrier frequency has the sub-GHz radio fitted.
         // Silence leaves it null: not fitted and never mentioned are different answers.
