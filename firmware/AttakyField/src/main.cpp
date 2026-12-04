@@ -44,7 +44,6 @@ const char* resetName() {
         case ESP_RST_TASK_WDT: return "task_wdt";
         case ESP_RST_WDT: return "wdt";
         case ESP_RST_BROWNOUT: return "brownout";
-        case ESP_RST_SDIO: return "sdio";
         default: return "other";
     }
 }
@@ -260,7 +259,6 @@ void loop() {
     // would otherwise wait a whole frame for a reply.
     if (console::poll()) {
         g_lastHost = millis();
-        g_view.hostPolls = console::polls();
         g_view.hostSeen = true;
         strncpy(g_view.lastVerb, console::lastVerb(), sizeof g_view.lastVerb - 1);
         g_view.lastVerb[sizeof g_view.lastVerb - 1] = '\0';

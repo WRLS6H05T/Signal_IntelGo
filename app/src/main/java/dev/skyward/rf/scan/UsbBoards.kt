@@ -793,9 +793,6 @@ class UsbBoards(private val context: Context) {
     ) {
         runCatching {
             when (transport) {
-                // No bridge to configure: a wireless board has no port at all.
-                Transport.BLE -> Unit
-
                 Transport.NATIVE_USB, Transport.CDC_ACM -> {
                     // SET_LINE_CODING at the requested rate, one stop bit, no parity, 8 data.
                     val line = byteArrayOf(
@@ -838,7 +835,8 @@ class UsbBoards(private val context: Context) {
                     conn.controlTransfer(0x40, 0x04, 0x0008, ifaceId, null, 0, 200) // 8N1
                 }
 
-                Transport.OTHER -> Unit
+                // No bridge to configure, or no board behind it.
+                else -> Unit
             }
         }
     }
@@ -1142,7 +1140,8 @@ class UsbBoards(private val context: Context) {
             productId = 0,
             label = "SignalSensor (BLE)",
             family = BoardFamily.SIGNALSENSOR,
-            version = Regex("""field\s+(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty(),
+            version = prev?.version?.takeIf { it.isNotBlank() }
+                ?: Regex("""field\s+(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty(),
             transport = Transport.BLE,
             chip = "ESP32-S3",
             raw = text.replace('\n', ' ').trim().take(160),

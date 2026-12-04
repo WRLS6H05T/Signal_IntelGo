@@ -96,7 +96,6 @@ void begin() {
     // (0x0F) so the touch controller is not held down by a tool that never
     // uses it.
     g_aw59 = aw9523Init(I2C_AW_IO, 0xFF, 0xF0, 0x00, 0x0F);
-    if (g_aw59) led(1);
 
     g_gpLeft = tca9555Init(I2C_GP_LEFT);
     g_gpRight = tca9555Init(I2C_GP_RIGHT);
@@ -109,9 +108,7 @@ void begin() {
     // BOOT is a direct MCU pin, so it keeps working when no expander answers.
     pinMode(PIN_BOOT, INPUT_PULLUP);
     const bool touch = touchBegin();
-    // touchBegin pulses CTP_RESET through the LED output register, so the
-    // cached colour no longer matches what the chip holds.
-    g_ledBits = 0xFF;
+    led(1);  // after touchBegin: it drives the same register the LEDs sit on.
 
     Serial.printf("[HW] core keys=%s gamepad=%s cell=%s keyboard=%s touch=%s\n",
                   g_aw59 ? "ok" : "absent",
@@ -121,18 +118,19 @@ void begin() {
                   touch ? "ok" : "absent");
 }
 
-uint8_t keysRaw() {
-    if (!g_aw59) return 0xFF;
-    uint8_t p0 = 0xFF, p1 = 0xFF;
-    if (!aw9523Read(I2C_AW_IO, p0, p1)) return 0xFF;
-    return p0;
-}
+// The byte the last keys() read saw. One I2C transaction per tick serves
+// both the actions and the status page's diagnostic.
+static uint8_t g_keysRaw = 0xFF;
+
+uint8_t keysRaw() { return g_keysRaw; }
 
 Keys keys() {
     Keys k;
+    g_keysRaw = 0xFF;
     if (!g_aw59) return k;
     uint8_t p0 = 0xFF, p1 = 0xFF;
     if (!aw9523Read(I2C_AW_IO, p0, p1)) return k;
+    g_keysRaw = p0;
     k.down = !(p0 & (1u << 0));   // P00
     k.left = !(p0 & (1u << 1));   // P01
     k.enter = !(p0 & (1u << 2));  // P02

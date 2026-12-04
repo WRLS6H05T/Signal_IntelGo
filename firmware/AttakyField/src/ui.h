@@ -21,7 +21,6 @@ struct UiView {
     bool cell = false;
     bool keyboard = false;
     uint32_t uptimeS = 0;
-    uint32_t hostPolls = 0;
     uint32_t lastHostAgoS = 0;
     bool hostSeen = false;
     char lastVerb[10] = {0};

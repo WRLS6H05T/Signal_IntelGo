@@ -25,6 +25,5 @@ void begin();
 void tick();
 
 bool subscribed();
-uint32_t dumpsSent();
 
 }  // namespace blelink

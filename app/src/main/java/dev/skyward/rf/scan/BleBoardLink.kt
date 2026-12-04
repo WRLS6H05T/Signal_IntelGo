@@ -81,11 +81,9 @@ class BleBoardLink(
         lines.clear()
     }
 
-    private fun permitted(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        granted(Manifest.permission.BLUETOOTH_SCAN) && granted(Manifest.permission.BLUETOOTH_CONNECT)
-    } else {
-        granted(Manifest.permission.BLUETOOTH) && granted(Manifest.permission.BLUETOOTH_ADMIN)
-    }
+    // Before Android 12 the Bluetooth permissions are granted at install time.
+    private fun permitted(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        (granted(Manifest.permission.BLUETOOTH_SCAN) && granted(Manifest.permission.BLUETOOTH_CONNECT))
 
     private fun granted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -117,7 +115,8 @@ class BleBoardLink(
         }
 
         override fun onScanFailed(errorCode: Int) {
-            CrashLog.recordQuiet(context, "ble-board-scan", IllegalStateException("scan $errorCode"))
+            // A refused scan is routine - adapter off, too many scanners, a
+            // permission pulled mid-walk - so it retries rather than filing a crash.
             retry()
         }
     }
@@ -127,11 +126,7 @@ class BleBoardLink(
         text.setLength(0)
         lines.clear()
         gatt = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-            } else {
-                device.connectGatt(context, false, gattCallback)
-            }
+            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         }.onFailure { CrashLog.recordQuiet(context, "ble-board-connect", it) }.getOrNull()
     }
 

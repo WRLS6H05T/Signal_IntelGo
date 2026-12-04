@@ -16,6 +16,9 @@ namespace {
 FieldSignal g_table[MAX_SIGNALS];
 int g_count = 0;
 uint32_t g_stamp = 0;
+// Counts finished sweeps, not started ones: a dump carries whatever the table
+// looks like right now, so it may only be sent once a sweep has merged into it.
+uint32_t g_done = 0;
 int g_order[MAX_SIGNALS];
 int g_orderCount = 0;
 
@@ -173,6 +176,7 @@ int wifiSweep() {
         s->kind[0] = '\0';
     }
     WiFi.scanDelete();
+    g_done++;
     return wifiCount();
 }
 
@@ -188,6 +192,7 @@ int bleSweep(uint32_t ms) {
     g_scan->start(0, true);
     delay(ms);
     g_scan->stop();
+    g_done++;
     return bleCount();
 }
 
@@ -254,7 +259,7 @@ const char* bandLabel(uint8_t channel) {
     return channel > 14 ? "5 GHz" : "2.4 GHz";
 }
 
-uint32_t sweepSerial() { return g_stamp; }
+uint32_t sweepSerial() { return g_done; }
 
 void formatMac(const uint8_t mac[6], char out[18]) {
     snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4],

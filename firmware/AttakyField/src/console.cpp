@@ -13,7 +13,6 @@ namespace {
 
 char g_line[64];
 uint8_t g_len = 0;
-uint32_t g_polls = 0;
 char g_lastVerb[10] = {0};
 bool g_hostSeen = false;
 
@@ -64,7 +63,6 @@ bool handle(char* line) {
         return false;
     }
 
-    g_polls++;
     g_hostSeen = true;
     strncpy(g_lastVerb, line, sizeof g_lastVerb - 1);
     g_lastVerb[sizeof g_lastVerb - 1] = '\0';
@@ -222,7 +220,6 @@ bool poll() {
     return handled;
 }
 
-uint32_t polls() { return g_polls; }
 const char* lastVerb() { return g_lastVerb; }
 bool hostSeen() { return g_hostSeen; }
 

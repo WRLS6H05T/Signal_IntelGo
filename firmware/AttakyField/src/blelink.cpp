@@ -14,9 +14,7 @@ namespace {
 bool g_subscribed = false;
 bool g_force = false;
 uint32_t g_lastSent = 0;
-uint32_t g_dumps = 0;
 BLECharacteristic* g_char = nullptr;
-BLEServer* g_server = nullptr;
 
 /**
  * Pushes the transcript out in notifications.
@@ -97,14 +95,10 @@ class DataCb : public BLECharacteristicCallbacks {
 namespace blelink {
 
 void begin() {
-    // A phone that negotiates a larger MTU still gets chunks of 20 bytes: the
-    // smallest ATT payload is the one every central can carry.
-    BLEDevice::setMTU(185);
+    BLEServer* server = BLEDevice::createServer();
+    server->setCallbacks(new ServerCb());
 
-    g_server = BLEDevice::createServer();
-    g_server->setCallbacks(new ServerCb());
-
-    BLEService* service = g_server->createService(SERVICE_UUID);
+    BLEService* service = server->createService(SERVICE_UUID);
     g_char = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
     g_char->addDescriptor(new BLE2902());
     g_char->setCallbacks(new DataCb());
@@ -127,10 +121,8 @@ void tick() {
     g_lastSent = serial;
     console::dumpTo(g_out);
     g_out.flush();
-    g_dumps++;
 }
 
 bool subscribed() { return g_subscribed; }
-uint32_t dumpsSent() { return g_dumps; }
 
 }  // namespace blelink

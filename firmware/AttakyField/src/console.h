@@ -31,8 +31,7 @@ void listBleTo(Print& out);
 /** Everything in one transcript, terminated by `END` for a chunked carrier. */
 void dumpTo(Print& out);
 
-/** How many verbs the host has sent, and which one was last. */
-uint32_t polls();
+/** Which verb the host sent last, for the status page. */
 const char* lastVerb();
 /** True once a host has ever polled this board. */
 bool hostSeen();

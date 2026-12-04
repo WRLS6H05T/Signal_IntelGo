@@ -315,14 +315,12 @@ void backlight(uint8_t pct) {
 
 void render(const UiView& v) {
     header(v);
+    chips(v);
     if (v.screen == UI_STATUS) {
-        chips(v);
         drawStatus(v);
     } else if (v.screen == UI_DETAIL) {
-        chips(v);
         drawDetail(v);
     } else {
-        chips(v);
         drawList(v);
     }
     footer(v);
