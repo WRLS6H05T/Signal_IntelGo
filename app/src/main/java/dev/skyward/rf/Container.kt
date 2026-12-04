@@ -254,13 +254,26 @@ class Container(context: Context) {
      * opens another tab, and a switch held in that screen's own state was forgotten on the way
      * back - which reads exactly like a layer that never draws.
      *
-     * The five feed-backed layers open switched on. They were off at the quiet start, and a layer
-     * off by default with its feed not yet asked for reads, from the map, exactly like a layer
-     * with nothing in it: satellites, aircraft, mesh nodes, cameras and receivers were all
-     * reported missing while every one of those feeds worked. The switch still turns each off.
+     * The feed-backed layers open switched on, except mesh. They were off at the quiet start, and
+     * a layer off by default with its feed not yet asked for reads, from the map, exactly like a
+     * layer with nothing in it: satellites, aircraft, cameras and receivers were all reported
+     * missing while every one of those feeds worked. Mesh is the exception because it opens a
+     * connection to somebody else's broker, so it follows the Setup switches; each INTEL switch
+     * still turns its layer off.
      */
     val mapLayers = MutableStateFlow<Set<Layer>>(
-        setOf(Layer.SATELLITE, Layer.AIRCRAFT, Layer.MESH, Layer.CAMERA, Layer.KIWI),
+        buildSet {
+            add(Layer.SATELLITE)
+            add(Layer.AIRCRAFT)
+            add(Layer.CAMERA)
+            add(Layer.KIWI)
+            // The mesh layer follows the Setup switches rather than opening on its own: the
+            // broker is a subscription to somebody else's server, and a MESH card sitting on
+            // the map over a feed nobody switched on is what "the mesh tab popped up even
+            // though mesh is not on" looked like.
+            val s = settingsStore.current
+            if (s.meshMqttEnabled || s.meshCoreEnabled) add(Layer.MESH)
+        },
     )
 
     /**

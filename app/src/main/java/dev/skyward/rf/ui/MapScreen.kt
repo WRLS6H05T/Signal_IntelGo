@@ -1137,7 +1137,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     open = espOpen,
                     onToggle = { espOpen = !espOpen },
                 ) {
-                    hardware.take(3).forEach { h ->
+                    // C3 on one side, C5 on the other: the card is twice as wide for two
+                    // boards, so each gets a column of its own with the lines it had alone.
+                    val entryUi: @Composable (HwEntry) -> Unit = { h ->
                         Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
                         Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
                         if (espOpen) {
@@ -1169,8 +1171,18 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                             }
                         }
                     }
-                    if (hardware.size > 3) {
-                        Text("+${hardware.size - 3} more", color = Sky.textDim, fontSize = 9.sp)
+                    val shown = hardware.take(if (dualBoards) 2 else 3)
+                    if (dualBoards) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            shown.forEach { h ->
+                                Column(Modifier.weight(1f)) { entryUi(h) }
+                            }
+                        }
+                    } else {
+                        shown.forEach { h -> entryUi(h) }
+                    }
+                    if (hardware.size > shown.size) {
+                        Text("+${hardware.size - shown.size} more", color = Sky.textDim, fontSize = 9.sp)
                     }
                     if (espOpen) {
                         Spacer(Modifier.height(4.dp))
@@ -1233,7 +1245,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             // with nothing in it, because "connected and silent" must not look like "off".
             val meshFeedOn = sky.mesh.isNotEmpty() || sky.meshStatus.ok == true ||
                 settings.meshMqttEnabled || settings.meshCoreEnabled
-            if (meshFeedOn) StatusCard(
+            // The card belongs to the MESH layer: a feed switched off in Setup has no card
+            // here, however much the engine happens to be holding.
+            if (meshFeedOn && showMesh) StatusCard(
                 title = "MESH",
                 accent = Sky.mesh,
                 // One card's width, like PEER: the mesh summary is a line of counts.
@@ -1443,7 +1457,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     c.rf.peerRows(limit = 4).forEach { o ->
                         Text(
                             "\u203a " + (if (o.kind == RfKind.WIFI) "wifi " else "ble  ") +
-                                (o.name.ifBlank { o.id }).take(15) + " \u00b7 " + o.rssi + " dB",
+                                rfLabel(o.kind, o.id, o.name).take(17) + " \u00b7 " + o.rssi + " dB",
                             color = Sky.textDim,
                             fontSize = 8.sp,
                             maxLines = 1,
@@ -1943,7 +1957,7 @@ private fun SignalCard(signal: LoggedSignal, modifier: Modifier = Modifier, onCl
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    signal.name.ifBlank { signal.id },
+                    rfLabel(signal.kind, signal.id, signal.name),
                     color = Sky.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,

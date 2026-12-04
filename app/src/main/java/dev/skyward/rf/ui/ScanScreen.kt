@@ -347,13 +347,14 @@ private fun ObservationRow(o: RfObservation) {
         )
         Column(Modifier.weight(1f)) {
             Text(
-                o.name.ifBlank { o.id },
+                rfLabel(o.kind, o.id, o.name),
                 color = Sky.text,
                 fontSize = 12.sp,
                 maxLines = 1,
             )
             Text(
-                o.id +
+                // The address is already the headline for a BLE device, so its name goes here.
+                (if (o.kind == RfKind.BLE) o.name else o.id) +
                     (if (o.channel > 0) " · ch ${o.channel}" else "") +
                     (if (o.security.isNotBlank()) " · ${o.security}" else "") +
                     // Which radio heard it: this handset, the other phone, or a board on the

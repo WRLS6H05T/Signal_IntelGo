@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.ui.theme.Sky
 
 @Composable
@@ -105,6 +106,18 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier) {
         Text(text, style = SkywardThemeLabel(), color = Sky.text)
     }
 }
+
+/**
+ * How a heard network is named in a list.
+ *
+ * A Bluetooth device is its address: a name is whatever the advertiser chose to call itself, two
+ * phones on one street can both be "iPhone", and the address is what the log, the CSV and the dot
+ * on the map are keyed by. So the MAC leads, and the name stays as the detail beside it. Wi-Fi is
+ * the other way round - an SSID is what an operator reads a street by - with hidden networks
+ * falling back to the BSSID.
+ */
+fun rfLabel(kind: RfKind, id: String, name: String): String =
+    if (kind == RfKind.BLE) id else name.ifBlank { id }
 
 @Composable
 fun KeyValueRow(key: String, value: String, valueColor: Color = Sky.text) {

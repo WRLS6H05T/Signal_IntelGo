@@ -383,8 +383,10 @@ private fun CategoryLine(text: String, prefix: String = "") {
         if (prefix.isBlank()) text else "$prefix: $text",
         color = Sky.textDim,
         fontFamily = FontFamily.Monospace,
-        fontSize = 9.sp,
-        modifier = Modifier.padding(start = 104.dp, bottom = 3.dp),
+        // Read at arm's length on a windscreen mount: the split is the part of the table that
+        // says what was actually caught, so it is not the smallest type on the screen.
+        fontSize = 12.sp,
+        modifier = Modifier.padding(start = 12.dp, bottom = 3.dp),
     )
 }
 
