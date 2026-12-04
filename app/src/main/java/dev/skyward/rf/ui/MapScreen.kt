@@ -329,6 +329,22 @@ internal val EntityColors: Map<String, Color> = linkedMapOf(
     "white" to Sky.text,
 )
 
+/**
+ * Whether a layer of markers is drawn on the rotating globe as well as on the street map.
+ *
+ * Aircraft are culled there because a few hundred triangles read as nothing on a ball, and a
+ * KiwiSDR or a live dispatch call is a place you look at from close up. A mesh node is this rig's
+ * own infrastructure and used to be on that list: the marker list held it and the globe threw it
+ * away, so a mesh drawn on the street map looked lost the moment the view went continental.
+ *
+ * The draw loop and the tap test both read this one predicate, because two copies of the rule are
+ * how the ball ended up hiding a layer it still answered taps for. MeshMarkerTest pins it.
+ */
+internal fun drawnOnGlobe(layer: Layer): Boolean = when (layer) {
+    Layer.AIRCRAFT, Layer.KIWI, Layer.WRECK, Layer.MEDIC -> false
+    else -> true
+}
+
 /** Resolves the stored name; an unknown name is the purple it has always been. */
 internal fun entityColor(name: String): Color = EntityColors[name] ?: Sky.logged
 
@@ -2324,13 +2340,10 @@ private fun TacticalMap(
                         for (m in latestMarkers) {
                             val pp = vp.elevated(m.lat, m.lon, m.altM)
                             if (gt > 0.5f && pp.front < 0.2f) continue
-                            // The ball does not draw receivers or dispatch calls, so it must
-                            // not answer a tap for them either: an invisible pin taking the
-                            // tap would open a card for something that is not on screen. A
-                            // mesh node is drawn there now, so its pin is live there too.
-                            val groundOnly = m.layer == Layer.KIWI ||
-                                m.layer == Layer.WRECK || m.layer == Layer.MEDIC
-                            if (gt > 0.5f && groundOnly) continue
+                            // The ball does not draw every layer, so it must not answer a tap
+                            // for the ones it leaves out either: an invisible pin taking the
+                            // tap would open a card for something that is not on screen.
+                            if (gt > 0.5f && !drawnOnGlobe(m.layer)) continue
                             val p = Offset(pp.x, pp.y)
                             if (p.x < -40f || p.y < -40f || p.x > w + 40f || p.y > h + 40f) continue
                             val d = sqrt((p.x - tap.x) * (p.x - tap.x) + (p.y - tap.y) * (p.y - tap.y))
@@ -2539,18 +2552,10 @@ private fun TacticalMap(
                 // ball a few hundred airliner triangles are indistinguishable from the logged
                 // rings they sit among - while each still costs a projection and a glyph. The
                 // skip is before the projection so the globe does not pay for them at all.
-                if (cull && m.layer == Layer.AIRCRAFT) continue
-                // Receivers and live dispatch calls are places to look at from close up: on
-                // the ball a KiwiSDR is a pin in a country nobody is looking at, and a wreck
-                // is a call in a city the size of a pixel, so both stay on the flat map. A
-                // mesh node does not: it is this rig's own infrastructure, and skipping it
-                // here made a mesh that is drawn on the street map look like a mesh the app
-                // had lost the moment the map was pinched out to a continent.
-                if (cull && (m.layer == Layer.KIWI ||
-                        m.layer == Layer.WRECK || m.layer == Layer.MEDIC)
-                ) {
-                    continue
-                }
+                // Which layers the ball draws is one rule, shared with the tap test: a pin
+                // that is not on screen must not answer a tap, and a layer that is skipped
+                // here is a layer that quietly leaves the map when the view is pinched out.
+                if (cull && !drawnOnGlobe(m.layer)) continue
                 vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
                 // whatever has rotated round the back of the sphere is not drawn
                 if (cull && pa.front <= 0.02f) continue

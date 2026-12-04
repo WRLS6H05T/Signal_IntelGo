@@ -153,6 +153,30 @@ class MeshMarkerTest {
     }
 
     @Test
+    fun `a node with a shared position is drawn on the flat map and on the globe`() {
+        // One marker list feeds both views: the globe draws what it holds. It used to filter the
+        // mesh out of it, so a node that was on the street map vanished from the ball while the
+        // MESH card still listed it - a mesh that read as lost the moment the map was pinched
+        // out. The list and the rule the draw loop reads are pinned together here.
+        val out = markers(listOf(node("!here", 51.5, -0.1, score = 50)))
+        assertEquals(1, out.size)
+        assertEquals("MESH:!here", out[0].key)
+        assertEquals(Layer.MESH, out[0].layer)
+        assertTrue(drawnOnGlobe(out[0].layer))
+    }
+
+    @Test
+    fun `only the close-up layers stay off the globe`() {
+        // The other half of the rule: if a layer is added to the globe's skip list, this is the
+        // test that has to be changed deliberately.
+        assertTrue(drawnOnGlobe(Layer.MESH))
+        assertFalse(drawnOnGlobe(Layer.AIRCRAFT))
+        assertFalse(drawnOnGlobe(Layer.KIWI))
+        assertFalse(drawnOnGlobe(Layer.WRECK))
+        assertFalse(drawnOnGlobe(Layer.MEDIC))
+    }
+
+    @Test
     fun `a live node and a logged one on the same spot count as two`() {
         val out = markers(
             listOf(node("!here", 51.5, -0.1, score = 50)),
