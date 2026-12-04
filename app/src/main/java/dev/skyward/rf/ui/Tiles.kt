@@ -73,8 +73,18 @@ internal object Atlas {
     const val GREEN = 0xFF37603A.toInt()
     const val WATER = 0xFF1B3D63.toInt()
     const val ROAD = 0xFF9AA3AB.toInt()
-    const val BUILT = 0xFF474C52.toInt()
-    const val FAINT = 0xFF232A2E.toInt()
+    /**
+     * Built-up ground: a shade off the land, never a grey.
+     *
+     * These two tones used to be dark greys, and that is what put grey lines and grey dots on
+     * the map: OSM Carto inks its railways, tunnels, boundaries and road casings in neutral darks,
+     * and every one of them came out as stray grey ink over the green. The atlas has one grey - the
+     * roads - so building fill and that inking stay in the land's own family and read as tone
+     * rather than as a feature nobody asked for.
+     */
+    const val BUILT = 0xFF44583F.toInt()
+    /** Labels, casings and dash-dot lines: land in shadow, so text is not a scatter of dots. */
+    const val FAINT = 0xFF2A3A2C.toInt()
 }
 
 /**
@@ -85,6 +95,10 @@ internal object Atlas {
  * buildings, land and labels as near-neutral fills. Those four tests are what separates the
  * three things the map is asked to show, and anything they do not catch stays land, which keeps
  * a coastline readable without a vector dataset behind it.
+ *
+ * Neutral darks are cartography, not features - a railway's dashes and ticks, a boundary's
+ * dash-dot, the casing around a street, the specks of a place name - so they are toned into the
+ * land rather than left as ink. Only the roads are grey.
  */
 internal fun atlasPixel(colour: Int): Int {
     val alpha = (colour ushr 24) and 0xFF

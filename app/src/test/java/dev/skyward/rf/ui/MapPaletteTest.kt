@@ -42,8 +42,19 @@ class MapPaletteTest {
     }
 
     @Test
-    fun `buildings are their own grey, not road`() {
+    fun `buildings are their own tone, not road`() {
         assertEquals(rgb(Atlas.BUILT), rgb(atlasPixel(0xFFD9D0C9.toInt())))
+    }
+
+    @Test
+    fun `carto ink is toned into the land instead of drawn as grey`() {
+        // A railway's dark dashes, a road's casing and a place name's specks are neutral darks.
+        // They used to be painted as near-black greys, which read as stray grey lines and grey
+        // dots on the green; the atlas has one grey and it is the roads.
+        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF707070.toInt())))
+        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF000000.toInt())))
+        assertEquals(rgb(Atlas.BUILT), rgb(atlasPixel(0xFFB5B5B5.toInt())))
+        assertEquals(0x9A, (Atlas.ROAD shr 16) and 0xFF)
     }
 
     @Test
