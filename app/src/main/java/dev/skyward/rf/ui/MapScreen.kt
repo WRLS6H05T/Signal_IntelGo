@@ -2324,10 +2324,11 @@ private fun TacticalMap(
                         for (m in latestMarkers) {
                             val pp = vp.elevated(m.lat, m.lon, m.altM)
                             if (gt > 0.5f && pp.front < 0.2f) continue
-                            // The ball does not draw mesh nodes or receivers, so it must not
-                            // answer a tap for them either: an invisible pin taking the tap
-                            // would open a card for something that is not on screen.
-                            val groundOnly = m.layer == Layer.MESH || m.layer == Layer.KIWI ||
+                            // The ball does not draw receivers or dispatch calls, so it must
+                            // not answer a tap for them either: an invisible pin taking the
+                            // tap would open a card for something that is not on screen. A
+                            // mesh node is drawn there now, so its pin is live there too.
+                            val groundOnly = m.layer == Layer.KIWI ||
                                 m.layer == Layer.WRECK || m.layer == Layer.MEDIC
                             if (gt > 0.5f && groundOnly) continue
                             val p = Offset(pp.x, pp.y)
@@ -2539,11 +2540,13 @@ private fun TacticalMap(
                 // rings they sit among - while each still costs a projection and a glyph. The
                 // skip is before the projection so the globe does not pay for them at all.
                 if (cull && m.layer == Layer.AIRCRAFT) continue
-                // A node and a listed receiver are places on the ground, not traffic overhead:
-                // on the ball the whole mesh is one city on a continent and the receivers are
-                // pins in countries nobody is looking at. Both belong to the flat map, so the
-                // skip is here, before the projection, and they cost the globe nothing.
-                if (cull && (m.layer == Layer.MESH || m.layer == Layer.KIWI ||
+                // Receivers and live dispatch calls are places to look at from close up: on
+                // the ball a KiwiSDR is a pin in a country nobody is looking at, and a wreck
+                // is a call in a city the size of a pixel, so both stay on the flat map. A
+                // mesh node does not: it is this rig's own infrastructure, and skipping it
+                // here made a mesh that is drawn on the street map look like a mesh the app
+                // had lost the moment the map was pinched out to a continent.
+                if (cull && (m.layer == Layer.KIWI ||
                         m.layer == Layer.WRECK || m.layer == Layer.MEDIC)
                 ) {
                     continue
@@ -2652,13 +2655,10 @@ private fun TacticalMap(
                         // A crash is a car with an impact burst; a medical call is a cross.
                         Layer.WRECK -> drawWreckIcon(p, r, color)
                         Layer.MEDIC -> drawMedicalIcon(p, r, color)
-                        // A plate reader keeps the lens-on-a-bracket the watch layer uses; a
-                        // CCTV dome gets its own glyph so the two do not read as the same box.
-                        Layer.CAMERA -> if (m.camera == CameraKind.CCTV) {
-                            drawCctvIcon(p, r, color)
-                        } else {
-                            drawCameraIcon(p, r, color)
-                        }
+                        // A mapped camera is a camera: the same lens-on-a-bracket the watch
+                        // layer uses, in the family's own colour - grey for a CCTV camera, the
+                        // plate reader's rose for a Flock unit.
+                        Layer.CAMERA -> drawCameraIcon(p, r, color)
                         Layer.DRONE -> {
                             // A drone with a track is a triangle, but a smaller one than an
                             // airliner: the two must not read as the same weight in the sky.
