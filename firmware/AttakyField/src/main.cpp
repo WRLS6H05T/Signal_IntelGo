@@ -301,6 +301,14 @@ void loop() {
     // The wireless carrier sends the same dump a cable poll would have shown.
     blelink::tick();
 
+    // A phone can subscribe while the screen is otherwise still, and APP LINK
+    // is the only place the tool says so: sample it outside the redraw gate.
+    const bool bleUp = blelink::subscribed();
+    if (bleUp != g_view.ble) {
+        g_view.ble = bleUp;
+        g_dirty = true;
+    }
+
     if (g_dirty && now - g_lastDraw >= 200) {
         g_lastDraw = now;
         g_dirty = false;
@@ -308,7 +316,6 @@ void loop() {
         g_view.heapKb = ESP.getFreeHeap() / 1024;
         g_view.lastHostAgoS = (now - g_lastHost) / 1000UL;
         g_view.gamepad = hw::gamepad().present;
-        g_view.ble = blelink::subscribed();
         ui::render(g_view);
     }
 
