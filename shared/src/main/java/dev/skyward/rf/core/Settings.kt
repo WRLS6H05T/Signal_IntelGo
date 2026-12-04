@@ -35,6 +35,13 @@ data class Settings(
      */
     val tileSource: String = "streets",
     /**
+     * The basemap palette: "grey" desaturates the tiles so the live layers are the only colour
+     * on the map, "colour" recolours each tile into an atlas - green land, blue water, grey
+     * roads. The second is a choice, not the default: an icon competes with a coloured street
+     * behind it, and the rig is read at night.
+     */
+    val mapPalette: String = "grey",
+    /**
      * Off: the greyscale basemap is drawn in-app. On: the canvas plots only the live layers
      * and street detail is handed to the phone's own map app, with no tile requests at all.
      */

@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.pow
@@ -48,6 +49,84 @@ object TileSources {
     fun attribution(source: String): String = "© OpenStreetMap contributors"
 }
 
+/**
+ * The two basemap palettes.
+ *
+ * GREY is what the app has always drawn: OSM tiles desaturated at draw time, so the live layers
+ * are the only colour on the map. COLOUR turns the same tiles into an atlas - green land, blue
+ * water, grey roads - by recolouring the pixels themselves, because a colour matrix can shift a
+ * whole image but cannot tell a lake from a field.
+ */
+object MapPalettes {
+    const val GREY = "grey"
+    const val COLOUR = "colour"
+}
+
+/**
+ * The atlas colours, on a dark base like the rest of the app.
+ *
+ * Land is green and water blue because that is what was asked for; the tones are low enough that
+ * a white aircraft pin and a magenta watch ring still read against them at night.
+ */
+internal object Atlas {
+    const val LAND = 0xFF2C4A32.toInt()
+    const val GREEN = 0xFF37603A.toInt()
+    const val WATER = 0xFF1B3D63.toInt()
+    const val ROAD = 0xFF9AA3AB.toInt()
+    const val BUILT = 0xFF474C52.toInt()
+    const val FAINT = 0xFF232A2E.toInt()
+}
+
+/**
+ * One source pixel as an atlas colour.
+ *
+ * OSM Carto draws water as the only blue fill, vegetation as the only green-led one, roads as
+ * white or a warm pastel (amber for primaries, pink for motorways, yellow for secondaries), and
+ * buildings, land and labels as near-neutral fills. Those four tests are what separates the
+ * three things the map is asked to show, and anything they do not catch stays land, which keeps
+ * a coastline readable without a vector dataset behind it.
+ */
+internal fun atlasPixel(colour: Int): Int {
+    val alpha = (colour ushr 24) and 0xFF
+    if (alpha < 8) return colour
+    val r = (colour shr 16) and 0xFF
+    val g = (colour shr 8) and 0xFF
+    val b = colour and 0xFF
+    val hi = maxOf(r, g, b)
+    val lo = minOf(r, g, b)
+    val lum = (r * 299 + g * 587 + b * 114) / 1000
+    val sat = if (hi == 0) 0 else (hi - lo) * 100 / hi
+    val rgb = when {
+        // Blue leads by a margin no land fill or road reaches.
+        b - r >= 12 && b >= g -> Atlas.WATER
+        // Neutral fills: the land base, buildings and casings, then the labels over them.
+        sat <= 12 && lum >= 245 -> Atlas.ROAD
+        sat <= 12 && lum >= 225 -> Atlas.LAND
+        sat <= 12 && lum >= 150 -> Atlas.BUILT
+        sat <= 12 -> Atlas.FAINT
+        // Yellow secondaries: red and green level, blue well below both.
+        abs(r - g) <= 10 && b + 30 <= minOf(r, g) -> Atlas.ROAD
+        // Amber primaries and pink motorways: red leads and blue sits under it.
+        r > b && r >= g -> Atlas.ROAD
+        // Vegetation: green is the leading channel.
+        g > r && g > b -> Atlas.GREEN
+        else -> Atlas.LAND
+    }
+    return (alpha shl 24) or (rgb and 0x00FFFFFF)
+}
+
+/** A tile recoloured to the atlas. Built once per tile, then cached by the store. */
+internal fun atlasTone(source: Bitmap): ImageBitmap {
+    val w = source.width
+    val h = source.height
+    val px = IntArray(w * h)
+    source.getPixels(px, 0, w, 0, 0, w, h)
+    for (i in px.indices) px[i] = atlasPixel(px[i])
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    out.setPixels(px, 0, w, 0, 0, w, h)
+    return out.asImageBitmap()
+}
+
 /** Disk + memory cached raster tiles, loaded off the main thread. */
 class TileStore(
     context: Context,
@@ -71,6 +150,12 @@ class TileStore(
     // object a tile a frame - dozens of allocations a frame for pixels that had not changed.
     // The wrappers are held beside the bitmaps, under the same key.
     private val images = object : LruCache<Long, ImageBitmap>(96) {
+        override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
+    }
+
+    // The coloured basemap is a per-pixel recolour of the same cached tiles, held beside them:
+    // switching palette twice must not pay for the pixels twice.
+    private val atlas = object : LruCache<Long, ImageBitmap>(96) {
         override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
     }
 
@@ -111,9 +196,14 @@ class TileStore(
         return null
     }
 
-    /** A tile ready for `drawImage`: [cached], with its image wrapper made once. */
-    fun cachedImage(z: Int, x: Int, y: Int): ImageBitmap? {
+    /** A tile ready for `drawImage`: [cached], with its image wrapper made once per palette. */
+    fun cachedImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): ImageBitmap? {
         val k = key(z, x, y)
+        if (palette == MapPalettes.COLOUR) {
+            atlas.get(k)?.let { return it }
+            val bmp = cached(z, x, y) ?: return null
+            return atlasTone(bmp).also { atlas.put(k, it) }
+        }
         images.get(k)?.let { return it }
         val bmp = cached(z, x, y) ?: return null
         val image = bmp.asImageBitmap()
@@ -122,10 +212,14 @@ class TileStore(
     }
 
     /** [ancestor], with the parent's image wrapper reused rather than rebuilt. */
-    fun ancestorImage(z: Int, x: Int, y: Int): TileImage? {
+    fun ancestorImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): TileImage? {
         val fb = ancestor(z, x, y) ?: return null
         val pk = key(fb.z, fb.x, fb.y)
-        val image = images.get(pk) ?: fb.bitmap.asImageBitmap().also { images.put(pk, it) }
+        val image = if (palette == MapPalettes.COLOUR) {
+            atlas.get(pk) ?: atlasTone(fb.bitmap).also { atlas.put(pk, it) }
+        } else {
+            images.get(pk) ?: fb.bitmap.asImageBitmap().also { images.put(pk, it) }
+        }
         return TileImage(image, fb.srcX, fb.srcY, fb.srcSize)
     }
 
@@ -244,6 +338,7 @@ class TileStore(
     fun clear() {
         memory.evictAll()
         images.evictAll()
+        atlas.evictAll()
         runCatching { dir.deleteRecursively() }
         dir.mkdirs()
     }

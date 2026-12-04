@@ -1040,6 +1040,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         TacticalMap(
             camera = camera,
             tileSource = settings.tileSource,
+            mapPalette = settings.mapPalette,
             useDeviceMap = settings.useDeviceMap,
             tileStore = tileStore,
             markers = markers,
@@ -2158,6 +2159,8 @@ private fun SignalCard(signal: LoggedSignal, modifier: Modifier = Modifier, onCl
 private fun TacticalMap(
     camera: MapCameraState,
     tileSource: String,
+    /** Settings.mapPalette: the grey basemap, or the atlas with green land and blue water. */
+    mapPalette: String = MapPalettes.GREY,
     useDeviceMap: Boolean,
     tileStore: TileStore,
     markers: List<MapMarker>,
@@ -2388,6 +2391,10 @@ private fun TacticalMap(
 
             // ---- basemap: flat tiles near the ground, a lit sphere from orbit ----
             drawRect(color = Sky.bg)
+            // The atlas tiles have already been recoloured pixel by pixel, so the desaturating
+            // matrix would grey the green and blue straight back out of them.
+            val colourMap = mapPalette == MapPalettes.COLOUR
+            val tileFilter = if (colourMap) null else GreyscaleFilter
             val z = camera.zoom.toInt().coerceIn(2, 18)
             val tileSize = proj.tileSize(z)
             for (t in visible) {
@@ -2396,7 +2403,7 @@ private fun TacticalMap(
                         if (px <= 0) continue
                         val dst = IntOffset(sx.roundToInt(), sy.roundToInt())
                         val dstSize = IntSize(px + 1, px + 1)
-                        val exact = tileStore.cachedImage(t.z, t.x, t.y)
+                        val exact = tileStore.cachedImage(t.z, t.x, t.y, mapPalette)
                         if (exact != null) {
                             drawImage(
                                 image = exact,
@@ -2404,26 +2411,26 @@ private fun TacticalMap(
                                 srcSize = IntSize(exact.width, exact.height),
                                 dstOffset = dst,
                                 dstSize = dstSize,
-                                colorFilter = GreyscaleFilter,
+                                colorFilter = tileFilter,
                                 filterQuality = FilterQuality.Low,
                             )
                         } else {
                             // Not downloaded yet for this zoom: stretch the nearest cached parent
                             // over the same ground, so zooming never leaves the map blank.
-                            val parent = tileStore.ancestorImage(t.z, t.x, t.y) ?: continue
+                            val parent = tileStore.ancestorImage(t.z, t.x, t.y, mapPalette) ?: continue
                             drawImage(
                                 image = parent.image,
                                 srcOffset = IntOffset(parent.srcX, parent.srcY),
                                 srcSize = IntSize(parent.srcSize, parent.srcSize),
                                 dstOffset = dst,
                                 dstSize = dstSize,
-                                colorFilter = GreyscaleFilter,
+                                colorFilter = tileFilter,
                                 filterQuality = FilterQuality.Low,
                             )
                         }
                     }
             // Dark mode is a scrim over the keyless OSM tiles, not a separate paid tile source.
-            if (tileSource == TileSources.DARK && showTiles) {
+            if (tileSource == TileSources.DARK && showTiles && !colourMap) {
                 drawRect(color = Color(0xFF050B13).copy(alpha = 0.58f))
             }
             if (globeMode) {

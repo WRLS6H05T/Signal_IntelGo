@@ -261,6 +261,25 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                 TileChip("dark", "Dark", settings) { c.settingsStore.update(it) }
                                 TileChip("streets", "OSM", settings) { c.settingsStore.update(it) }
                             }
+                            Spacer(Modifier.height(8.dp))
+                            // Grey keeps the live layers the only colour on the map; the atlas
+                            // recolours the tiles themselves so land, water and roads read as
+                            // what they are. Grey stays the default for that reason.
+                            Text("BASEMAP PALETTE", style = SkywardThemeLabel(), color = Sky.textDim)
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PaletteChip(MapPalettes.GREY, "GREY", settings) { c.settingsStore.update(it) }
+                                PaletteChip(MapPalettes.COLOUR, "GREEN · BLUE", settings) { c.settingsStore.update(it) }
+                            }
+                            Text(
+                                if (settings.mapPalette == MapPalettes.COLOUR) {
+                                    "Green land, blue water, grey roads."
+                                } else {
+                                    "Desaturated: the feeds are the only colour on the map."
+                                },
+                                color = Sky.textDim,
+                                fontSize = 10.sp,
+                            )
                             Spacer(Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -1433,6 +1452,23 @@ private fun TileChip(value: String, label: String, settings: Settings, onChange:
             containerColor = Sky.surfaceHigh,
             labelColor = Sky.textDim,
             selectedContainerColor = Sky.cyan.copy(alpha = 0.2f),
+            selectedLabelColor = Sky.cyan,
+        ),
+    )
+}
+
+@Composable
+private fun PaletteChip(value: String, label: String, settings: Settings, onChange: ((Settings) -> Settings) -> Unit) {
+    val selected = settings.mapPalette == value
+    FilterChip(
+        selected = selected,
+        onClick = { onChange { it.copy(mapPalette = value) } },
+        label = { Text(label, fontSize = 10.sp) },
+        shape = RoundedCornerShape(9.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = Sky.surfaceHigh,
+            labelColor = Sky.textDim,
+            selectedContainerColor = Sky.cyan.copy(alpha = 0.22f),
             selectedLabelColor = Sky.cyan,
         ),
     )
