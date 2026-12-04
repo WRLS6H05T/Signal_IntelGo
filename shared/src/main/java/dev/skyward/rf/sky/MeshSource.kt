@@ -78,15 +78,20 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
      * Starts both mesh feeds. Meshtastic and MeshCore are separate brokers and separate clients:
      * one being switched off is no reason to leave the other silent.
      */
-    fun start() {
-        startMeshtastic()
+    fun start(forceMeshtastic: Boolean = false) {
+        startMeshtastic(forceMeshtastic)
         startMeshCore()
     }
 
-    private fun startMeshtastic() {
+    /**
+     * [force] is the map's MESH layer asking for the feed without writing the Setup switch: the
+     * layer is on screen, so the nodes it is waiting for have a reader even though the setting
+     * still says the feed is off. Only the call that started it stops it again.
+     */
+    private fun startMeshtastic(force: Boolean = false) {
         if (client?.isConnected == true) return
         val cfg = settings()
-        if (!cfg.meshMqttEnabled) {
+        if (!cfg.meshMqttEnabled && !force) {
             _mqttStatus.value = FeedStatus(null, "mesh feed off", System.currentTimeMillis(), nodes.size)
             return
         }

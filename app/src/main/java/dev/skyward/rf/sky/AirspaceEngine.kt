@@ -55,6 +55,8 @@ class AirspaceEngine(
     private val logged: LoggedRegistry,
     private val observer: StateFlow<LatLon?>,
     private val loggingActive: () -> Boolean,
+    /** The layers the map is showing: a feed nobody is looking at is not polled. */
+    private val layers: StateFlow<Set<Layer>> = MutableStateFlow(emptySet()),
 ) {
 
     data class SkyState(
@@ -112,13 +114,12 @@ class AirspaceEngine(
     private var started = false
 
     /**
-     * Whether a layer is on screen, so a feed nobody is looking at is not fetched.
+     * Whether a layer is on screen, so a feed nobody is looking at is not polled.
      *
-     * Set by the container. The camera ring is the expensive one - an Overpass read per pass -
-     * and the layer is switched on by the operator, so nothing is asked for until it is.
+     * The camera ring is an Overpass read per pass and the aircraft feed is a network poll, so
+     * neither is asked for until the operator has switched the layer on.
      */
-    @Volatile
-    var layerVisible: (Layer) -> Boolean = { false }
+    private fun layerOn(layer: Layer): Boolean = layer in layers.value
 
     /** True once the receiver list has been read with a fix in hand, so "nearest" means it. */
     @Volatile
@@ -171,10 +172,11 @@ class AirspaceEngine(
      */
     fun refreshSats() {
         if (settings.current.offlineMode) return
-        scope.launch(Dispatchers.IO) {
-            sat.refresh((settings.current.satGroups + "stations").distinct())
-        }
+        scope.launch(Dispatchers.IO) { sat.refresh(satGroupsNow()) }
     }
+
+    /** The element sets to hold: the operator's groups plus the station, which is never dropped. */
+    private fun satGroupsNow(): List<String> = (settings.current.satGroups + "stations").distinct()
 
     /**
      * Re-reads the camera ring now, for the card's own retry.
@@ -215,7 +217,7 @@ class AirspaceEngine(
                     cameras = emptyList(),
                     camStatus = FeedStatus(false, "offline mode", System.currentTimeMillis(), 0),
                 )
-            } else if (obs != null && layerVisible(Layer.CAMERA)) {
+            } else if (obs != null && layerOn(Layer.CAMERA)) {
                 // Only while the layer is on: the quiet start leaves it off, and a read per
                 // twenty seconds for a layer nobody has switched on is a request with no reader.
                 cameraSource.refresh(obs)
@@ -255,7 +257,7 @@ class AirspaceEngine(
             if (!cfg.offlineMode && now - lastTleRefresh > 15 * 60_000L) {
                 lastTleRefresh = now
                 // Always keep the station group: the ISS is the one object everyone looks for.
-                sat.refresh((cfg.satGroups + "stations").distinct())
+                sat.refresh(satGroupsNow())
             }
 
             // A Starlink shell is thousands of element sets. Propagating all of them at the
@@ -309,7 +311,9 @@ class AirspaceEngine(
         while (scope.isActive && started) {
             val cfg = settings.current
             val obs = observer.value
-            if (!cfg.offlineMode && cfg.aircraftEnabled && obs != null) {
+            // Polled while the Setup switch is on, or while the map's AIR layer is: the layer
+            // alone is a reason to ask, and it is why an empty AIR row now fills itself.
+            if (!cfg.offlineMode && (cfg.aircraftEnabled || layerOn(Layer.AIRCRAFT)) && obs != null) {
                 // One fixed ring: 30 miles, the traffic that is actually overhead.
                 val result = aircraftSource.fetch(obs, cfg.aircraftEndpoint)
                 val merged = mergeAircraft(result.aircraft, 400)

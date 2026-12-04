@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -919,7 +920,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val markers by produceState(
         initialValue = emptyList<MapMarker>(),
         sky, showSats, showAir, showDrones, showMesh, showCells, showEsp32, showWatch,
-        showCameras, showKiwi, settings.aircraftEnabled, settings.dropWeakDots, settings.distanceUnit,
+        showCameras, showKiwi, settings.dropWeakDots, settings.distanceUnit,
         peerIntel,
         crew, loggedMesh,
     ) {
@@ -927,7 +928,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             buildMarkers(
                 sky = sky,
                 showSats = showSats,
-                showAir = showAir && settings.aircraftEnabled,
+                // The layer is the only owner of what is drawn: the Setup switch decides
+                // whether the feed runs, not whether its markers are allowed to exist.
+                showAir = showAir,
                 showDrones = showDrones,
                 showMesh = showMesh,
                 showCells = showCells,
@@ -1037,28 +1040,27 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
         // the table flows over these cards rather than shoving them aside.
-        // A rig with two boards on the cable needs a second column's worth of card: at 216dp a
-        // single board holds its title and one line, and two stacked in that width both lose the
-        // detail line - the C5 link state among it - to an ellipsis. A phone narrower than the
-        // pair gives what it has rather than letting the card run off the screen.
+        // A rig with two boards on the cable gets a card twice as wide, so each board's lines -
+        // the C5 link state among them - have room instead of ending in an ellipsis. The boards
+        // stay stacked: two columns inside one doubled card would leave each one narrower than
+        // it was at the single width, which is the opposite of what was asked for. A screen too
+        // narrow for the pair gets what fits rather than a card running off it.
         val dualBoards = usbBoards.size >= 2
         val statusWidth = if (dualBoards) {
-            androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                .minus(20).coerceIn(216, 432)
+            (LocalConfiguration.current.screenWidthDp - 20).coerceIn(216, 432).dp
         } else {
-            216
+            StatusCardWidth
         }
+        // The stack wraps its widest card. Only the ESP32 card is doubled; PEER and MESH are one
+        // card wide by their own width, not pinned back inside a wider column.
         Column(
             Modifier
                 .align(Alignment.TopStart)
-                .padding(10.dp)
-                .width(statusWidth.dp),
+                .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // PEER keeps the width of one card: the peer summary is short lines, and it is the
-            // ESP32 card that is sized for the boards underneath it.
             if (peer.running) {
-                StatusCard(title = "PEER", accent = Sky.cyan, modifier = Modifier.width(216.dp)) {
+                StatusCard(title = "PEER", accent = Sky.cyan, modifier = Modifier.width(StatusCardWidth)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             peer.peerName.ifBlank { "BLE peer" },
@@ -1126,11 +1128,12 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 StatusCard(
                     title = "ESP32",
                     accent = Sky.esp32,
+                    modifier = Modifier.width(statusWidth),
                     trailing = hardware.size.toString(),
                     open = espOpen,
                     onToggle = { espOpen = !espOpen },
                 ) {
-                    val entryUi: @Composable (HwEntry) -> Unit = { h ->
+                    hardware.take(3).forEach { h ->
                         Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
                         Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
                         if (espOpen) {
@@ -1162,21 +1165,8 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                             }
                         }
                     }
-                    // Two boards, two columns: the card was given twice the width for them, so
-                    // each board keeps the width it had on its own instead of the two sharing one
-                    // strip. One board, or a phone too narrow for a pair, is the single column.
-                    val shown = hardware.take(if (dualBoards) 4 else 3)
-                    if (dualBoards) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            shown.forEach { h ->
-                                Column(Modifier.weight(1f)) { entryUi(h) }
-                            }
-                        }
-                    } else {
-                        shown.forEach { h -> entryUi(h) }
-                    }
-                    if (hardware.size > shown.size) {
-                        Text("+${hardware.size - shown.size} more", color = Sky.textDim, fontSize = 9.sp)
+                    if (hardware.size > 3) {
+                        Text("+${hardware.size - 3} more", color = Sky.textDim, fontSize = 9.sp)
                     }
                     if (espOpen) {
                         Spacer(Modifier.height(4.dp))
@@ -1243,7 +1233,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 title = "MESH",
                 accent = Sky.mesh,
                 // One card's width, like PEER: the mesh summary is a line of counts.
-                modifier = Modifier.width(216.dp),
+                modifier = Modifier.width(StatusCardWidth),
                 trailing = sky.mesh.size.toString(),
                 open = meshOpen,
                 onToggle = { meshOpen = !meshOpen },
@@ -1689,6 +1679,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     }
 }
 
+/** One card's width in the top-left status stack, in dp. */
+private val StatusCardWidth = 216.dp
+
 /**
  * One box in the top-left status stack.
  *
@@ -2023,6 +2016,10 @@ private fun TacticalMap(
 ) {
     val density = LocalDensity.current.density
     val appContext = LocalContext.current
+    // One report per failing layer: a glyph that throws on every marker at 60 fps would write
+    // thousands of stack traces a second, and CrashLog deletes the file at 32 KB - losing the
+    // first, useful report along with the rest.
+    val glyphFaults = remember { mutableSetOf<String>() }
     // The tap detector must not be keyed on the marker list: it is rebuilt on every tick, and
     // restarting the pointer handler mid-gesture is what breaks a pinch half way out.
     val latestMarkers by rememberUpdatedState(markers)
@@ -2452,49 +2449,47 @@ private fun TacticalMap(
                     // one has no ring to give it any weight over the photo basemap.
                     drawCircle(color = base.copy(alpha = 0.18f * a), radius = r * 1.75f, center = p)
                 }
-                // One glyph per marker, guarded on its own. The frame is wrapped in a catch as
-                // well, but a throw in here used to skip every marker after this one - which
-                // is how whole layers (the sky, the street, the receivers) vanished together
-                // while the ones drawn earlier stayed. A bad glyph now costs one marker.
+                // One glyph per marker, guarded on its own: a throw here used to skip every
+                // marker after it, which is how whole layers vanished while earlier ones drew.
                 try {
-                when (m.layer) {
-                    Layer.AIRCRAFT -> drawPlaneArrow(p, m.headingDeg ?: 0f, r, color)
-                    Layer.SATELLITE -> if (isIss(m)) drawStationIcon(p, iconR, color) else drawSatelliteIcon(p, r, color)
-                    Layer.CELL -> drawTowerIcon(p, r, color)
-                    // One shape for the whole layer: a repeater is a node that repeats, and its
-                    // role is in its card rather than in a second glyph this small.
-                    Layer.MESH -> drawDishIcon(p, r, color)
-                    Layer.ESP32 -> drawChipIcon(p, r, color)
-                    Layer.KIWI -> drawKiwiIcon(p, r, color)
-                    // A plate reader keeps the lens-on-a-bracket the watch layer uses; a CCTV
-                    // dome gets its own glyph so the two do not read as the same box.
-                    Layer.CAMERA -> if (m.camera == CameraKind.CCTV) {
-                        drawCctvIcon(p, r, color)
-                    } else {
-                        drawCameraIcon(p, r, color)
-                    }
-                    Layer.DRONE -> {
-                        // A drone with a track is a triangle, but a smaller one than an airliner:
-                        // the two must not read as the same weight in the sky. Without a
-                        // heading there is nothing to point, so it gets the quadcopter glyph.
-                        val heading = m.headingDeg
-                        if (heading != null) {
-                            drawPlaneArrow(p, heading, r * 0.62f, color)
+                    when (m.layer) {
+                        Layer.AIRCRAFT -> drawPlaneArrow(p, m.headingDeg ?: 0f, r, color)
+                        Layer.SATELLITE -> if (isIss(m)) drawStationIcon(p, iconR, color) else drawSatelliteIcon(p, r, color)
+                        Layer.CELL -> drawTowerIcon(p, r, color)
+                        // One shape for the whole layer: a repeater is a node that repeats, and
+                        // its role is in its card rather than in a second glyph this small.
+                        Layer.MESH -> drawDishIcon(p, r, color)
+                        Layer.ESP32 -> drawChipIcon(p, r, color)
+                        Layer.KIWI -> drawKiwiIcon(p, r, color)
+                        // A plate reader keeps the lens-on-a-bracket the watch layer uses; a
+                        // CCTV dome gets its own glyph so the two do not read as the same box.
+                        Layer.CAMERA -> if (m.camera == CameraKind.CCTV) {
+                            drawCctvIcon(p, r, color)
                         } else {
-                            drawDroneIcon(p, r * 0.8f, color)
+                            drawCameraIcon(p, r, color)
+                        }
+                        Layer.DRONE -> {
+                            // A drone with a track is a triangle, but a smaller one than an
+                            // airliner: the two must not read as the same weight in the sky.
+                            // Without a heading there is nothing to point.
+                            val heading = m.headingDeg
+                            if (heading != null) {
+                                drawPlaneArrow(p, heading, r * 0.62f, color)
+                            } else {
+                                drawDroneIcon(p, r * 0.8f, color)
+                            }
+                        }
+                        // A camera and a TASER are different things to see on a street; the
+                        // glyph, not just the colour, says which one this is.
+                        Layer.WATCH -> when (m.watch) {
+                            WatchKind.TASER -> drawTaserIcon(p, r, color)
+                            WatchKind.POLICE_ROUTER -> drawRouterIcon(p, r, color)
+                            WatchKind.POLICE_RADIO -> drawRadioIcon(p, r, color)
+                            else -> drawCameraIcon(p, r, color)
                         }
                     }
-                    // A camera and a TASER are different things to see on a street; the
-                    // glyph, not just the colour, says which one this is.
-                    Layer.WATCH -> when (m.watch) {
-                        WatchKind.TASER -> drawTaserIcon(p, r, color)
-                        WatchKind.POLICE_ROUTER -> drawRouterIcon(p, r, color)
-                        WatchKind.POLICE_RADIO -> drawRadioIcon(p, r, color)
-                        else -> drawCameraIcon(p, r, color)
-                    }
-                }
                 } catch (t: Throwable) {
-                    CrashLog.recordQuiet(appContext, "map-glyph", t)
+                    if (glyphFaults.add(m.layer.name)) CrashLog.recordQuiet(appContext, "map-glyph", t)
                 }
                 // A spot standing for several nodes must say so: drawing the dish alone is what
                 // made a whole logged mesh read as one node on the map.

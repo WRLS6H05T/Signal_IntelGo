@@ -260,22 +260,30 @@ class Container(context: Context) {
      * Switches a layer on or off, and starts the feed that fills it when it goes on.
      *
      * The quiet start leaves every feed off, and an INTEL switch only gates what is drawn: a
-     * satellite, aircraft, mesh, camera or receiver layer switched on over an empty feed drew
-     * nothing at all. One layer at a time, so asking for the sky does not also start the street.
+     * layer switched on over an empty feed drew nothing at all. One layer at a time, so asking
+     * for the sky does not also start the street.
+     *
+     * Nothing here writes Settings: a map tap is a view of a feed, not a preference. The Setup
+     * switches stay the record of what the rig is configured to run, and a feed started only
+     * because its layer is on is stopped again when the layer goes off.
      */
     fun setLayer(layer: Layer, on: Boolean) {
         mapLayers.value = if (on) mapLayers.value + layer else mapLayers.value - layer
-        if (!on) return
-        when (layer) {
-            Layer.SATELLITE -> airspace.refreshSats()
-            Layer.AIRCRAFT -> settingsStore.update { it.copy(aircraftEnabled = true) }
-            Layer.MESH -> {
-                settingsStore.update { it.copy(meshMqttEnabled = true) }
-                mesh.start()
+        if (on) {
+            when (layer) {
+                Layer.SATELLITE -> airspace.refreshSats()
+                Layer.CAMERA -> airspace.refreshCameras()
+                Layer.KIWI -> airspace.refreshKiwi()
+                // The layer is on screen, so the nodes it is waiting for have a reader even
+                // though the Setup switch for the broker still says off.
+                Layer.MESH -> mesh.start(forceMeshtastic = true)
+                // Aircraft is polled by the engine, which watches mapLayers itself.
+                else -> Unit
             }
-            Layer.CAMERA -> airspace.refreshCameras()
-            Layer.KIWI -> airspace.refreshKiwi()
-            else -> Unit
+        } else if (layer == Layer.MESH && !settingsStore.state.value.meshMqttEnabled) {
+            // The layer was the only thing holding the broker open. A feed the Setup switch
+            // owns keeps running: it was on before this tap and it is on after it.
+            mesh.stop()
         }
     }
 
@@ -293,6 +301,10 @@ class Container(context: Context) {
         logged = logged,
         observer = observer,
         loggingActive = { wardrive.state.value.active },
+        // The engine reads the same set the map's INTEL switches write, so a feed nobody is
+        // showing is not polled and an aircraft layer switched on is polled without touching
+        // the Setup switch.
+        layers = mapLayers,
     )
 
     @Volatile
@@ -303,9 +315,6 @@ class Container(context: Context) {
     private var phoneFix: LatLon? = null
 
     init {
-        // The engine asks before it fetches a feed nobody is showing: the camera ring and the
-        // Kiwi directory are one request per pass each.
-        airspace.layerVisible = { layer -> layer in mapLayers.value }
         // Two devices on one network share what each of them can see: the other phone's sweeps
         // join this one's RF tables, and its fix stands in while this handset has none of its
         // own. A board on the dash travels with its phone, so when the board is the one holding

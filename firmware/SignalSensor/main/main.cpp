@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.5.4";
+static const char *FW_VERSION = "1.5.5";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -173,10 +173,14 @@ static const int MAX_BLE_LINES = 32;
 // How long a network counts as still being heard.
 //
 // The second chip sweeps every REMOTE_SCAN_MS (five seconds), so a row that has not been
-// refreshed in six passes is not in the air around the rig any more. Without this the table - and
-// the count the console and both apps read - only ever grew: every network ever heard stayed
-// "current" and the number climbed all drive while the listing was capped at MAX_AP_LINES.
-static const unsigned long AP_FRESH_MS = 30000;
+// refreshed in eight passes is not in the air around the rig any more. Eight rather than six
+// because one dual-band cycle can spend two WIFI_SCAN_DEADLINE_MS (nine seconds) and the app
+// polls the main board every twenty: at thirty seconds a slow pass could prune a row the radio
+// was still hearing, and `link: ok, aps 0` reads exactly like a broken wire. Without this the
+// table - and the count the console and both apps read - only ever grew: every network ever
+// heard stayed "current" and the number climbed all drive while the listing was capped at
+// MAX_AP_LINES.
+static const unsigned long AP_FRESH_MS = REMOTE_SCAN_MS * 8;
 
 // A sweep nobody asked for keeps the counts and the BLE advert fresh, and prints nothing but its
 // totals: the app's poll then always has room in the transcript for the sweep it asked for. Both
