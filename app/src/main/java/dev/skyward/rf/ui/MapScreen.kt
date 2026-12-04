@@ -1037,15 +1037,28 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
         // the table flows over these cards rather than shoving them aside.
+        // A rig with two boards on the cable needs a second column's worth of card: at 216dp a
+        // single board holds its title and one line, and two stacked in that width both lose the
+        // detail line - the C5 link state among it - to an ellipsis. A phone narrower than the
+        // pair gives what it has rather than letting the card run off the screen.
+        val dualBoards = usbBoards.size >= 2
+        val statusWidth = if (dualBoards) {
+            androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                .minus(20).coerceIn(216, 432)
+        } else {
+            216
+        }
         Column(
             Modifier
                 .align(Alignment.TopStart)
                 .padding(10.dp)
-                .width(216.dp),
+                .width(statusWidth.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // PEER keeps the width of one card: the peer summary is short lines, and it is the
+            // ESP32 card that is sized for the boards underneath it.
             if (peer.running) {
-                StatusCard(title = "PEER", accent = Sky.cyan) {
+                StatusCard(title = "PEER", accent = Sky.cyan, modifier = Modifier.width(216.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             peer.peerName.ifBlank { "BLE peer" },
@@ -1117,7 +1130,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     open = espOpen,
                     onToggle = { espOpen = !espOpen },
                 ) {
-                    hardware.take(3).forEach { h ->
+                    val entryUi: @Composable (HwEntry) -> Unit = { h ->
                         Text(h.title, color = Sky.text, fontSize = 11.sp, maxLines = 1)
                         Text(h.detail, color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
                         if (espOpen) {
@@ -1149,8 +1162,21 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                             }
                         }
                     }
-                    if (hardware.size > 3) {
-                        Text("+${hardware.size - 3} more", color = Sky.textDim, fontSize = 9.sp)
+                    // Two boards, two columns: the card was given twice the width for them, so
+                    // each board keeps the width it had on its own instead of the two sharing one
+                    // strip. One board, or a phone too narrow for a pair, is the single column.
+                    val shown = hardware.take(if (dualBoards) 4 else 3)
+                    if (dualBoards) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            shown.forEach { h ->
+                                Column(Modifier.weight(1f)) { entryUi(h) }
+                            }
+                        }
+                    } else {
+                        shown.forEach { h -> entryUi(h) }
+                    }
+                    if (hardware.size > shown.size) {
+                        Text("+${hardware.size - shown.size} more", color = Sky.textDim, fontSize = 9.sp)
                     }
                     if (espOpen) {
                         Spacer(Modifier.height(4.dp))
@@ -1216,6 +1242,8 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             if (meshFeedOn) StatusCard(
                 title = "MESH",
                 accent = Sky.mesh,
+                // One card's width, like PEER: the mesh summary is a line of counts.
+                modifier = Modifier.width(216.dp),
                 trailing = sky.mesh.size.toString(),
                 open = meshOpen,
                 onToggle = { meshOpen = !meshOpen },
@@ -1672,13 +1700,14 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
 private fun StatusCard(
     title: String,
     accent: Color,
+    modifier: Modifier = Modifier,
     trailing: String? = null,
     open: Boolean = false,
     onToggle: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(Sky.surface.copy(alpha = 0.94f))
