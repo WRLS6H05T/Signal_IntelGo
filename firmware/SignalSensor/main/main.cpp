@@ -86,7 +86,7 @@
 #include "sdkconfig.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.5.2";
+static const char *FW_VERSION = "1.5.3";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -943,6 +943,10 @@ static void remoteLoop() {
       remoteBandScan();
 #endif
     }
+    // The wire is read before the console. This image never reaches the main loop that normally
+    // pumps it, so without this call the receive ring fills and is never parsed - the far end's
+    // beats go unread and this end reports a dead cable that is in fact working.
+    linkPump();
     // A cable still works: the console verbs are how this chip is checked on a bench.
     consolePump();
     vTaskDelay(pdMS_TO_TICKS(10));
