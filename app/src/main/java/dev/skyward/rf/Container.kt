@@ -253,8 +253,15 @@ class Container(context: Context) {
      * Kept here rather than in the map screen: the map is recomposed away whenever the bottom bar
      * opens another tab, and a switch held in that screen's own state was forgotten on the way
      * back - which reads exactly like a layer that never draws.
+     *
+     * The five feed-backed layers open switched on. They were off at the quiet start, and a layer
+     * off by default with its feed not yet asked for reads, from the map, exactly like a layer
+     * with nothing in it: satellites, aircraft, mesh nodes, cameras and receivers were all
+     * reported missing while every one of those feeds worked. The switch still turns each off.
      */
-    val mapLayers = MutableStateFlow<Set<Layer>>(emptySet())
+    val mapLayers = MutableStateFlow<Set<Layer>>(
+        setOf(Layer.SATELLITE, Layer.AIRCRAFT, Layer.MESH, Layer.CAMERA, Layer.KIWI),
+    )
 
     /**
      * Switches a layer on or off, and starts the feed that fills it when it goes on.
@@ -700,6 +707,14 @@ class Container(context: Context) {
         }
         if (settingsStore.current.peerEnabled && !settingsStore.current.offlineMode) peer.start()
         airspace.start()
+        // The layers the map opens with are on, so their feeds start with it: a layer that is on
+        // must never be left sitting over an empty feed. Satellites come from the tick loop and
+        // aircraft from the engine, which both follow mapLayers themselves.
+        if (!settingsStore.current.offlineMode) {
+            if (Layer.CAMERA in mapLayers.value) airspace.refreshCameras()
+            if (Layer.KIWI in mapLayers.value) airspace.refreshKiwi()
+            if (Layer.MESH in mapLayers.value) mesh.start(forceMeshtastic = true)
+        }
 
         // One roster read at launch when the cached answer is a day old; the station card also
         // asks on tap. Offline means offline: the cache answers, the network is not touched.

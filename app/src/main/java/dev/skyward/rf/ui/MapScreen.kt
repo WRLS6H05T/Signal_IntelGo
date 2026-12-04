@@ -1045,7 +1045,11 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // stay stacked: two columns inside one doubled card would leave each one narrower than
         // it was at the single width, which is the opposite of what was asked for. A screen too
         // narrow for the pair gets what fits rather than a card running off it.
-        val dualBoards = usbBoards.size >= 2
+        // Two boards, or one board answering a second chip down the wire: on this rig the C5
+        // often holds no USB port of its own while it is sweeping, so the cable link is the
+        // honest sign that two ESP32s are attached. One board alone stays single width.
+        val dualBoards = usbBoards.size >= 2 ||
+            usbBoards.any { it.reading.link?.equals("ok", ignoreCase = true) == true }
         val statusWidth = if (dualBoards) {
             (LocalConfiguration.current.screenWidthDp - 20).coerceIn(216, 432).dp
         } else {
@@ -2417,7 +2421,10 @@ private fun TacticalMap(
                 val iconR = if (isIss(m)) r * 1.9f else r
                 // The station and the BIRDS-3 set are the two gold objects on the map; both
                 // glow when caught instead of taking the purple every other logged entity uses.
-                if ((isIss(m) || m.birds3) && m.logged) {
+                // The station is gold logged or not: it is the one object everyone looks for,
+                // and a colour that only appears after a catch is a colour that never appears
+                // for the object being looked at. BIRDS-3 keeps its warmer gold for a catch.
+                if (isIss(m) || (m.birds3 && m.logged)) {
                     val goldTint = if (m.birds3) BirdsGold else IssGold
                     drawCircle(
                         brush = androidx.compose.ui.graphics.Brush.radialGradient(
