@@ -294,6 +294,58 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                         }
                     }
                     item {
+                        // The dispatch layers are only as wide as the feeds that answer them: one
+                        // state and three cities, keyless. A national provider key is the only
+                        // way to widen the wreck half without a hundred hand-written city sets,
+                        // so it is typed here rather than baked into the build.
+                        SectionCard(
+                            title = "Dispatch feeds",
+                            trailing = if (settings.tomtomKey.isNotBlank()) "national key" else "keyless",
+                        ) {
+                            Text(
+                                "Wrecks and medical calls are read from public CAD feeds: California's " +
+                                    "highway patrol and three city dispatch sets. Without a key that is " +
+                                    "all they cover. A free TomTom key (developer.tomtom.com) adds " +
+                                    "wrecks for the whole country; the keyless feeds keep their medical " +
+                                    "calls and their local detail alongside it.",
+                                color = Sky.textDim,
+                                fontSize = 11.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            var ttk by remember(settings.tomtomKey) { mutableStateOf(settings.tomtomKey) }
+                            OutlinedTextField(
+                                value = ttk,
+                                onValueChange = { ttk = it.trim().take(64) },
+                                label = { Text("TomTom API key", fontSize = 11.sp) },
+                                placeholder = { Text("blank: keyless feeds only", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SmallAction("SAVE KEY", Sky.wreck) {
+                                    c.settingsStore.update { it.copy(tomtomKey = ttk) }
+                                    c.airspace.refreshIncidents()
+                                }
+                                if (settings.tomtomKey.isNotBlank()) {
+                                    SmallAction("CLEAR", Sky.textDim) {
+                                        ttk = ""
+                                        c.settingsStore.update { it.copy(tomtomKey = "") }
+                                        c.airspace.refreshIncidents()
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            // The layer's own last read, so a wrong key reads as a wrong key rather
+                            // than as a country with no crashes on it.
+                            Text(
+                                sky.incidentStatus.detail.ifBlank { "nothing read yet" },
+                                color = if (sky.incidentStatus.ok == false) Sky.danger else Sky.textDim,
+                                fontSize = 10.sp,
+                            )
+                        }
+                    }
+                    item {
                         SectionCard(title = "Clock", trailing = if (settings.showLiveTime) "top right" else "off") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {

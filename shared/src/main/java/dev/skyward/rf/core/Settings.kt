@@ -151,6 +151,18 @@ data class Settings(
     val wigleName: String = "",
     val wigleToken: String = "",
     /**
+     * Optional key for the national dispatch provider: TomTom's traffic incident service.
+     *
+     * Blank means the two dispatch layers are filled only by the keyless feeds - the California
+     * highway patrol and the city CAD sets - which between them cover one state and three
+     * cities. With a key the same layers cover the whole country for wrecks, and the keyless
+     * feeds keep their medical calls and their local detail alongside it.
+     *
+     * It is the user's own free-tier key, typed into Setup, and it never leaves the phone except
+     * to TomTom.
+     */
+    val tomtomKey: String = "",
+    /**
      * Whether the device switches have already been put back to off once for this install.
      *
      * A file written before the quiet start still says `on` for the aircraft feed, the boards and

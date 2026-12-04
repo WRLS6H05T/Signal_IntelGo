@@ -11,16 +11,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.cos
 
@@ -36,7 +40,13 @@ import kotlin.math.cos
  *  - Waze's live map feed covers the whole country with crowd-reported crashes, and answers 403
  *    to every client that is not its own page, headers included.
  *  - Every state 511 and commercial traffic API (TomTom, HERE, Roadscore) wants an API key, which
- *    is an account this rig cannot carry.
+ *    is an account this rig cannot carry on the user's behalf.
+ *
+ * A key the user types in themselves closes the wreck half of that gap. [apiKey] is their own
+ * TomTom key: with one set, the accident incidents TomTom publishes for the forty kilometres
+ * around the fix are read and drawn anywhere in the country. It carries no medical calls - no
+ * national provider sells those to an app - so the centres below remain the medical half, and
+ * with no key set nothing about them changes.
  *
  * What is public and keyless arrives in two shapes, both of them per-centre:
  *
@@ -58,7 +68,16 @@ import kotlin.math.cos
  * nothing is written to the registry. The card names the centre that logged the call, so the
  * coverage is never a guess.
  */
-class IncidentSource(private val http: OkHttpClient) {
+class IncidentSource(
+    private val http: OkHttpClient,
+    /**
+     * The optional national provider key.
+     *
+     * Read at every poll rather than captured once, so a key typed into Setup takes effect on the
+     * next read instead of after a restart, and cleared again stops the requests just as fast.
+     */
+    private val apiKey: () -> String = { "" },
+) {
 
     /** One feed's answer: null rows mean it was asked and did not answer. */
     private data class Read(val name: String, val rows: List<IncidentView>?, val note: String)
@@ -95,6 +114,23 @@ class IncidentSource(private val http: OkHttpClient) {
     companion object {
         /** Every open CHP log in California, one document, coordinates included. */
         const val CHP_ENDPOINT = "https://media.chp.ca.gov/sa_xml/sa.xml"
+
+        /**
+         * The national provider: TomTom's traffic incident detail.
+         *
+         * It answers with a GeoJSON FeatureCollection for any bounding box on earth, keyless for
+         * nothing but the user's own free-tier key, and its accident category is a real crash with
+         * a coordinate. Nothing here is tied to an account of ours: no key, no request.
+         */
+        const val NATIONAL_ENDPOINT = "https://api.tomtom.com/traffic/services/5/incidentDetails"
+
+        /** Only the fields this reads, so the answer stays small on a phone connection. */
+        private const val NATIONAL_FIELDS =
+            "{incidents{type,geometry{type,coordinates},properties{id,iconCategory," +
+                "events{description},from,to,roadNumbers,startTime,length}}}"
+
+        /** Accident. The one category of theirs that is a wreck: a jam or roadworks is not. */
+        private const val NATIONAL_ACCIDENT = 1
 
         /**
          * How far out a call is drawn. Forty kilometres is the county, not the street: a wreck
@@ -237,8 +273,13 @@ class IncidentSource(private val http: OkHttpClient) {
             // state of California; a city set is one city's call log, and asking for it from the
             // other side of the country would be a request nobody reads.
             val near = feedsNear(observer)
+            val key = apiKey().trim()
             val reads = withContext(Dispatchers.IO) {
                 buildList {
+                    // The national provider first: with a key set it covers the whole country, and
+                    // the city sets below fill in the local detail and the medical calls it does
+                    // not carry. Without a key this line never runs at all.
+                    if (key.isNotEmpty()) add(readNational(observer, key))
                     if (inCalifornia(observer)) add(readChp(observer))
                     for (feed in near) add(readCity(feed, observer))
                 }
@@ -371,6 +412,49 @@ class IncidentSource(private val http: OkHttpClient) {
         Read(feed.name, null, feed.name + " " + (e.message ?: "network error"))
     }
 
+    /**
+     * The national provider, read around the fix.
+     *
+     * The bounding box is the same forty kilometres the layers draw, so the request is for the road
+     * ahead and not for a country: a phone on a dashboard should not pull a national dump every
+     * minute. A rejected key is reported as a rejected key, because "nothing on the map" and "the
+     * key is wrong" must not read the same.
+     */
+    private fun readNational(observer: LatLon, key: String): Read = try {
+        val dLat = RADIUS_KM / 111.0
+        val lonScale = cos(Math.toRadians(observer.lat)).coerceAtLeast(0.2)
+        val dLon = (RADIUS_KM / (111.0 * lonScale)).coerceAtMost(10.0)
+        val bbox = listOf(
+            observer.lon - dLon,
+            observer.lat - dLat,
+            observer.lon + dLon,
+            observer.lat + dLat,
+        ).joinToString(",") { String.format(Locale.US, "%.5f", it) }
+        val url = NATIONAL_ENDPOINT.toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("key", key)
+            ?.addQueryParameter("bbox", bbox)
+            ?.addQueryParameter("fields", NATIONAL_FIELDS)
+            ?.addQueryParameter("language", "en-GB")
+            ?.addQueryParameter("timeValidityFilter", "present")
+            ?.build()
+        if (url == null) {
+            Read("TomTom", null, "TomTom endpoint unreadable")
+        } else {
+            val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                when {
+                    resp.code == 401 || resp.code == 403 ->
+                        Read("TomTom", null, "TomTom rejected the key (${resp.code})")
+                    !resp.isSuccessful -> Read("TomTom", null, "TomTom HTTP ${resp.code}")
+                    else -> Read("TomTom", parseNational(body, observer), "")
+                }
+            }
+        }
+    } catch (e: IOException) {
+        Read("TomTom", null, "TomTom " + (e.message ?: "network error"))
+    }
+
     /** True when every call in the document predates the freshness floor. */
     internal fun isStale(rows: List<IncidentView>, now: Long): Boolean {
         val newest = rows.maxOfOrNull { it.at } ?: 0L
@@ -475,6 +559,87 @@ class IncidentSource(private val http: OkHttpClient) {
             )
         }
         return out
+    }
+
+    /**
+     * Parses the national provider's GeoJSON: one feature per incident.
+     *
+     * Only its accident category is this app's business. A jam, a lane closure and roadworks sit
+     * in the same answer and are neither a wreck nor a medical call, so they are dropped rather
+     * than drawn as something they are not. There is no medical category at all: a key buys a
+     * national crash picture, and the medical half still belongs to the dispatch centres.
+     */
+    internal fun parseNational(body: String, observer: LatLon): List<IncidentView> {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val incidents = root["incidents"] as? JsonArray ?: return emptyList()
+        val out = ArrayList<IncidentView>(incidents.size)
+        for (element in incidents) {
+            val o = element as? JsonObject ?: continue
+            val props = o["properties"] as? JsonObject ?: continue
+            if (props.int("iconCategory") != NATIONAL_ACCIDENT) continue
+            val geometry = o["geometry"] as? JsonObject
+            val cords = geometry?.get("coordinates")?.let { firstPoint(it) }
+            if (cords == null) continue
+            val lat = cords.first
+            val lon = cords.second
+            if (!lat.isFinite() || !lon.isFinite()) continue
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
+            val id = props.str("id") ?: continue
+            val km = Geo.distanceM(observer.lat, observer.lon, lat, lon) / 1000.0
+            if (km > RADIUS_KM) continue
+            val events = props["events"] as? JsonArray
+            val lines = events?.mapNotNull { e -> (e as? JsonObject)?.str("description") }
+                ?: emptyList()
+            val roads = (props["roadNumbers"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?: emptyList()
+            val place = listOf(props.str("from").orEmpty(), props.str("to").orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" \u2192 ")
+                .ifBlank { roads.joinToString(", ") }
+            out.add(
+                IncidentView(
+                    id = id,
+                    kind = IncidentKind.WRECK,
+                    lat = lat,
+                    lon = lon,
+                    type = lines.firstOrNull().orEmpty().ifBlank { "Accident" },
+                    place = place,
+                    agency = "TomTom Traffic",
+                    at = nationalTime(props.str("startTime").orEmpty()),
+                    detail = lines.drop(1).joinToString(" \u00b7 "),
+                    medical = false,
+                    source = "TomTom",
+                    distanceKm = km,
+                ),
+            )
+        }
+        return out
+    }
+
+    /** The first point inside a GeoJSON coordinate tree, as latitude and longitude. */
+    private fun firstPoint(node: JsonElement): Pair<Double, Double>? {
+        val array = node as? JsonArray ?: return null
+        if (array.size >= 2) {
+            val lon = (array[0] as? JsonPrimitive)?.doubleOrNull
+            val lat = (array[1] as? JsonPrimitive)?.doubleOrNull
+            // GeoJSON order: longitude first, the reverse of everything the cards read.
+            if (lon != null && lat != null) return lat to lon
+        }
+        for (child in array) firstPoint(child)?.let { return it }
+        return null
+    }
+
+    /** The provider's ISO instant, which carries a `Z`: it is UTC and is read as UTC. */
+    private fun nationalTime(raw: String): Long {
+        val text = raw.trim()
+        if (text.length < 19) return 0L
+        return runCatching {
+            val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+            format.timeZone = TimeZone.getTimeZone("UTC")
+            format.parse(text.substring(0, 19))?.time
+        }.getOrNull() ?: 0L
     }
 
     /** The row's coordinate: flat decimal fields first, then a GeoJSON `Point`. */
@@ -607,6 +772,9 @@ class IncidentSource(private val http: OkHttpClient) {
 
     private fun JsonObject.num(key: String): Double? =
         (this[key] as? JsonPrimitive)?.doubleOrNull
+
+    private fun JsonObject.int(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
 
     private fun groundKm(a: LatLon, b: LatLon): Double {
         val dLat = (b.lat - a.lat) * 111.0

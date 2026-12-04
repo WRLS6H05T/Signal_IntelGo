@@ -133,8 +133,14 @@ class Container(context: Context) {
     /** Public KiwiSDR receivers: the Kiwi directory, keyless, read only when asked for. */
     val kiwi = KiwiSource(http)
 
-    /** Live dispatch calls: wrecks and medical emergencies, keyless CAD feeds. */
-    val incidents = IncidentSource(http)
+    /**
+     * Live dispatch calls: wrecks and medical emergencies.
+     *
+     * The keyless CAD feeds always run; the national provider joins them only once a key has
+     * been typed into Setup, and the key is read at every poll so it starts working on the next
+     * read rather than after a restart.
+     */
+    val incidents = IncidentSource(http) { settingsStore.current.tomtomKey }
     val mesh = MeshSource { settingsStore.current }
     val esp32Usb = UsbBoards(appContext)
     val esp32 = Esp32Source({ settingsStore.current }, esp32Usb)

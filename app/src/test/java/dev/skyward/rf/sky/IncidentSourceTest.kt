@@ -222,4 +222,53 @@ class IncidentSourceTest {
         assertFalse(source.inCalifornia(seattle))
         assertFalse(source.inCalifornia(austin))
     }
+
+    @Test
+    fun `the national provider draws wrecks anywhere and only its accidents`() {
+        val body = """
+            {"incidents":[
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"tt1","iconCategory":1,
+                             "events":[{"description":"Accident"}],
+                             "from":"I-235 N","to":"University Ave","roadNumbers":["I-235"],
+                             "startTime":"2026-12-04T17:01:00Z"}},
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.62,41.59]},
+               "properties":{"id":"tt2","iconCategory":6,
+                             "events":[{"description":"Jam"}],"startTime":"2026-12-04T17:01:00Z"}},
+              {"type":"Feature",
+               "geometry":{"type":"LineString","coordinates":[[-93.63,41.60],[-93.64,41.61]]},
+               "properties":{"id":"tt3","iconCategory":1,
+                             "events":[{"description":"Accident"},{"description":"One lane closed"}],
+                             "startTime":"2026-12-04T16:40:00Z"}},
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-74.006,40.7128]},
+               "properties":{"id":"tt4","iconCategory":1,
+                             "events":[{"description":"Accident"}],"startTime":"2026-12-04T17:01:00Z"}}
+            ]}
+        """.trimIndent()
+
+        // Des Moines: no keyless feed covers it, so this answer is the whole layer there.
+        val rows = source.parseNational(body, LatLon(41.5868, -93.6091))
+
+        assertEquals(listOf("tt1", "tt3"), rows.map { it.id }.sorted())
+        assertTrue(rows.all { it.kind == IncidentKind.WRECK })
+        assertTrue(rows.none { it.medical })
+        assertEquals("TomTom", rows[0].source)
+        assertEquals("Accident", rows.first { it.id == "tt1" }.type)
+        assertTrue(rows.first { it.id == "tt1" }.place.contains("I-235 N"))
+        // A line geometry is placed at its first point, and GeoJSON is lon-first.
+        val line = rows.first { it.id == "tt3" }
+        assertEquals(41.60, line.lat, 0.0001)
+        assertEquals(-93.63, line.lon, 0.0001)
+        assertTrue(line.detail.contains("One lane closed"))
+    }
+
+    @Test
+    fun `a national answer with no incidents is empty, not an error`() {
+        assertTrue(source.parseNational("{}", austin).isEmpty())
+        assertTrue(source.parseNational("", austin).isEmpty())
+        assertTrue(source.parseNational("{\"incidents\":[]}", austin).isEmpty())
+    }
 }
