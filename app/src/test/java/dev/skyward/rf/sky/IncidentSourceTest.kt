@@ -3,6 +3,7 @@ package dev.skyward.rf.sky
 import dev.skyward.rf.core.IncidentKind
 import dev.skyward.rf.core.LatLon
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,17 +12,23 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 /**
- * The live dispatch feed: what a public CAD document turns into.
+ * The live dispatch feeds: what public CAD documents turn into.
  *
- * The two documents this reads look nothing alike. The highway patrol's is XML with every value
- * quoted inside its element and the coordinate written as microdegrees in a magnitude; a city's
- * is JSON with the coordinate as a decimal string. Both have to come out as the same kind of
- * call, or the map draws one centre's road and not the other's.
+ * The four documents this reads look nothing alike. The highway patrol's is XML with every value
+ * quoted inside its element and the coordinate written as microdegrees in a magnitude; Austin's
+ * is JSON with the coordinate as a decimal string; San Francisco nests it in a GeoJSON point and
+ * writes call types as prose. All of them have to come out as the same kind of call, or the map
+ * draws one centre's road and not the others'.
  */
 class IncidentSourceTest {
 
     private val la = LatLon(34.035938, -118.275479)
+    private val seattle = LatLon(47.6062, -122.3321)
+    private val sf = LatLon(37.7749, -122.4194)
+    private val austin = LatLon(30.2672, -97.7431)
     private val source = IncidentSource(okhttp3.OkHttpClient())
+
+    private fun feed(name: String) = IncidentSource.CITY_FEEDS.first { it.name == name }
 
     private fun at(text: String): Long =
         SimpleDateFormat("MMM d yyyy h:mma", Locale.US).parse(text)?.time ?: 0L
@@ -138,12 +145,81 @@ class IncidentSourceTest {
             ]
         """.trimIndent()
 
-        val rows = source.parseCity(body, LatLon(47.6062, -122.3321))
+        val rows = source.parseCity(body, feed("Seattle Fire"), seattle)
 
         assertEquals(2, rows.size)
         assertTrue(rows.all { it.kind == IncidentKind.MEDIC })
         assertTrue(rows.all { it.medical })
         assertEquals(listOf("F1", "F2"), rows.map { it.id }.sorted())
         assertEquals("Seattle Fire", rows[0].source)
+    }
+
+    @Test
+    fun `an injury collision in a fire dispatch set is a wreck that carries a cardiac call`() {
+        val body = """
+            [
+             {"traffic_report_id":"A1","published_date":"2026-12-04T17:01:34.000Z","issue_reported":"Traffic Injury Pri 1 w/Cardiac","latitude":"30.30938","longitude":"-97.759344","address":"2203 W 35th St"},
+             {"traffic_report_id":"A2","published_date":"2026-12-04T17:01:34.000Z","issue_reported":"ALARM - Fire Alarm","latitude":"30.30938","longitude":"-97.759344","address":"2203 W 35th St"}
+            ]
+        """.trimIndent()
+
+        val rows = source.parseCity(body, feed("Austin Fire"), austin)
+
+        assertEquals(1, rows.size)
+        assertEquals(IncidentKind.WRECK, rows[0].kind)
+        assertTrue(rows[0].medical)
+        assertEquals("A1", rows[0].id)
+        assertEquals("Austin Fire", rows[0].agency)
+    }
+
+    @Test
+    fun `a police call set carries the medical aids and the vehicle accidents`() {
+        val body = """
+            [
+             {"id":"1","received_datetime":"2026-12-04T08:44:26.000","call_type_original_desc":"MEDICAL AID","intersection_name":"14TH ST \\ MISSION ST","intersection_point":{"type":"Point","coordinates":[-122.419981512,37.768273653]}},
+             {"id":"2","received_datetime":"2026-12-04T08:44:26.000","call_type_original_desc":"TRAFFIC STOP","intersection_name":"MISSION ST \\ 20TH ST","intersection_point":{"type":"Point","coordinates":[-122.4199,37.7682]}},
+             {"id":"3","received_datetime":"2026-12-04T08:44:26.000","call_type_original_desc":"MVA-ROLLOVER","intersection_name":"GEARY BLVD \\ MASONIC","intersection_point":{"type":"Point","coordinates":[-122.4469,37.7821]}}
+            ]
+        """.trimIndent()
+
+        val rows = source.parseCity(body, feed("SFPD"), sf)
+
+        assertEquals(2, rows.size)
+        assertEquals(listOf("1", "3"), rows.map { it.id }.sorted())
+        assertEquals(IncidentKind.MEDIC, rows.first { it.id == "1" }.kind)
+        assertEquals(IncidentKind.WRECK, rows.first { it.id == "3" }.kind)
+        // GeoJSON order is longitude first, so a point read backwards would sit in China.
+        val aid = rows.first { it.id == "1" }
+        assertEquals(37.768273653, aid.lat, 0.000001)
+        assertEquals(-122.419981512, aid.lon, 0.000001)
+    }
+
+    @Test
+    fun `a set whose newest call is months old is stale, not live`() {
+        val body = """
+            [
+             {"traffic_report_id":"C1","published_date":"2026-04-16T11:15:23.000","issue_reported":"Traffic Injury Pri 2","latitude":"39.203067","longitude":"-84.459098","address":"PELHAM PL"}
+            ]
+        """.trimIndent()
+
+        val rows = source.parseCity(body, feed("Austin Fire"), LatLon(39.1031, -84.5120))
+        val now = at("Dec 4 2026 8:40AM")
+
+        assertEquals(1, rows.size)
+        assertTrue(source.isStale(rows, now))
+        // The same row read on the day it happened is a live call, not a stale one.
+        assertFalse(source.isStale(rows, SimpleDateFormat("yyyy-MM-dd", Locale.US).parse("2026-04-16")!!.time + 3_600_000L))
+    }
+
+    @Test
+    fun `only the feed near the fix is asked, and the state document only inside its state`() {
+        assertEquals(listOf("Seattle Fire"), source.feedsNear(seattle).map { it.name })
+        assertEquals(listOf("SFPD"), source.feedsNear(sf).map { it.name })
+        assertEquals(listOf("Austin Fire"), source.feedsNear(austin).map { it.name })
+        assertTrue(source.feedsNear(LatLon(41.5, -93.6)).isEmpty())
+
+        assertTrue(source.inCalifornia(la))
+        assertFalse(source.inCalifornia(seattle))
+        assertFalse(source.inCalifornia(austin))
     }
 }

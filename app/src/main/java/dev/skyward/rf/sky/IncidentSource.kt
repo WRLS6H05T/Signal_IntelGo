@@ -27,21 +27,32 @@ import kotlin.math.cos
 /**
  * Live dispatch calls: car wrecks and medical emergencies, as the centres themselves publish them.
  *
- * There is no national feed for either. What exists is public computer-aided-dispatch output, and
- * it comes in two shapes, both keyless:
+ * There is no national feed for either, and this was checked rather than assumed. The three that
+ * would have to exist for one-call coverage each refuse an app:
+ *
+ *  - PulsePoint is the only national aggregator of EMS calls, and its public endpoint now answers
+ *    with a bot challenge instead of incidents. A layer that quietly showed nothing behind a WAF
+ *    would look exactly like a broken feed.
+ *  - Waze's live map feed covers the whole country with crowd-reported crashes, and answers 403
+ *    to every client that is not its own page, headers included.
+ *  - Every state 511 and commercial traffic API (TomTom, HERE, Roadscore) wants an API key, which
+ *    is an account this rig cannot carry.
+ *
+ * What is public and keyless arrives in two shapes, both of them per-centre:
  *
  *  - The California Highway Patrol publishes one XML document for the whole state, updated
  *    continuously, holding every open log with its coordinates. Collisions are logged as
  *    `1180-1183-Trfc Collision-...` and a request for an ambulance as `1141`, so a wreck and a
  *    medical response are both readable from the same record.
- *  - City open-data portals publish their fire/EMS dispatch as JSON. Seattle's is the one that
- *    lists medical calls with coordinates and refreshes every five minutes; it is where an
- *    ordinary medical emergency actually appears, because a highway patrol log only carries one
- *    when it happens on a highway.
+ *  - City open-data portals publish their fire/EMS dispatch as JSON, one row per call, with the
+ *    coordinate the CAD system geocoded. [CITY_FEEDS] is the table of the ones that were asked
+ *    and answered with fresh rows and real coordinates; each carries its own centre, and a city
+ *    is only asked for when the phone is near it.
  *
- * PulsePoint would be the natural single source for the medical half and is deliberately not
- * used: its public endpoints now answer with a bot challenge instead of incidents. A layer that
- * quietly showed nothing there would look exactly like a broken feed.
+ * Feeds that look like cities but are not live were left out on purpose: Cincinnati's CAD set is
+ * metadata-fresh but its newest call is April 2026, Everett's stops in October, Baton Rouge's in
+ * November, and San Diego, Tulsa, Houston and Orlando publish HTML or address text with no
+ * coordinate to draw. A layer of month-old calls would read as a live road that is lying.
  *
  * Everything here is per-call state, not intel: a cleared call is gone from the next read, and
  * nothing is written to the registry. The card names the centre that logged the call, so the
@@ -54,13 +65,36 @@ class IncidentSource(private val http: OkHttpClient) {
 
     data class Result(val incidents: List<IncidentView>, val status: FeedStatus)
 
+    /**
+     * One city's own dispatch set: where its centre is, where its rows live, and which field is
+     * which.
+     *
+     * The field names are here rather than in the reader because no two portals agree on them -
+     * Seattle calls the coordinate `latitude`, Austin the same and San Francisco nests it in a
+     * GeoJSON `Point` - and a table of names is the whole difference between the four documents.
+     */
+    internal data class CityFeed(
+        /** The centre's name, as the card credits it. */
+        val name: String,
+        /** Where it covers, for the status line when nothing is near. */
+        val area: String,
+        val center: LatLon,
+        /** The resource URL, already sorted newest-first and bounded. */
+        val url: String,
+        val idKey: String,
+        val typeKey: String,
+        val placeKey: String,
+        val timeKey: String,
+        /** Flat decimal fields, when the portal writes them that way. */
+        val latKey: String = "",
+        val lonKey: String = "",
+        /** Or a GeoJSON point whose `coordinates` are `[lon, lat]`. */
+        val pointKey: String = "",
+    )
+
     companion object {
         /** Every open CHP log in California, one document, coordinates included. */
         const val CHP_ENDPOINT = "https://media.chp.ca.gov/sa_xml/sa.xml"
-
-        /** Seattle Fire's dispatched calls: the 400 newest, which is the last few hours. */
-        const val CITY_ENDPOINT =
-            "https://data.seattle.gov/resource/kzjm-xkqj.json?\$limit=400&\$order=datetime%20DESC"
 
         /**
          * How far out a call is drawn. Forty kilometres is the county, not the street: a wreck
@@ -89,10 +123,89 @@ class IncidentSource(private val http: OkHttpClient) {
          */
         const val MAX_AGE_MS = 10_800_000L
 
-        private const val UA = "Signal_IntelGo/1.0 (live dispatch incident map)"
+        /**
+         * The window a city's calls are kept for, measured against that feed's *own* newest call
+         * rather than against this phone's clock.
+         *
+         * City portals publish dispatch times with no zone (Seattle, San Francisco) or in UTC
+         * (Austin). Reading a naive local time as UTC makes a call forty minutes old look nine
+         * hours old, so an age filter against the phone's clock would empty San Francisco and
+         * Seattle entirely. Comparing each row to the newest row in the same document needs no
+         * zone at all: the three hours are the feed's, and they are still the last three hours.
+         */
+        const val CITY_WINDOW_MS = 10_800_000L
 
-        /** Seattle, the one city feed wired up: its own logs are what "near" means for it. */
-        private val CITY = LatLon(47.6062, -122.3321)
+        /**
+         * A city set whose newest call is a day old has stopped publishing, not gone quiet.
+         *
+         * This is the guard that keeps a retired dataset off the map: Cincinnati's still carries
+         * a fresh modification date while its newest call is eight months old, and eight months
+         * of history drawn as live traffic is the one failure a dispatch layer cannot afford.
+         */
+        const val STALE_FEED_MS = 86_400_000L
+
+        /**
+         * The city feeds that were verified to answer with live rows and real coordinates.
+         *
+         * Adding one is a table entry and nothing else: the reader below is written against the
+         * field names in this list.
+         */
+        internal val CITY_FEEDS: List<CityFeed> = listOf(
+            // Aids and medic responses, five-minute refresh, coordinates on every row.
+            CityFeed(
+                name = "Seattle Fire",
+                area = "Seattle",
+                center = LatLon(47.6062, -122.3321),
+                url = "https://data.seattle.gov/resource/kzjm-xkqj.json?\$limit=400&\$order=datetime%20DESC",
+                idKey = "incident_number",
+                typeKey = "type",
+                placeKey = "address",
+                timeKey = "datetime",
+                latKey = "latitude",
+                lonKey = "longitude",
+                pointKey = "report_location",
+            ),
+            // Austin's live fire/rescue set: five-minute refresh and injury collisions on it.
+            // It publishes no medical calls at all, by HIPAA, which the card never pretends.
+            CityFeed(
+                name = "Austin Fire",
+                area = "Austin",
+                center = LatLon(30.2672, -97.7431),
+                url = "https://datahub.austintexas.gov/resource/wpu4-x69d.json?\$limit=300&\$order=published_date%20DESC",
+                idKey = "traffic_report_id",
+                typeKey = "issue_reported",
+                placeKey = "address",
+                timeKey = "published_date",
+                latKey = "latitude",
+                lonKey = "longitude",
+                pointKey = "location",
+            ),
+            // The city's dispatched police calls, which carry the medical aids and the vehicle
+            // accidents an ambulance is sent to. Roughly a quarter-hour behind, not instant.
+            CityFeed(
+                name = "SFPD",
+                area = "San Francisco",
+                center = LatLon(37.7749, -122.4194),
+                url = "https://data.sf.gov/resource/gnap-fj3t.json?\$limit=300&\$order=received_datetime%20DESC",
+                idKey = "id",
+                typeKey = "call_type_original_desc",
+                placeKey = "intersection_name",
+                timeKey = "received_datetime",
+                pointKey = "intersection_point",
+            ),
+        )
+
+        /**
+         * The states the highway patrol document covers.
+         *
+         * The document is all of California and nothing else, so a phone in another state was
+         * downloading a megabyte a minute to draw no pins. The box has a border margin: a fix
+         * just over the line still gets the logs within forty kilometres of it.
+         */
+        private val CA_LAT = 32.0..42.5
+        private val CA_LON = -125.0..-114.0
+
+        private const val UA = "Signal_IntelGo/1.0 (live dispatch incident map)"
 
         private val LOG_BLOCK = Regex(
             "<Log\\s+ID\\s*=\\s*\"([^\"]+)\">(.*?)</Log>",
@@ -121,13 +234,28 @@ class IncidentSource(private val http: OkHttpClient) {
         inFlight = true
         try {
             // Only the feeds that can cover this fix are asked. The CHP document is the whole
-            // state of California; the city set is one city's call log, and asking for it from
-            // the other side of the country would be a request nobody reads.
+            // state of California; a city set is one city's call log, and asking for it from the
+            // other side of the country would be a request nobody reads.
+            val near = feedsNear(observer)
             val reads = withContext(Dispatchers.IO) {
                 buildList {
-                    add(readChp(observer))
-                    if (groundKm(CITY, observer) <= CITY_RANGE_KM) add(readCity(observer))
+                    if (inCalifornia(observer)) add(readChp(observer))
+                    for (feed in near) add(readCity(feed, observer))
                 }
+            }
+            if (reads.isEmpty()) {
+                // Nothing here covers this place, and saying so is the honest picture. An empty
+                // road and a road nobody is watching look identical on a map, and one of them
+                // is a lie.
+                nextAttempt = started + MIN_GAP_MS
+                _incidents.value = emptyList()
+                _status.value = FeedStatus(
+                    false,
+                    "no dispatch feed covers this area \u00b7 " + areas(),
+                    started,
+                    0,
+                )
+                return
             }
             val answered = reads.filter { it.rows != null }
             val failed = reads.filter { it.rows == null }
@@ -168,7 +296,19 @@ class IncidentSource(private val http: OkHttpClient) {
         }
     }
 
-    /** What the two feeds hold, in the one line the layer's card puts on screen. */
+    /** The city feeds close enough to this fix to be worth asking. */
+    internal fun feedsNear(observer: LatLon): List<CityFeed> =
+        CITY_FEEDS.filter { groundKm(it.center, observer) <= CITY_RANGE_KM }
+
+    /** Whether the highway patrol document covers this fix at all. */
+    internal fun inCalifornia(observer: LatLon): Boolean =
+        observer.lat in CA_LAT && observer.lon in CA_LON
+
+    /** The areas the wired feeds cover, for the status line when none of them is near. */
+    private fun areas(): String =
+        "CA" + CITY_FEEDS.joinToString("") { " \u00b7 " + it.area }
+
+    /** What the feeds hold, in the one line the layer's card puts on screen. */
     private fun summary(
         rows: List<IncidentView>,
         feeds: List<String>,
@@ -187,7 +327,7 @@ class IncidentSource(private val http: OkHttpClient) {
         return head + from + bad
     }
 
-    // ---- the two feeds ----
+    // ---- the feeds ----
 
     private fun readChp(observer: LatLon): Read = try {
         val req = Request.Builder().url(CHP_ENDPOINT).header("User-Agent", UA).get().build()
@@ -203,18 +343,38 @@ class IncidentSource(private val http: OkHttpClient) {
         Read("CHP", null, "CHP " + (e.message ?: "network error"))
     }
 
-    private fun readCity(observer: LatLon): Read = try {
-        val req = Request.Builder().url(CITY_ENDPOINT).header("User-Agent", UA).get().build()
+    private fun readCity(feed: CityFeed, observer: LatLon): Read = try {
+        val req = Request.Builder().url(feed.url).header("User-Agent", UA).get().build()
         http.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                Read("Seattle Fire", null, "Seattle Fire HTTP ${resp.code}")
+                Read(feed.name, null, feed.name + " HTTP " + resp.code)
             } else {
-                Read("Seattle Fire", parseCity(body, observer), "")
+                val all = parseCity(body, feed, observer)
+                if (isStale(all, System.currentTimeMillis())) {
+                    // Asked, answered, and the answer was a retired dataset. Reported rather than
+                    // drawn: the calls in it are months old.
+                    Read(feed.name, emptyList(), feed.name + " stale")
+                } else {
+                    val newest = all.maxOfOrNull { it.at } ?: 0L
+                    // The feed's own last three hours, so no zone has to be guessed.
+                    val recent = if (newest <= 0L) {
+                        all
+                    } else {
+                        all.filter { it.at <= 0L || newest - it.at <= CITY_WINDOW_MS }
+                    }
+                    Read(feed.name, recent, "")
+                }
             }
         }
     } catch (e: IOException) {
-        Read("Seattle Fire", null, "Seattle Fire " + (e.message ?: "network error"))
+        Read(feed.name, null, feed.name + " " + (e.message ?: "network error"))
+    }
+
+    /** True when every call in the document predates the freshness floor. */
+    internal fun isStale(rows: List<IncidentView>, now: Long): Boolean {
+        val newest = rows.maxOfOrNull { it.at } ?: 0L
+        return newest > 0 && now - newest > STALE_FEED_MS
     }
 
     // ---- parsing ----
@@ -268,24 +428,31 @@ class IncidentSource(private val http: OkHttpClient) {
         return out
     }
 
-    /** Parses one answer from a city's fire/EMS dispatch set. */
+    /**
+     * Parses one answer from a city's dispatch set, using that feed's own field names.
+     *
+     * A row with no id, no coordinate or a call type that is neither a wreck nor a medical
+     * response is dropped. A fire alarm is a real call and not one of these two layers, so it is
+     * not drawn - the layers are the two things they claim to be.
+     */
     internal fun parseCity(
         body: String,
+        feed: CityFeed,
         observer: LatLon,
-        source: String = "Seattle Fire",
     ): List<IncidentView> {
         val rows = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull()
             ?: return emptyList()
         val out = ArrayList<IncidentView>(rows.size)
         for (row in rows) {
             val o = runCatching { row.jsonObject }.getOrNull() ?: continue
-            val type = o.str("type").orEmpty()
+            val type = o.str(feed.typeKey).orEmpty()
             val kind = kindOfCity(type) ?: continue
-            val lat = o.num("latitude") ?: continue
-            val lon = o.num("longitude") ?: continue
+            val cords = coordsOf(o, feed) ?: continue
+            val lat = cords.first
+            val lon = cords.second
             if (!lat.isFinite() || !lon.isFinite()) continue
             if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
-            val id = o.str("incident_number") ?: continue
+            val id = o.str(feed.idKey) ?: continue
             val km = Geo.distanceM(observer.lat, observer.lon, lat, lon) / 1000.0
             if (km > RADIUS_KM) continue
             out.add(
@@ -295,19 +462,36 @@ class IncidentSource(private val http: OkHttpClient) {
                     lat = lat,
                     lon = lon,
                     type = type,
-                    place = o.str("address").orEmpty(),
-                    agency = source,
-                    // These sets publish the dispatch time with no zone. It is read for the card
-                    // and never for the age filter, because guessing a zone is how a call from
-                    // an hour ago becomes a call from four hours ahead.
-                    at = cityTime(o.str("datetime").orEmpty()),
-                    medical = kind == IncidentKind.MEDIC,
-                    source = source,
+                    place = o.str(feed.placeKey).orEmpty(),
+                    agency = feed.name,
+                    // Read for the card. It is never compared to this phone's clock: these sets
+                    // publish dispatch times with no zone, and guessing one is how a call from an
+                    // hour ago becomes a call from four hours ahead.
+                    at = cityTime(o.str(feed.timeKey).orEmpty()),
+                    medical = kind == IncidentKind.MEDIC || medicalResponse(type),
+                    source = feed.name,
                     distanceKm = km,
                 ),
             )
         }
         return out
+    }
+
+    /** The row's coordinate: flat decimal fields first, then a GeoJSON `Point`. */
+    private fun coordsOf(o: JsonObject, feed: CityFeed): Pair<Double, Double>? {
+        if (feed.latKey.isNotEmpty() && feed.lonKey.isNotEmpty()) {
+            val lat = o.num(feed.latKey)
+            val lon = o.num(feed.lonKey)
+            if (lat != null && lon != null) return lat to lon
+        }
+        if (feed.pointKey.isEmpty()) return null
+        val point = o[feed.pointKey] as? JsonObject ?: return null
+        val xy = point["coordinates"] as? JsonArray ?: return null
+        if (xy.size < 2) return null
+        // GeoJSON order: longitude first.
+        val lon = (xy[0] as? JsonPrimitive)?.doubleOrNull ?: return null
+        val lat = (xy[1] as? JsonPrimitive)?.doubleOrNull ?: return null
+        return lat to lon
     }
 
     /**
@@ -326,33 +510,44 @@ class IncidentSource(private val http: OkHttpClient) {
         return null
     }
 
-    /** True when the log says an ambulance was asked for. */
+    /** True when the call says an ambulance was asked for, or that it is a cardiac one. */
     internal fun medicalResponse(type: String): Boolean {
         val t = type.lowercase(Locale.US)
         return t.contains("1141") ||
             t.contains("amblnce") ||
             t.contains("ambulance") ||
             t.contains("medical aid") ||
-            t.contains("medic response")
+            t.contains("medic response") ||
+            // Austin logs an injury collision with a cardiac call on it as "Traffic Injury Pri 1
+            // w/Cardiac". The wreck is what it is, and a heart is what it also is.
+            t.contains("cardiac") ||
+            t.contains("cpr")
     }
 
     /**
      * A city's call types, which are plain words rather than codes.
      *
-     * "Aid Response" and "Medic Response- Overdose" are the medical calls; a motor vehicle
-     * accident is the wreck. An automatic fire alarm is neither, so it is not drawn.
+     * The vocabulary is the three sets' own wording, checked against what they publish: Seattle's
+     * "Aid Response" and "Medic Response- Overdose", Austin's "Traffic Injury Pri 1 w/Cardiac",
+     * San Francisco's "MEDICAL AID", "SICK NOT ALERT" and "VEH ACCIDENT". A fire alarm, a
+     * "TRAFFIC STOP" and a "TRAFFIC HAZARD" are none of these and are not drawn.
      */
     internal fun kindOfCity(type: String): IncidentKind? {
         val t = type.lowercase(Locale.US)
-        if (t.contains("aid response") || t.contains("medic") || t.contains("medical") ||
-            t.contains("overdose") || t.contains("cardiac") || t.contains("cpr")
-        ) {
-            return IncidentKind.MEDIC
-        }
-        if (t.contains("motor vehicle") || t.contains("mva") || t.contains("collision") ||
-            t.contains("vehicle accident") || t.contains("hit and run")
+        // The wreck is read first: an injury collision with a cardiac call on it is one call,
+        // and it is a wreck that also carries the medical flag.
+        if (t.contains("collision") || t.contains("traffic injury") || t.contains("rollover") ||
+            t.contains("vehicle accident") || t.contains("veh accident") ||
+            t.contains("motor vehicle") || t.contains("mva") || t.contains("hit and run") ||
+            t.contains("accident")
         ) {
             return IncidentKind.WRECK
+        }
+        if (t.contains("aid response") || t.contains("medic response") || t.contains("medical aid") ||
+            t.contains("overdose") || t.contains("cardiac") || t.contains("cpr") ||
+            t.contains("sick") || t.contains("medical")
+        ) {
+            return IncidentKind.MEDIC
         }
         return null
     }
@@ -394,7 +589,7 @@ class IncidentSource(private val http: OkHttpClient) {
         }.getOrNull() ?: 0L
     }
 
-    /** `2026-12-04T08:09:00.000` as the portal writes it. */
+    /** `2026-12-04T08:09:00.000`, `…00.000Z` and `…00` as the portals write them. */
     private fun cityTime(raw: String): Long {
         val text = raw.trim()
         if (text.isBlank()) return 0L
