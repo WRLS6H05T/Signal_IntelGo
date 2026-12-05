@@ -788,6 +788,38 @@ parts), rebuilt and saved. The link line says which of the two silences it is:
 `linked · 12 frames · nothing complete yet` is traffic that arrived but would not decode, while
 `waiting for a snapshot` is a phone that has not answered at all.
 
+### Testing the link across three devices
+
+A phone, a tablet and the desk, the same build on all three, the link switch on in each device's
+Setup and Bluetooth on in Windows. The desk is always the central, and the phone and the tablet
+both keep advertising while they are linked, so the desk attaches to whichever one answers first -
+the card names the one it got.
+
+The link line is `not linked · <note>` when there is no link and `<note> · <name>` when there is:
+
+| The desk card says | What it means |
+| --- | --- |
+| `not linked · searching · N in range` | the desk hears `N` peripherals and none advertises the peer service: the other end's switch is off, or its app was killed in the background |
+| `not linked · connecting to <address>` | one candidate is being probed - ten at most per round, strongest first and above -88 dBm |
+| `linked · waiting for a snapshot` | subscribed; a phone that is awake answers within five seconds |
+| `linked · subscription refused` | the link came up but the notifications were not accepted |
+| `linked · N frames · nothing complete yet` | bytes arrive and do not assemble: the frames and the MTU disagree, which is not a radio fault |
+| `linked · the other build does not speak this link` | a whole message arrived and would not parse: the two builds disagree on the protocol |
+| `receiving snapshots` | the link carries and decodes; from here on a wrong number is intel, not transport |
+| `linked · write refused · <reason>` | the desk's own requests are not being accepted |
+| `not linked · link dropped · scanning` | the link died rather than stalled |
+
+Under it, `sats · wifi · ble · entities N kept of M`: `N` is what this desk holds, and it survives
+the link dropping and the desk restarting, while `M` is the far device's total. A snapshot carries
+eight entities at most, half its own and half what it was told, so `N` climbing by up to eight
+every five seconds is the healthy shape rather than a slow link. `N` stuck at zero with `M` above
+it is a device offering nothing; `receiving snapshots` with a frozen `N` while the other device's
+own PEER card counts up is the third hop being starved.
+
+A drive fetched from the list ends in `saved <name> · N fixes · X km`, or in
+`the phone stopped sending that drive` after twenty seconds of silence - `that drive did not unpack`
+and `that drive did not parse` mean every part arrived and the contents are what is wrong.
+
 **Over a cable.** The phone mirrors every drive, as it closes, into a folder a cable can read:
 `Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json`. The Log tab's
 **USB share** card shows that path and how many drives are in it. On the desk, Setup -> **USB FILE
