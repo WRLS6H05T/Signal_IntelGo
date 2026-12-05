@@ -90,8 +90,17 @@ internal object Atlas {
      * rather than as a feature nobody asked for.
      */
     const val BUILT = 0xFF44583F.toInt()
-    /** Labels, casings and dash-dot lines: land in shadow, so text is not a scatter of dots. */
+    /** Casings, railway dashes and dash-dot lines: land in shadow, so they are not stray ink. */
     const val FAINT = 0xFF2A3A2C.toInt()
+    /**
+     * The words and numbers on the basemap: street names, route shields, exit numbers.
+     *
+     * Black, because they are the one thing on the tile that has to be read rather than seen as
+     * a tone. Toning them into the land like the rest of the cartography left a street name and a
+     * route number within a few percent of the road grey underneath, which is unreadable on a
+     * phone in daylight.
+     */
+    const val INK = 0xFF000000.toInt()
 }
 
 /**
@@ -124,6 +133,10 @@ internal fun atlasPixel(colour: Int): Int {
         sat <= 12 && lum >= 245 -> Atlas.ROAD
         sat <= 12 && lum >= 225 -> Atlas.LAND
         sat <= 12 && lum >= 150 -> Atlas.BUILT
+        // Label ink (#333 in Carto, #666 for some names) is the darkest neutral on the tile by a
+        // wide margin - railway dashes sit at #707070 and above - so luminance is what separates
+        // words from cartography here.
+        sat <= 12 && lum <= 105 -> Atlas.INK
         sat <= 12 -> Atlas.FAINT
         // Yellow secondaries: red and green level, blue well below both.
         abs(r - g) <= 10 && b + 30 <= minOf(r, g) -> Atlas.ROAD

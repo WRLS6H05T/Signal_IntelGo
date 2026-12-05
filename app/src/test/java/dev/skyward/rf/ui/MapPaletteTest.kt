@@ -48,11 +48,10 @@ class MapPaletteTest {
 
     @Test
     fun `carto ink is toned into the land instead of drawn as grey`() {
-        // A railway's dark dashes, a road's casing and a place name's specks are neutral darks.
-        // They used to be painted as near-black greys, which read as stray grey lines and grey
-        // dots on the green; the atlas has one grey and it is the roads.
+        // A railway's dashes and a road's casing are neutral darks. They used to be painted as
+        // near-black greys, which read as stray grey lines on the green; the atlas has one grey
+        // and it is the roads. Label text is the exception, and it is the one below.
         assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF707070.toInt())))
-        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF000000.toInt())))
         assertEquals(rgb(Atlas.BUILT), rgb(atlasPixel(0xFFB5B5B5.toInt())))
         assertEquals(0x56, (Atlas.ROAD shr 16) and 0xFF)
     }
@@ -65,8 +64,17 @@ class MapPaletteTest {
     }
 
     @Test
-    fun `label text is the faint tone, not a road`() {
-        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF333333.toInt())))
+    fun `label text is black, so a street name reads over the grey road`() {
+        // Carto's street names, route shields and exit numbers are all #333; some names are #666.
+        // Both have to come out as ink rather than as a land tone, or the words disappear into
+        // the road they are written on.
+        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF333333.toInt())))
+        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF666666.toInt())))
+        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF000000.toInt())))
+        // And the ink must not be within a hair of the road under it.
+        val ink = (Atlas.INK shr 16) and 0xFF
+        val road = (Atlas.ROAD shr 16) and 0xFF
+        assertNotEquals(ink, road)
     }
 
     @Test
