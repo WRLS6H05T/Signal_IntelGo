@@ -44,6 +44,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Maven Central answers the runners with HTTP 429 rather than serving a download, and a
+          # build that fetches every dependency again is how that happens. The cache removes the
+          # request; the retry below is only the fallback for a run that misses it.
+          cache: gradle
 
       # fdroidserver from the distribution rather than pip: the package pulls the androguard
       # version it was released against, and a pip fdroidserver with a different androguard is how
@@ -71,8 +75,10 @@ jobs:
           # Kept for the failure step: a red run's job log needs a token, its annotations do not,
           # and a build that dies before `fdroid update` writes no fdroid.log at all.
           build 2>&1 | tee "$RUNNER_TEMP/build.log" || {
-            echo "first attempt failed - retrying once in 20s" | tee -a "$RUNNER_TEMP/build.log"
-            sleep 20
+            echo "first attempt failed - retrying once in 60s" | tee -a "$RUNNER_TEMP/build.log"
+            # A minute rather than a few seconds: the observed failure is a Maven Central 429,
+            # which outlasts the short backoff Gradle already applied inside the attempt.
+            sleep 60
             build 2>&1 | tee -a "$RUNNER_TEMP/build.log"
           }
 
