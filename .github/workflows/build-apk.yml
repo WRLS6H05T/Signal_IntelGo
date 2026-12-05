@@ -174,3 +174,177 @@ jobs:
             | while read -r tag; do
                 gh release delete "$tag" --yes --cleanup-tag
               done || true
+
+  # The desk is the other end of the same project, and it had no download at all: the releases
+  # page carried the phone's APK and nothing to put on the machine the boards are plugged into.
+  #
+  # Both jobs attach to the release the `apk` job has just made - one workflow run, so one
+  # build-<n> tag - which is why they wait on it rather than publishing a release of their own
+  # and leaving the desk on a second page nobody would look at.
+  desk-windows:
+    needs: apk
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The build number is the commit count, the same one the APK carries.
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Make the wrapper executable
+        shell: bash
+        run: chmod +x gradlew
+
+      - name: Build the Windows installer
+        shell: bash
+        run: |
+          set -o pipefail
+          # The same single retry the APK build uses: a runner or dependency blip should not
+          # need a second push to clear, and a real failure fails twice.
+          build() { ./gradlew :desktop:packageMsi --console=plain; }
+          build 2>&1 | tee "$RUNNER_TEMP/desk.log" || {
+            echo "first attempt failed - retrying once in 60s" | tee -a "$RUNNER_TEMP/desk.log"
+            sleep 60
+            build 2>&1 | tee -a "$RUNNER_TEMP/desk.log"
+          }
+
+      - name: Name the installer
+        id: desk
+        shell: bash
+        run: |
+          BUILD=$(git rev-list --count HEAD)
+          VERSION="1.1.$BUILD"
+          SRC=$(ls desktop/build/compose/binaries/main/msi/*.msi 2>/dev/null | head -1 || true)
+          if [ -n "$SRC" ]; then
+            NAME="Signal_IntelGo-Desktop-$VERSION-windows.msi"
+            cp "$SRC" "$NAME"
+          else
+            # jpackage needs the WiX toolset for an MSI. A runner without it should still ship
+            # the desk, so the portable bundle goes out rather than no download at all.
+            echo "no MSI was produced - publishing the portable bundle instead"
+            ./gradlew :desktop:createDistributable --console=plain
+            APP=$(ls -d desktop/build/compose/binaries/main/app/*/ | head -1)
+            NAME="Signal_IntelGo-Desktop-$VERSION-windows.zip"
+            # Compress-Archive rather than zip: Git Bash on the Windows runner has no zip, and
+            # a fallback that cannot run is not a fallback.
+            powershell.exe -NoProfile -Command "Compress-Archive -Path '${APP}*' -DestinationPath '$NAME' -Force"
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ls -l "$NAME"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.desk.outputs.name }}
+          path: ${{ steps.desk.outputs.name }}
+          if-no-files-found: error
+
+      - name: Attach it to this build's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # --clobber only matters to a re-run of this same build, where the asset it is
+          # replacing is the one this job wrote a minute ago.
+          gh release upload "build-${{ github.run_number }}" "${{ steps.desk.outputs.name }}" --clobber
+
+  desk-linux:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Make the wrapper executable
+        run: chmod +x gradlew
+
+      - name: Install the deb tooling
+        # jpackage builds a .deb through fakeroot; the runner usually has it, the install is
+        # only the fallback for the images that do not.
+        run: sudo apt-get install -y fakeroot || true
+
+      - name: Build the Linux package
+        run: |
+          set -o pipefail
+          build() { ./gradlew :desktop:packageDeb --console=plain; }
+          build 2>&1 | tee "$RUNNER_TEMP/desk.log" || {
+            echo "first attempt failed - retrying once in 60s" | tee -a "$RUNNER_TEMP/desk.log"
+            sleep 60
+            build 2>&1 | tee -a "$RUNNER_TEMP/desk.log"
+          }
+
+      - name: Name the package
+        id: desk
+        run: |
+          BUILD=$(git rev-list --count HEAD)
+          VERSION="1.1.$BUILD"
+          SRC=$(ls desktop/build/compose/binaries/main/deb/*.deb 2>/dev/null | head -1 || true)
+          if [ -n "$SRC" ]; then
+            NAME="Signal_IntelGo-Desktop-$VERSION-linux.deb"
+            cp "$SRC" "$NAME"
+          else
+            echo "no .deb was produced - publishing the portable bundle instead"
+            ./gradlew :desktop:createDistributable --console=plain
+            APP=$(ls -d desktop/build/compose/binaries/main/app/*/ | head -1)
+            NAME="Signal_IntelGo-Desktop-$VERSION-linux.zip"
+            (cd "$APP" && zip -qr "$GITHUB_WORKSPACE/$NAME" .)
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ls -l "$NAME"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.desk.outputs.name }}
+          path: ${{ steps.desk.outputs.name }}
+          if-no-files-found: error
+
+      - name: Attach it to this build's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "build-${{ github.run_number }}" "${{ steps.desk.outputs.name }}" --clobber
+
+  # The release body is written by the `apk` job before the desk builds finish, so the desk is
+  # named in it here, from the assets that are actually on the release - a run whose desk build
+  # failed says nothing about a file that is not there.
+  desk-notes:
+    needs: [ apk, desk-windows, desk-linux ]
+    if: always() && needs.apk.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Name the desk installers on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -i 'desktop' || true)
+          if [ -z "$ASSETS" ]; then
+            echo "no desk asset on $TAG - nothing to add"
+            exit 0
+          fi
+          BODY=$(gh release view "$TAG" --json body --jq .body)
+          LIST=$(printf '%s\n' "$ASSETS" | sed 's/^/- `/; s/$/`/')
+          gh release edit "$TAG" --notes "$BODY
+
+          **Desk build** - the command centre for the machine the boards are plugged into. It
+          brings its own runtime; the phone's APK above is the other end.
+
+          $LIST"

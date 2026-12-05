@@ -271,6 +271,14 @@ the desk.
 
 ![Desktop command centre](docs/screenshots/desktop-command-center.png)
 
+**Download the desk build:** every push publishes the desk on the same release as the phone, so
+[the latest release](https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest) carries both ends.
+The installer is named for its build - `Signal_IntelGo-Desktop-1.1.<build>-windows.msi`, or
+`...-windows.zip`, the portable bundle, on a run where the MSI could not be built, and
+`Signal_IntelGo-Desktop-1.1.<build>-linux.deb` for Linux. The `<build>` number is the one the APK
+carries, so the two ends of a build are always the same version. The bundle brings its own runtime:
+nothing has to be installed first.
+
 The tabs are the app's own four, with the app's own glyphs. **MAP** is the globe turning under its
 own momentum (`SPIN OFF` / `1X` / `3X`, the phone's 4.5 degrees per second per step) and, zoomed
 past the hand-off, OpenStreetMap street tiles: the ball's radius is derived from the same zoom as
