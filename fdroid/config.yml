@@ -1,10 +1,11 @@
-# The F-Droid repo the GitHub Pages site serves, so F-Droid can install and update the app the
-# same way the GitHub releases do.
+# The F-Droid repo the workflow publishes on the `fdroid-repo` branch, so F-Droid can install and
+# update the app the same way the GitHub releases do.
 #
 # `fdroid update` reads this file and writes `repo/` beside it: the index (index-v1.jar,
-# index-v2.json), the icons and the APK itself. CI copies that whole directory to the Pages site
-# at /fdroid/repo, which is the path F-Droid's own client looks for when it is handed a bare
-# host name, so the URL above is the one to type into Manage repos.
+# index-v2.json), the icons and the APK itself. CI force-pushes that whole directory to the
+# `fdroid-repo` branch as `repo/`, and the branch is served as a plain directory, so the client
+# finds index-v1.jar beside the APK and icons under icons/ just as on a web server. The URL above
+# is the one to type into Manage repos.
 #
 # The keystore below is committed on purpose, for the same reason the app's signing key is: CI has
 # to sign an index without a human present, and a stable key is what lets F-Droid keep trusting
@@ -14,7 +15,7 @@
 # fingerprint F-Droid shows then changes, so users must remove and re-add the repo.
 # fdroidserver refuses a trailing slash here ("repo_url needs to end with /repo"); the client adds
 # one itself when it fetches.
-repo_url: https://wrls6h05t.github.io/Signal_IntelGo/fdroid/repo
+repo_url: https://raw.githubusercontent.com/WRLS6H05T/Signal_IntelGo/fdroid-repo/repo
 repo_name: Signal_IntelGo
 # No `repo_icon:`: the app's icon is a vector drawable, and this repo has no PNG to point at, so
 # F-Droid draws its own default for the repo header. The app's own icon in the listing comes from

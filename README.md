@@ -435,12 +435,15 @@ The same APK is published as an F-Droid repository as well, so a phone that alre
 installs and updates it from the client instead of a browser download:
 
 ```
-https://wrls6h05t.github.io/Signal_IntelGo/fdroid/repo
+https://raw.githubusercontent.com/WRLS6H05T/Signal_IntelGo/fdroid-repo/repo
 ```
 
 Add it under **F-Droid -> Settings -> Repositories -> Add** and paste that URL. `.github/workflows/fdroid.yml`
-builds and signs the APK, runs `fdroid update` over it, and deploys the resulting `repo/` directory to
-GitHub Pages. It is a *simple binary repo*: F-Droid serves the APK that workflow built and never
+builds and signs the APK, runs `fdroid update` over it, and force-pushes the resulting `repo/`
+directory to the `fdroid-repo` branch, which GitHub serves as a plain directory: `index-v1.jar` sits
+beside the APK and the icons under `icons/`, so the client's relative paths resolve. That branch is
+generated - it holds one commit per build, replacing the last, and nothing reads it but F-Droid. It
+is a *simple binary repo*: F-Droid serves the APK that workflow built and never
 builds the app itself. That APK is the same `assembleDebug` artifact the GitHub release carries,
 signed with the same key and carrying the same `versionCode`, so the two downloads for one commit are
 one binary and moving between them is not a reinstall.

@@ -4,38 +4,34 @@ name: Publish F-Droid repo
 # phone that already has F-Droid installs and updates the app from inside it instead of through a
 # browser download.
 #
-# The repo is served from GitHub Pages at
+# The repo is served out of a branch of this repository at
 #
-#   https://wrls6h05t.github.io/Signal_IntelGo/fdroid/repo
+#   https://raw.githubusercontent.com/WRLS6H05T/Signal_IntelGo/fdroid-repo/repo
 #
 # which is the URL to add under F-Droid -> Settings -> Repositories.
 #
-# Pages has to have been switched on once, in Settings -> Pages -> Source: GitHub Actions. A
-# workflow token cannot do that itself (the API wants a repository admin), so until it is switched
-# on this job still builds and verifies the repo and says so in a warning, rather than failing on
-# every push for a setting only a human can change.
+# A branch rather than GitHub Pages: Pages has to be switched on once by hand in Settings -> Pages,
+# and a workflow token cannot do it (the API wants a repository admin), so the job below could only
+# ever build an index and then skip the deploy. Pushing a branch needs nothing but the token the run
+# already has, and a branch folder is served as a plain directory, so the client's relative paths -
+# index-v1.jar beside the APK, icons under icons/ - resolve exactly as they would on a web server.
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: fdroid-${{ github.ref }}
-  # Queue rather than cancel: a run killed between writing the index and deploying the site would
+  # Queue rather than cancel: a run killed between writing the index and pushing the branch would
   # leave the published repo without the index that matches it.
   cancel-in-progress: false
 
 jobs:
   repo:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -68,40 +64,17 @@ jobs:
       - name: Build the APK
         run: ./gradlew :app:assembleDebug --console=plain
 
-      # Reads the Pages site's own address rather than assuming it, so a custom domain or a renamed
-      # repository still ends up with an index whose URLs resolve. Also decides whether the deploy
-      # steps below can run at all.
-      - name: Look for GitHub Pages
-        id: pages
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Name the address
+        id: target
         run: |
           set -euo pipefail
-          code=$(curl -s -o "$RUNNER_TEMP/pages.json" -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
-          fallback="https://$(printf '%s' "${GITHUB_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]').github.io/${GITHUB_REPOSITORY#*/}"
-          ready=true
-          if [ "$code" = "200" ]; then
-            base=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/pages.json'))['html_url'].rstrip('/'))")
-            build_type=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/pages.json')).get('build_type') or '')")
-            if [ "$build_type" != "workflow" ]; then
-              ready=false
-              echo "::warning title=Pages is branch-built::GitHub Pages is set to build from a branch (build_type=${build_type:-unknown}), so an artifact deploy cannot publish. Settings -> Pages -> Source: GitHub Actions, then run this workflow again."
-            fi
-          else
-            base="$fallback"
-            ready=false
-            echo "::warning title=Pages not enabled::GitHub Pages is not enabled for this repository, so the F-Droid repo was built and checked but not published. Settings -> Pages -> Source: GitHub Actions, then run this workflow again."
-          fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "base_url=$base" >> "$GITHUB_OUTPUT"
-          echo "repo_url=$base/fdroid/repo" >> "$GITHUB_OUTPUT"
-          echo "repo URL: $base/fdroid/repo (deployable: $ready)"
+          repo_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/fdroid-repo/repo"
+          echo "repo_url=$repo_url" >> "$GITHUB_OUTPUT"
+          echo "F-Droid repository: $repo_url"
 
       # The index has to carry the URL the phones will fetch from. fdroidserver rejects a repo_url
-      # that does not end in /repo, which is why the path above is written exactly that way.
+      # that does not end in /repo, which is why the branch keeps the files under repo/ and the path
+      # above is written exactly that way.
       - name: Build the repository index
         run: |
           set -o pipefail
@@ -112,12 +85,12 @@ jobs:
           cd fdroid
           # repo/ is generated and gitignored, so a fresh checkout has no directory to copy into.
           mkdir -p repo
-          sed -i "s#^repo_url:.*#repo_url: ${{ steps.pages.outputs.repo_url }}#" config.yml
+          sed -i "s#^repo_url:.*#repo_url: ${{ steps.target.outputs.repo_url }}#" config.yml
           sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
           grep -E '^(repo_url|sdk_path):' config.yml
           cp ../app/build/outputs/apk/debug/app-debug.apk repo/
           fdroid update --verbose
-          # The client fetches this file first; a deploy without it is a repo that cannot be added.
+          # The client fetches this file first; a branch without it is a repo that cannot be added.
           test -f repo/index-v1.jar
           ls -l repo
 
@@ -138,22 +111,24 @@ jobs:
               print("::error title=fdroid::" + line[:400])
           PY
 
-      # Pages serves the artifact at the site root, so the repo is placed at the /fdroid/repo path
-      # the client expects.
-      - name: Assemble the site
+      # The 20 MB APK changes every build, so the branch is one squashed commit that is force-pushed
+      # rather than a commit per build: the published repo only ever needs the newest version, and
+      # history is what would otherwise make the clone grow by an APK every push.
+      - name: Publish the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/site/fdroid"
-          cp -r fdroid/repo "$RUNNER_TEMP/site/fdroid/repo"
-          du -sh "$RUNNER_TEMP/site"
-
-      - name: Upload the site
-        if: steps.pages.outputs.ready == 'true'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ${{ runner.temp }}/site
-
-      - name: Deploy
-        id: deploy
-        if: steps.pages.outputs.ready == 'true'
-        uses: actions/deploy-pages@v4
+          work="$RUNNER_TEMP/publish"
+          mkdir -p "$work"
+          cp -r fdroid/repo "$work/repo"
+          cd "$work"
+          git init -q -b fdroid-repo .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -q -m "F-Droid repository for ${GITHUB_SHA:0:12}"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force --quiet origin HEAD:refs/heads/fdroid-repo
+          echo "published $(git rev-parse --short HEAD) to fdroid-repo"
+          echo "${{ steps.target.outputs.repo_url }}" >> "$GITHUB_STEP_SUMMARY"
