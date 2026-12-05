@@ -62,7 +62,11 @@ jobs:
       # two downloads for one commit are one binary, and a phone moving between F-Droid and the
       # release page sees the same versionCode rather than an update in one direction only.
       - name: Build the APK
-        run: ./gradlew :app:assembleDebug --console=plain
+        run: |
+          set -o pipefail
+          # Kept for the failure step: a red run's job log needs a token, its annotations do not,
+          # and a build that dies before `fdroid update` writes no fdroid.log at all.
+          ./gradlew :app:assembleDebug --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Name the address
         id: target
@@ -113,9 +117,18 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os
-          path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "fdroid.log")
+          tmp = os.environ.get("RUNNER_TEMP", "/tmp")
+          path = os.path.join(tmp, "fdroid.log")
+          build = os.path.join(tmp, "build.log")
           if not os.path.exists(path):
-              print("::error title=fdroid::no log written - the step failed before fdroid update ran")
+              # No index log means the run died earlier, and for this workflow that is the
+              # Gradle build: its tail is the only thing that says why.
+              if os.path.exists(build):
+                  lines = [l.rstrip() for l in open(build, errors="replace") if l.strip()]
+                  for line in lines[-40:]:
+                      print("::error title=gradle::" + line[:400])
+                  raise SystemExit(0)
+              print("::error title=fdroid::no log written - the run failed before anything ran")
               raise SystemExit(0)
           lines = [l.rstrip() for l in open(path, errors="replace") if l.strip()]
           for line in lines[-40:]:
