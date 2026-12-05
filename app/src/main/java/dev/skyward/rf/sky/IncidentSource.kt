@@ -79,8 +79,19 @@ class IncidentSource(
     private val apiKey: () -> String = { "" },
 ) {
 
-    /** One feed's answer: null rows mean it was asked and did not answer. */
-    private data class Read(val name: String, val rows: List<IncidentView>?, val note: String)
+    /**
+     * One feed's answer: null rows mean it was asked and did not answer.
+     *
+     * [tally] is what the feed sent rather than what was drawn, and it is only set where the two
+     * can differ without anything being wrong: an answer full of jams and roadworks is a working
+     * key and an empty wreck layer, and the card has to be able to say which of those it is.
+     */
+    private data class Read(
+        val name: String,
+        val rows: List<IncidentView>?,
+        val note: String,
+        val tally: String = "",
+    )
 
     data class Result(val incidents: List<IncidentView>, val status: FeedStatus)
 
@@ -320,7 +331,7 @@ class IncidentSource(
             _incidents.value = rows
             _status.value = FeedStatus(
                 ok = true,
-                detail = summary(rows, answered.map { it.name }, failed.map { it.note }),
+                detail = summary(rows, answered, failed.map { it.note }),
                 at = System.currentTimeMillis(),
                 count = rows.size,
             )
@@ -352,7 +363,7 @@ class IncidentSource(
     /** What the feeds hold, in the one line the layer's card puts on screen. */
     private fun summary(
         rows: List<IncidentView>,
-        feeds: List<String>,
+        answered: List<Read>,
         failed: List<String>,
     ): String {
         val wrecks = rows.count { it.kind == IncidentKind.WRECK }
@@ -363,7 +374,11 @@ class IncidentSource(
         } else {
             "$wrecks wrecks, $medical medical, within $ring km"
         }
-        val from = if (feeds.isEmpty()) "" else " \u00b7 " + feeds.joinToString(" + ")
+        // A feed that says how much it sent is credited with that, beside its name: an empty
+        // layer over a working key and a layer over a dead feed are the same picture otherwise.
+        val from = if (answered.isEmpty()) "" else " \u00b7 " + answered.joinToString(" + ") {
+            if (it.tally.isBlank()) it.name else it.name + " (" + it.tally + ")"
+        }
         val bad = if (failed.isEmpty()) "" else " \u00b7 " + failed.joinToString(" \u00b7 ")
         return head + from + bad
     }
@@ -443,11 +458,22 @@ class IncidentSource(
             val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
             http.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                val why = providerWhy(body)
                 when {
                     resp.code == 401 || resp.code == 403 ->
-                        Read("TomTom", null, "TomTom rejected the key (${resp.code})")
-                    !resp.isSuccessful -> Read("TomTom", null, "TomTom HTTP ${resp.code}")
-                    else -> Read("TomTom", parseNational(body, observer), "")
+                        Read("TomTom", null, "TomTom rejected the key (${resp.code})" + why)
+                    resp.code == 429 ->
+                        Read("TomTom", null, "TomTom quota used up (429)" + why)
+                    !resp.isSuccessful -> Read("TomTom", null, "TomTom HTTP ${resp.code}" + why)
+                    else -> {
+                        val answer = parseNationalAnswer(body, observer)
+                        if (answer.shapeOk) {
+                            Read("TomTom", answer.rows, "", answer.tally)
+                        } else {
+                            // A 200 this cannot read is a failure, not an empty road.
+                            Read("TomTom", null, "TomTom answer unreadable")
+                        }
+                    }
                 }
             }
         }
@@ -562,6 +588,35 @@ class IncidentSource(
     }
 
     /**
+     * One national answer, counted as well as parsed.
+     *
+     * The counts are what lets the card tell a country with no accidents in it from an answer
+     * this cannot read. Both leave the layers empty, and only one of them is a fault.
+     */
+    internal data class NationalAnswer(
+        /** Every incident in the answer, of any category. */
+        val seen: Int,
+        /** The accidents in it - the one category this app draws. */
+        val accidents: Int,
+        /** The accidents that became a call: placed, in range and carrying an id. */
+        val rows: List<IncidentView>,
+        /** False when the answer was not the GeoJSON this reads at all. */
+        val shapeOk: Boolean,
+    ) {
+        /** The provider's half of the status line: what it sent, and how much of it was drawn. */
+        val tally: String
+            get() {
+                val name = if (accidents == 1) "accident" else "accidents"
+                return when {
+                    seen == 0 -> "no incidents"
+                    accidents == 0 -> "$seen live, no accidents"
+                    rows.size == accidents -> "$seen live, $accidents $name"
+                    else -> "$seen live, $accidents $name, ${rows.size} placed"
+                }
+            }
+    }
+
+    /**
      * Parses the national provider's GeoJSON: one feature per incident.
      *
      * Only its accident category is this app's business. A jam, a lane closure and roadworks sit
@@ -569,15 +624,22 @@ class IncidentSource(
      * than drawn as something they are not. There is no medical category at all: a key buys a
      * national crash picture, and the medical half still belongs to the dispatch centres.
      */
-    internal fun parseNational(body: String, observer: LatLon): List<IncidentView> {
+    internal fun parseNational(body: String, observer: LatLon): List<IncidentView> =
+        parseNationalAnswer(body, observer).rows
+
+    /** The same read, with the counts the card needs to say what the answer held. */
+    internal fun parseNationalAnswer(body: String, observer: LatLon): NationalAnswer {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return emptyList()
-        val incidents = root["incidents"] as? JsonArray ?: return emptyList()
+            ?: return NationalAnswer(0, 0, emptyList(), shapeOk = false)
+        val incidents = root["incidents"] as? JsonArray
+            ?: return NationalAnswer(0, 0, emptyList(), shapeOk = false)
+        var accidents = 0
         val out = ArrayList<IncidentView>(incidents.size)
         for (element in incidents) {
             val o = element as? JsonObject ?: continue
             val props = o["properties"] as? JsonObject ?: continue
             if (props.int("iconCategory") != NATIONAL_ACCIDENT) continue
+            accidents++
             val geometry = o["geometry"] as? JsonObject
             val cords = geometry?.get("coordinates")?.let { firstPoint(it) }
             if (cords == null) continue
@@ -615,7 +677,24 @@ class IncidentSource(
                 ),
             )
         }
-        return out
+        return NationalAnswer(incidents.size, accidents, out, shapeOk = true)
+    }
+
+    /**
+     * The provider's own reason, when it gives one.
+     *
+     * TomTom answers a refusal with `{"detailedError":{"message":"…"}}`, and that sentence is
+     * the difference between a key that was never enabled for traffic and a key with no traffic
+     * left on its plan. Both would otherwise read as "rejected".
+     */
+    private fun providerWhy(body: String): String {
+        val message = runCatching {
+            val error = json.parseToJsonElement(body).jsonObject["detailedError"] as? JsonObject
+            (error?.get("message") as? JsonPrimitive)?.contentOrNull
+        }.getOrNull().orEmpty().trim()
+        if (message.isBlank()) return ""
+        val short = if (message.length > 120) message.take(117) + "\u2026" else message
+        return " \u00b7 " + short
     }
 
     /** The first point inside a GeoJSON coordinate tree, as latitude and longitude. */

@@ -271,4 +271,57 @@ class IncidentSourceTest {
         assertTrue(source.parseNational("", austin).isEmpty())
         assertTrue(source.parseNational("{\"incidents\":[]}", austin).isEmpty())
     }
+
+    @Test
+    fun `a national answer is counted, so an empty layer can say why it is empty`() {
+        val body = """
+            {"incidents":[
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"tt1","iconCategory":1,"events":[{"description":"Accident"}]}},
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.62,41.59]},
+               "properties":{"id":"tt2","iconCategory":6,"events":[{"description":"Jam"}]}},
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.63,41.60]},
+               "properties":{"id":"tt3","iconCategory":1,"events":[{"description":"Accident"}]}},
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.64,41.61]},
+               "properties":{"id":"tt5","iconCategory":9,"events":[{"description":"Roadworks"}]}}
+            ]}
+        """.trimIndent()
+
+        val answer = source.parseNationalAnswer(body, LatLon(41.5868, -93.6091))
+
+        assertTrue(answer.shapeOk)
+        assertEquals(4, answer.seen)
+        assertEquals(2, answer.accidents)
+        assertEquals(listOf("tt1", "tt3"), answer.rows.map { it.id }.sorted())
+        assertEquals("4 live, 2 accidents", answer.tally)
+    }
+
+    @Test
+    fun `an answer of nothing but traffic is a working key with no accidents on it`() {
+        val body = """
+            {"incidents":[
+              {"geometry":{"type":"Point","coordinates":[-93.62,41.59]},
+               "properties":{"id":"a","iconCategory":6,"events":[{"description":"Jam"}]}},
+              {"geometry":{"type":"Point","coordinates":[-93.63,41.60]},
+               "properties":{"id":"b","iconCategory":8,"events":[{"description":"Road closed"}]}}
+            ]}
+        """.trimIndent()
+
+        val answer = source.parseNationalAnswer(body, LatLon(41.5868, -93.6091))
+
+        assertTrue(answer.rows.isEmpty())
+        assertEquals("2 live, no accidents", answer.tally)
+    }
+
+    @Test
+    fun `an answer in a shape this cannot read is a fault, not an empty road`() {
+        assertFalse(source.parseNationalAnswer("", austin).shapeOk)
+        assertFalse(source.parseNationalAnswer("{\"error\":\"nope\"}", austin).shapeOk)
+        assertFalse(source.parseNationalAnswer("[]", austin).shapeOk)
+        assertTrue(source.parseNationalAnswer("{\"incidents\":[]}", austin).shapeOk)
+    }
 }
