@@ -1593,7 +1593,7 @@ private fun SetupPane(
         val peerFix = peer.fix
         Text(
             "sats ${peer.sats} · wifi ${peer.wifi} · ble ${peer.ble} · " +
-                "entities ${peer.entities}/${peer.entityTotal}" +
+                "entities ${peer.entities} kept of ${peer.entityTotal}" +
                 if (peerFix == null) "" else " · ${String.format("%.4f, %.4f", peerFix.lat, peerFix.lon)}",
             color = Desk.dim,
             fontSize = 11.sp,

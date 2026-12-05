@@ -1,9 +1,11 @@
 package dev.skyward.rf.desktop.peer
 
+import dev.skyward.rf.core.FileStore
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.DeskDrives
 import dev.skyward.rf.peer.PeerFrames
+import dev.skyward.rf.peer.PeerIntel
 import dev.skyward.rf.peer.PeerLogs
 import dev.skyward.rf.peer.PeerProtocol
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.launch
 import org.simplejavable.Adapter
 import org.simplejavable.BluetoothUUID
 import org.simplejavable.Peripheral
+import java.io.File
 
 /**
  * The handset's peer link, pulled from the desk.
@@ -41,7 +44,7 @@ import org.simplejavable.Peripheral
  * Nothing travels the other way yet: the desk has no board intel the phone needs more than it
  * needs the link to stay up, and a link that only listens cannot misconfigure the far end.
  */
-class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives) {
+class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives, home: File) {
 
     /** What the desk knows about the other device, for the Setup pane. */
     data class State(
@@ -54,6 +57,7 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         val gpsUsed: Boolean = false,
         val wifi: Int = 0,
         val ble: Int = 0,
+        /** How many shared entities this desk holds, and how many the phone has caught. */
         val entities: Int = 0,
         val entityTotal: Int = 0,
         val at: Long = 0L,
@@ -86,12 +90,26 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
         /** Peripherals probed per round: each probe is a full connect and service discovery. */
         const val PROBES = 6
+
+        /** How often what the link shared is written out; the notify callback never touches disk. */
+        const val SAVE_MS = 15_000L
     }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
 
     private var job: Job? = null
+    private var saveJob: Job? = null
+
+    /**
+     * The intel the phone shared, kept on the desk.
+     *
+     * Counted and thrown away, a share lasted exactly as long as the snapshot that carried it.
+     * Kept here it survives the link dropping and the desk restarting, which is what makes a
+     * share something the desk has rather than something it saw.
+     */
+    private val shared = PeerIntel(FileStore(File(home, "peer").apply { mkdirs() }))
+
     private var link: Peripheral? = null
     private val assembler = PeerFrames.Assembler()
 
@@ -106,7 +124,18 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
     fun start() {
         if (job != null) return
-        _state.value = State(enabled = true, note = "starting", saved = drives.list())
+        _state.value = State(
+            enabled = true,
+            note = "starting",
+            saved = drives.list(),
+            entities = shared.count(),
+        )
+        saveJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(SAVE_MS)
+                shared.saveIfDirty()
+            }
+        }
         job = scope.launch(Dispatchers.IO) {
             runCatching { loop() }.onFailure { failure ->
                 // A missing adapter, a radio switched off in Windows, or a native library that
@@ -140,6 +169,9 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
     /** One row per signal the saved drives heard, for the logged table. */
     fun signals(): List<DeskDrives.SignalRow> = drives.signals()
 
+    /** The intel other devices shared, newest first. */
+    fun sharedIntel(): List<PeerProtocol.Entity> = shared.newestFirst()
+
     /** Re-reads the folder, so drives that arrived by cable list beside the ones from the link. */
     fun refreshSaved() {
         _state.value = _state.value.copy(saved = drives.list())
@@ -148,6 +180,9 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
     fun stop() {
         job?.cancel()
         job = null
+        runCatching { shared.saveIfDirty() }
+        saveJob?.cancel()
+        saveJob = null
         link?.let { runCatching { it.disconnect() } }
         link = null
         synchronized(assembler) { assembler.reset() }
@@ -295,6 +330,11 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         if (message.kind != PeerProtocol.KIND_SKY) return
         val lat = message.lat
         val lon = message.lon
+        if (message.entities.isNotEmpty()) {
+            // Kept, not merely counted: what the phone shared is still here when the link drops
+            // or the desk is restarted.
+            shared.merge(message.entities, from = message.name.ifBlank { _state.value.name })
+        }
         _state.value = _state.value.copy(
             linked = true,
             name = message.name.ifBlank { _state.value.name },
@@ -303,7 +343,7 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
             gpsUsed = message.gpsUsed,
             wifi = message.wifiTotal,
             ble = message.bleTotal,
-            entities = message.entities.size,
+            entities = shared.count(),
             entityTotal = message.entityTotal,
             at = message.at,
             note = "receiving snapshots",

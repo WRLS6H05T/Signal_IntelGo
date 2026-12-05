@@ -42,7 +42,7 @@ fun main() = application {
     // Drives sent over the link are kept beside the desk's own data, one file per drive.
     val drives = remember { DeskDrives(home) }
     // The phone's side of the link, pulled here: off until Setup says otherwise, as on the phone.
-    val peer = remember { DeskPeer(scope, drives) }
+    val peer = remember { DeskPeer(scope, drives, home) }
     val usb = remember { UsbImport(drives, home) }
     val host = remember {
         SensorHost(scope) { board ->

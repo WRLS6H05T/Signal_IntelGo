@@ -17,6 +17,7 @@ import dev.skyward.rf.net.IssCrew
 import dev.skyward.rf.net.WeatherFeed
 import dev.skyward.rf.net.WigleApi
 import dev.skyward.rf.peer.BlePeer
+import dev.skyward.rf.peer.PeerIntel
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.scan.CellScanner
 import dev.skyward.rf.scan.RfScanner
@@ -39,6 +40,7 @@ import dev.skyward.rf.wardrive.WardriveEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -165,17 +167,27 @@ class Container(context: Context) {
     val peerLogs = MutableStateFlow<List<PeerProtocol.LogInfo>>(emptyList())
 
     /**
-     * What the other phone has caught, merged by layer and id.
+     * What other devices have shared, kept on disk.
      *
-     * Bounded: a friend's table can be thousands of entities, and a map does not need every
-     * one of them to show that the link is carrying intel. Newest last, so the map draws the
-     * most recently shared over the older ones when two land on the same place.
+     * In memory alone this table was gone the moment the app closed: intel a friend's phone had
+     * caught survived exactly as long as the process did, and a pair linked in the morning had
+     * nothing to show in the afternoon. Kept here it is kept for good, and offered onward to
+     * whatever device is linked next.
      */
-    val peerEntities = MutableStateFlow<List<PeerProtocol.Entity>>(emptyList())
+    val peerIntel = PeerIntel(FileStore(File(rootData, "peer").apply { mkdirs() }))
 
-    /** Entities offered in one snapshot, and how many the merge keeps before dropping the old. */
+    /**
+     * What the other phone has shared, merged by layer and id, as the map draws it.
+     *
+     * Seeded from [peerIntel], so a share outlives both the link and the app. Bounded there:
+     * a friend's table can be thousands of entities, and a map does not need every one of them
+     * to show that the link is carrying intel. Newest last, so the map draws the most recently
+     * shared over the older ones when two land on the same place.
+     */
+    val peerEntities = MutableStateFlow<List<PeerProtocol.Entity>>(peerIntel.all())
+
+    /** Entities offered in one snapshot. The table itself is bounded by [PeerIntel]. */
     private val ENTITY_SHARE = 8
-    private val ENTITY_KEEP = 400
 
     /** Uploads, lists and searches the user's own WiGLE account. */
     val wigle = WigleApi(http)
@@ -438,9 +450,8 @@ class Container(context: Context) {
         // link, so a friend's drive fills in a sky this one could not hear. Newest first, and
         // only what has a real position - an entity with no fix is not intel.
         peer.entityProvider = {
-            logged.all()
+            val own = logged.all()
                 .sortedByDescending { it.lastSeen }
-                .take(ENTITY_SHARE)
                 .mapNotNull { e ->
                     if (!e.lat.isFinite() || !e.lon.isFinite() || e.name.isBlank()) {
                         null
@@ -454,16 +465,24 @@ class Container(context: Context) {
                         )
                     }
                 }
+            // Then what other devices shared, newest first, so intel goes on to the next device
+            // instead of stopping at the first one that hears about it. Keyed by layer and id:
+            // an entity arriving back down the link is a row already held, not a second row.
+            val seen = HashSet<String>()
+            (own + peerIntel.newestFirst())
+                .filter { seen.add(it.key) }
+                .take(ENTITY_SHARE)
         }
         peer.onPeerEntities = { incoming ->
-            val merged = LinkedHashMap<String, PeerProtocol.Entity>()
-            for (e in peerEntities.value) merged[e.key] = e
-            for (e in incoming) {
-                if (!e.lat.isFinite() || !e.lon.isFinite() || e.id.isBlank()) continue
-                merged[e.key] = e
+            peerEntities.value = peerIntel.merge(incoming, from = peer.state.value.peerName)
+        }
+        // Kept, not merely held: written from a coroutine on a slow clock rather than on the
+        // link's callback thread, where a file write would stall the sweeps it is carrying.
+        scope.launch {
+            while (true) {
+                delay(15_000)
+                peerIntel.saveIfDirty()
             }
-            val kept = merged.values.toList()
-            peerEntities.value = if (kept.size > ENTITY_KEEP) kept.takeLast(ENTITY_KEEP) else kept
         }
         peer.onPeerLogs = { list -> peerLogs.value = list }
         peer.onPeerLog = { json, from ->
