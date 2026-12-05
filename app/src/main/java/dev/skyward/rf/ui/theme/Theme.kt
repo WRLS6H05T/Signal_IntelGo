@@ -60,6 +60,13 @@ object Sky {
      */
     val medic = Color(0xFF7DD3FC)
 
+    /**
+     * A road condition: the sand of a cone's sleeve. It has to sit beside the crash orange
+     * without being mistaken for it - a jam on the WRECK layer is the confusion the traffic
+     * layer exists to end - and it is lighter than the sub-GHz yellow so the two never merge.
+     */
+    val traffic = Color(0xFFF4C95D)
+
     /** A CC1101 carrier: yellow, because it is a different band and a different kind of thing. */
     val subGhz = Color(0xFFFDE047)
 

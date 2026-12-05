@@ -341,7 +341,7 @@ internal val EntityColors: Map<String, Color> = linkedMapOf(
  * how the ball ended up hiding a layer it still answered taps for. MeshMarkerTest pins it.
  */
 internal fun drawnOnGlobe(layer: Layer): Boolean = when (layer) {
-    Layer.AIRCRAFT, Layer.KIWI, Layer.WRECK, Layer.MEDIC -> false
+    Layer.AIRCRAFT, Layer.KIWI, Layer.WRECK, Layer.MEDIC, Layer.TRAFFIC -> false
     else -> true
 }
 
@@ -378,6 +378,8 @@ private fun markerColor(m: MapMarker, entityRing: Color = Sky.logged): Color = w
     // happening on the road, in the two colours that separate a crash from a medical response.
     m.layer == Layer.WRECK -> Sky.wreck
     m.layer == Layer.MEDIC -> Sky.medic
+    // A road condition is neither of those: it is the road itself, in the cone's sand.
+    m.layer == Layer.TRAFFIC -> Sky.traffic
     m.layer == Layer.WATCH -> when (m.watch) {
         WatchKind.FLOCK -> Sky.watchFlock
         WatchKind.AXON -> Sky.watchAxon
@@ -441,6 +443,8 @@ fun buildMarkers(
     showWrecks: Boolean = true,
     /** Live calls an ambulance was requested for: the medical half of the same table. */
     showMedic: Boolean = true,
+    /** Road conditions from the same table: jams, closures, roadworks. */
+    showTraffic: Boolean = true,
     /** "km" or "mi": the marker card is the only place a distance is written down. */
     distanceUnit: String,
     minScore: Int,
@@ -824,49 +828,71 @@ fun buildMarkers(
             ),
         )
     }
-    // ---- live dispatch calls: wrecks and medical emergencies ----
-    // The one pair of layers that is about right now rather than about a radio. Nothing here
-    // was caught, so nothing carries a LOGGED number, and a call with no radio score must never
-    // be filtered out as a weak dot.
+    // ---- live dispatch calls: wrecks, medical emergencies and the road itself ----
+    // The layers that are about right now rather than about a radio. Nothing here was caught,
+    // so nothing carries a LOGGED number, and a call with no radio score must never be filtered
+    // out as a weak dot.
     //
     // A collision with an ambulance en route is both things at once, and it is drawn once: as
     // the wreck whenever the wreck layer is on, and as a medical call only when the medical
     // layer is the one showing it. Two pins on one street for one call is how a map stops being
     // readable.
-    if (showWrecks || showMedic) sky.incidents.forEach { i: IncidentView ->
+    //
+    // A road condition belongs to one layer only. It is never claimed by WRECK or MEDIC, and it
+    // is never drawn in the crash colour: a jam read as a wreck is the mistake this layer was
+    // added to end.
+    if (showWrecks || showMedic || showTraffic) sky.incidents.forEach { i: IncidentView ->
         val wreck = i.kind == IncidentKind.WRECK
-        val asMedical = if (wreck) !showWrecks && showMedic && i.medical else showMedic
-        if (wreck && !showWrecks && !asMedical) return@forEach
-        if (!wreck && !asMedical) return@forEach
-        val layer = if (wreck && showWrecks) Layer.WRECK else Layer.MEDIC
+        val traffic = i.kind == IncidentKind.TRAFFIC
+        val layer = when {
+            traffic -> if (showTraffic) Layer.TRAFFIC else return@forEach
+            wreck && showWrecks -> Layer.WRECK
+            i.medical && showMedic -> Layer.MEDIC
+            else -> return@forEach
+        }
         val opened = if (i.at > 0) SimpleDateFormat("HH:mm", Locale.US).format(Date(i.at)) else "\u2014"
         out.add(
             MapMarker(
-                key = (if (layer == Layer.WRECK) "WRECK:" else "MEDIC:") + i.source + ":" + i.id,
+                key = when (layer) {
+                    Layer.WRECK -> "WRECK:"
+                    Layer.MEDIC -> "MEDIC:"
+                    else -> "TRAFFIC:"
+                } + i.source + ":" + i.id,
                 layer = layer,
                 incident = i,
                 lat = i.lat,
                 lon = i.lon,
-                title = i.type.ifBlank { if (wreck) "Wreck" else "Medical call" },
-                subtitle = if (layer == Layer.WRECK) {
-                    "wreck \u00b7 live dispatch"
-                } else {
-                    "medical \u00b7 live dispatch"
+                title = i.type.ifBlank {
+                    when {
+                        wreck -> "Wreck"
+                        traffic -> "Road report"
+                        else -> "Medical call"
+                    }
+                },
+                subtitle = when (layer) {
+                    Layer.WRECK -> "wreck \u00b7 live dispatch"
+                    Layer.MEDIC -> "medical \u00b7 live dispatch"
+                    else -> "traffic \u00b7 live road report"
                 },
                 score = 100,
                 logged = false,
-                lines = listOfNotNull(
-                    "Source" to i.source,
-                    "Type" to i.type.ifBlank { "\u2014" },
-                    "Location" to i.place.ifBlank { "\u2014" },
-                    "Agency" to i.agency.ifBlank { "\u2014" },
-                    "Opened" to opened,
-                    "Units" to i.units.toString(),
-                    "Ambulance" to if (i.medical) "requested" else "not on the log",
-                    if (i.detail.isNotBlank()) "Latest" to i.detail else null,
-                    "Distance" to Units.distance(i.distanceKm, distanceUnit, 1),
-                    "Position" to String.format(Locale.US, "%.5f, %.5f", i.lat, i.lon),
-                ),
+                lines = buildList {
+                    add("Source" to i.source)
+                    add("Type" to i.type.ifBlank { "\u2014" })
+                    add("Location" to i.place.ifBlank { "\u2014" })
+                    add("Agency" to i.agency.ifBlank { "\u2014" })
+                    add("Opened" to opened)
+                    // Units and the ambulance line are dispatch facts. A road report has neither,
+                    // and a "Units 0 / Ambulance: not on the log" pair on a jam is the card
+                    // pretending to know something about a call nobody made.
+                    if (!traffic) {
+                        add("Units" to i.units.toString())
+                        add("Ambulance" to if (i.medical) "requested" else "not on the log")
+                    }
+                    if (i.detail.isNotBlank()) add("Latest" to i.detail)
+                    add("Distance" to Units.distance(i.distanceKm, distanceUnit, 1))
+                    add("Position" to String.format(Locale.US, "%.5f, %.5f", i.lat, i.lon))
+                },
             ),
         )
     }
@@ -947,6 +973,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     // Live dispatch calls. Both layers read the same table, so the first one on asks for it.
     val showWrecks = Layer.WRECK in layers
     val showMedic = Layer.MEDIC in layers
+    val showTraffic = Layer.TRAFFIC in layers
     // Boards are status, not a layer: they no longer have a switch in the INTEL box.
     val showEsp32 = true
     var showPath by remember { mutableStateOf(true) }
@@ -1017,6 +1044,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 showKiwi = showKiwi,
                 showWrecks = showWrecks,
                 showMedic = showMedic,
+                showTraffic = showTraffic,
                 distanceUnit = settings.distanceUnit,
                 minScore = if (settings.dropWeakDots) 20 else 0,
                 peerEntities = peerIntel,
@@ -1539,6 +1567,12 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 }
                 IntelPairRow("MEDIC", sky.liveMedical, null, showMedic) {
                     c.setLayer(Layer.MEDIC, !showMedic)
+                }
+                // The road itself, from the same provider answer: jams, closures, roadworks.
+                // Counted here whether the layer is drawn or not, so a number over zero is what
+                // says there is something to switch on.
+                IntelPairRow("TRAFFIC", sky.liveTraffic, null, showTraffic) {
+                    c.setLayer(Layer.TRAFFIC, !showTraffic)
                 }
                 // One table for both phones, keyed by device: a network heard by either is a
                 // single row, so the two devices print the same numbers. Adding the peer's
@@ -2603,7 +2637,7 @@ private fun TacticalMap(
                     Layer.KIWI -> 1.6f
                     // A call is the smallest layer on the map and the one being looked for, so
                     // it is drawn a step up rather than competing with the dots around it.
-                    Layer.WRECK, Layer.MEDIC -> 1.45f
+                    Layer.WRECK, Layer.MEDIC, Layer.TRAFFIC -> 1.45f
                     else -> 1f
                 }
                 // The station is drawn a size up: it is one object, and it should read as one.
@@ -2660,6 +2694,9 @@ private fun TacticalMap(
                         // A crash is a car with an impact burst; a medical call is a cross.
                         Layer.WRECK -> drawWreckIcon(p, r, color)
                         Layer.MEDIC -> drawMedicalIcon(p, r, color)
+                        // A road report is a cone: a jam, a closure and roadworks share one
+                        // shape, and the card names which of them this one is.
+                        Layer.TRAFFIC -> drawTrafficIcon(p, r, color)
                         // A mapped camera is a camera: the same lens-on-a-bracket the watch
                         // layer uses, in the family's own colour - grey for a CCTV camera, the
                         // plate reader's rose for a Flock unit.

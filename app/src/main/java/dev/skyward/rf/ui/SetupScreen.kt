@@ -325,8 +325,10 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                 "Wrecks and medical calls are read from public CAD feeds: California's " +
                                     "highway patrol and three city dispatch sets. Without a key that is " +
                                     "all they cover. A free TomTom key (developer.tomtom.com) adds " +
-                                    "wrecks for the whole country; the keyless feeds keep their medical " +
-                                    "calls and their local detail alongside it.",
+                                    "wrecks and live road reports - jams, closures, roadworks - for the " +
+                                    "whole country, drawn as the TRAFFIC layer rather than as crashes; " +
+                                    "the keyless feeds keep their medical calls and their local detail " +
+                                    "alongside it.",
                                 color = Sky.textDim,
                                 fontSize = 11.sp,
                             )

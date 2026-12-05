@@ -542,3 +542,38 @@ fun DrawScope.drawMedicalIcon(at: Offset, r: Float, tint: Color) {
         cornerRadius = CornerRadius(arm * 0.5f),
     )
 }
+
+/**
+ * A live road report: the cone that closes a lane.
+ *
+ * A jam, a closure and roadworks are one thing to a driver - traffic is not going through the
+ * way it should - so one shape carries all of them, and the card says which one it is in the
+ * provider's own words. It is deliberately nothing like the crash glyph: the whole point of the
+ * layer is that a jam is read as a jam and not as somebody's wreck.
+ */
+fun DrawScope.drawTrafficIcon(at: Offset, r: Float, tint: Color) {
+    val baseW = r * 1.66f
+    val top = at.y - r * 1.5f
+    val bottom = at.y + r * 1.05f
+    val cone = Path().apply {
+        moveTo(at.x, top)
+        lineTo(at.x + baseW / 2f, bottom)
+        lineTo(at.x - baseW / 2f, bottom)
+        close()
+    }
+    drawPath(cone, tint)
+    // The reflective sleeve, darker so the cone reads as a cone and not as a triangle.
+    drawLine(
+        color = tint.dim(0.42f),
+        start = Offset(at.x - baseW * 0.29f, at.y - r * 0.12f),
+        end = Offset(at.x + baseW * 0.29f, at.y - r * 0.12f),
+        strokeWidth = r * 0.3f,
+    )
+    // The foot it stands on, wider than the cone so the shape has a base at five pixels.
+    drawRoundRect(
+        color = tint.dim(0.25f),
+        topLeft = Offset(at.x - baseW * 0.72f, bottom - r * 0.08f),
+        size = Size(baseW * 1.44f, r * 0.26f),
+        cornerRadius = CornerRadius(r * 0.1f),
+    )
+}

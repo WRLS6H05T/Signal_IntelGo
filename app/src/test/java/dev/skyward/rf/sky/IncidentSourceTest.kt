@@ -224,7 +224,7 @@ class IncidentSourceTest {
     }
 
     @Test
-    fun `the national provider draws wrecks anywhere and only its accidents`() {
+    fun `the national provider's crashes are wrecks and its road conditions are traffic`() {
         val body = """
             {"incidents":[
               {"type":"Feature",
@@ -252,11 +252,16 @@ class IncidentSourceTest {
         // Des Moines: no keyless feed covers it, so this answer is the whole layer there.
         val rows = source.parseNational(body, LatLon(41.5868, -93.6091))
 
-        assertEquals(listOf("tt1", "tt3"), rows.map { it.id }.sorted())
-        assertTrue(rows.all { it.kind == IncidentKind.WRECK })
+        // The crash is a wreck; the jam on the same street is traffic, not a wreck with a
+        // quieter colour. The New York accident is out of range and is not here at all.
+        assertEquals(listOf("tt1", "tt2", "tt3"), rows.map { it.id }.sorted())
+        assertEquals(IncidentKind.WRECK, rows.first { it.id == "tt1" }.kind)
+        assertEquals(IncidentKind.TRAFFIC, rows.first { it.id == "tt2" }.kind)
+        assertEquals(IncidentKind.WRECK, rows.first { it.id == "tt3" }.kind)
         assertTrue(rows.none { it.medical })
         assertEquals("TomTom", rows[0].source)
         assertEquals("Accident", rows.first { it.id == "tt1" }.type)
+        assertEquals("Jam", rows.first { it.id == "tt2" }.type)
         assertTrue(rows.first { it.id == "tt1" }.place.contains("I-235 N"))
         // A line geometry is placed at its first point, and GeoJSON is lon-first.
         val line = rows.first { it.id == "tt3" }
@@ -296,12 +301,13 @@ class IncidentSourceTest {
         assertTrue(answer.shapeOk)
         assertEquals(4, answer.seen)
         assertEquals(2, answer.accidents)
-        assertEquals(listOf("tt1", "tt3"), answer.rows.map { it.id }.sorted())
-        assertEquals("4 live, 2 accidents", answer.tally)
+        assertEquals(2, answer.conditions)
+        assertEquals(listOf("tt1", "tt2", "tt3", "tt5"), answer.rows.map { it.id }.sorted())
+        assertEquals("4 live, 2 accidents, 2 road reports", answer.tally)
     }
 
     @Test
-    fun `an answer of nothing but traffic is a working key with no accidents on it`() {
+    fun `an answer of nothing but road conditions fills the traffic layer, not the wreck one`() {
         val body = """
             {"incidents":[
               {"geometry":{"type":"Point","coordinates":[-93.62,41.59]},
@@ -313,8 +319,31 @@ class IncidentSourceTest {
 
         val answer = source.parseNationalAnswer(body, LatLon(41.5868, -93.6091))
 
-        assertTrue(answer.rows.isEmpty())
-        assertEquals("2 live, no accidents", answer.tally)
+        assertEquals(2, answer.rows.size)
+        assertTrue(answer.rows.all { it.kind == IncidentKind.TRAFFIC })
+        assertTrue(answer.rows.none { it.medical })
+        assertEquals("2 live, no accidents, 2 road reports", answer.tally)
+    }
+
+    @Test
+    fun `a category this app cannot name is dropped rather than guessed at`() {
+        val body = """
+            {"incidents":[
+              {"geometry":{"type":"Point","coordinates":[-93.62,41.59]},
+               "properties":{"id":"u","iconCategory":0,"events":[{"description":"Unknown"}]}}
+            ]}
+        """.trimIndent()
+
+        assertTrue(source.parseNational(body, LatLon(41.5868, -93.6091)).isEmpty())
+
+        // The provider's own numbers, mapped once, so a new layer cannot quietly renumber them.
+        assertEquals(IncidentKind.WRECK, source.nationalKind(1))
+        assertEquals(IncidentKind.TRAFFIC, source.nationalKind(6))
+        assertEquals(IncidentKind.TRAFFIC, source.nationalKind(9))
+        assertEquals(IncidentKind.TRAFFIC, source.nationalKind(14))
+        assertNull(source.nationalKind(0))
+        assertNull(source.nationalKind(null))
+        assertNull(source.nationalKind(99))
     }
 
     @Test

@@ -59,9 +59,15 @@ data class RfObservation(
  * WRECK and MEDIC are the same kind of thing: live dispatch calls read from a public CAD feed,
  * not radio catches. A crash that has been cleared is not this phone's intel, so neither layer
  * is ever written to the registry.
+ *
+ * TRAFFIC is the third kind: what a provider says about the road itself - a jam, a lane or road
+ * closure, roadworks, a broken-down vehicle, weather on a carriageway. It is drawn as a road
+ * report and never as a crash, because the two are not the same thing to see ahead of you.
  */
 @Serializable
-enum class Layer { SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI, WRECK, MEDIC }
+enum class Layer {
+    SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI, WRECK, MEDIC, TRAFFIC,
+}
 
 /**
  * The two kinds of camera a street carries: a plate reader and a surveillance camera.
@@ -151,12 +157,16 @@ data class KiwiSdrView(
         }
 }
 /**
- * The two kinds of live dispatch call this app plots: a wreck on the road and a medical call.
+ * The three kinds of live call this app plots: a wreck, a medical call and a road condition.
  *
  * WRECK is a collision or a hit-and-run; MEDIC is the response an ambulance was requested for.
  * The two overlap, because an injury collision is both - [IncidentView.medical] is what says so.
+ *
+ * TRAFFIC is the road rather than an emergency on it: a jam, a closure, roadworks, a
+ * broken-down vehicle. It is never medical, and a jam must never be drawn as a wreck - that is
+ * the whole reason it has a layer of its own instead of being folded into WRECK.
  */
-enum class IncidentKind { WRECK, MEDIC }
+enum class IncidentKind { WRECK, MEDIC, TRAFFIC }
 
 /**
  * A live call from a public dispatch feed: a car wreck or a medical emergency.

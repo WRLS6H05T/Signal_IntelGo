@@ -103,6 +103,9 @@ class AirspaceEngine(
 
         /** Calls with an ambulance on them: the medical half, wrecks included. */
         val liveMedical: Int get() = incidents.count { it.medical }
+
+        /** Road conditions from the same table: jams, closures, roadworks, the road itself. */
+        val liveTraffic: Int get() = incidents.count { it.kind == IncidentKind.TRAFFIC }
     }
 
     private val _state = MutableStateFlow(SkyState())
@@ -217,7 +220,8 @@ class AirspaceEngine(
                         incidentStatus = FeedStatus(false, "offline mode", now, 0),
                     )
                 }
-                obs != null && (layerOn(Layer.WRECK) || layerOn(Layer.MEDIC)) -> {
+                obs != null &&
+                    (layerOn(Layer.WRECK) || layerOn(Layer.MEDIC) || layerOn(Layer.TRAFFIC)) -> {
                     incidentSource.refresh(obs)
                     _state.value = _state.value.copy(
                         incidents = incidentSource.incidents.value,

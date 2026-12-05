@@ -43,10 +43,12 @@ import kotlin.math.cos
  *    is an account this rig cannot carry on the user's behalf.
  *
  * A key the user types in themselves closes the wreck half of that gap. [apiKey] is their own
- * TomTom key: with one set, the accident incidents TomTom publishes for the forty kilometres
- * around the fix are read and drawn anywhere in the country. It carries no medical calls - no
- * national provider sells those to an app - so the centres below remain the medical half, and
- * with no key set nothing about them changes.
+ * TomTom key: with one set, the incidents TomTom publishes for the forty kilometres around the
+ * fix are read and drawn anywhere in the country - its accidents as wrecks, and what it says
+ * about the road itself (jams, closures, roadworks, weather over a carriageway) as traffic,
+ * which is a layer of its own rather than a second meaning for WRECK. It carries no medical
+ * calls - no national provider sells those to an app - so the centres below remain the medical
+ * half, and with no key set nothing about them changes.
  *
  * What is public and keyless arrives in two shapes, both of them per-centre:
  *
@@ -142,6 +144,16 @@ class IncidentSource(
 
         /** Accident. The one category of theirs that is a wreck: a jam or roadworks is not. */
         private const val NATIONAL_ACCIDENT = 1
+
+        /**
+         * The categories that are the road rather than a crash: fog, dangerous conditions, rain,
+         * ice, jam, lane closed, road closed, roadworks, wind, flooding, broken-down vehicle.
+         *
+         * They are drawn, but as the traffic layer: a closure beside a crash is the same kind of
+         * useful at forty kilometres and a completely different thing on the street. Unknown (0)
+         * is left out - a category the provider cannot name is not something a layer promises.
+         */
+        private val NATIONAL_TRAFFIC = setOf(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14)
 
         /**
          * How far out a call is drawn. Forty kilometres is the county, not the street: a wreck
@@ -368,11 +380,14 @@ class IncidentSource(
     ): String {
         val wrecks = rows.count { it.kind == IncidentKind.WRECK }
         val medical = rows.count { it.medical }
+        val traffic = rows.count { it.kind == IncidentKind.TRAFFIC }
         val ring = RADIUS_KM.toInt()
-        val head = if (rows.isEmpty()) {
-            "no live calls within $ring km"
-        } else {
-            "$wrecks wrecks, $medical medical, within $ring km"
+        val head = when {
+            rows.isEmpty() -> "no live calls within $ring km"
+            // Road conditions are not calls: they are counted apart so a jam never inflates
+            // the number of crashes, and a driver can see at a glance that only one is there.
+            traffic == 0 -> "$wrecks wrecks, $medical medical, within $ring km"
+            else -> "$wrecks wrecks, $medical medical, $traffic traffic, within $ring km"
         }
         // A feed that says how much it sent is credited with that, beside its name: an empty
         // layer over a working key and a layer over a dead feed are the same picture otherwise.
@@ -596,9 +611,11 @@ class IncidentSource(
     internal data class NationalAnswer(
         /** Every incident in the answer, of any category. */
         val seen: Int,
-        /** The accidents in it - the one category this app draws. */
+        /** The accidents in it: the wrecks. */
         val accidents: Int,
-        /** The accidents that became a call: placed, in range and carrying an id. */
+        /** The road conditions in it: jams, closures, works, weather over a carriageway. */
+        val conditions: Int,
+        /** What became a marker: placed, in range and carrying an id. */
         val rows: List<IncidentView>,
         /** False when the answer was not the GeoJSON this reads at all. */
         val shapeOk: Boolean,
@@ -606,40 +623,50 @@ class IncidentSource(
         /** The provider's half of the status line: what it sent, and how much of it was drawn. */
         val tally: String
             get() {
-                val name = if (accidents == 1) "accident" else "accidents"
-                return when {
-                    seen == 0 -> "no incidents"
-                    accidents == 0 -> "$seen live, no accidents"
-                    rows.size == accidents -> "$seen live, $accidents $name"
-                    else -> "$seen live, $accidents $name, ${rows.size} placed"
-                }
+                if (seen == 0) return "no incidents"
+                val wrecks = if (accidents == 0) "no accidents" else plural(accidents, "accident")
+                val road = if (conditions == 0) "no road reports" else plural(conditions, "road report")
+                val placed = if (rows.size < accidents + conditions) ", ${rows.size} placed" else ""
+                return "$seen live, $wrecks, $road$placed"
             }
     }
 
     /**
      * Parses the national provider's GeoJSON: one feature per incident.
      *
-     * Only its accident category is this app's business. A jam, a lane closure and roadworks sit
-     * in the same answer and are neither a wreck nor a medical call, so they are dropped rather
-     * than drawn as something they are not. There is no medical category at all: a key buys a
-     * national crash picture, and the medical half still belongs to the dispatch centres.
+     * A crash is a wreck and everything else it publishes about the road is traffic - the two
+     * go to different layers with different glyphs, because a jam is not something an ambulance
+     * is sent to. A category this app cannot name is dropped rather than guessed at. There is no
+     * medical category at all: a key buys a national picture of the road, and the medical half
+     * still belongs to the dispatch centres.
      */
     internal fun parseNational(body: String, observer: LatLon): List<IncidentView> =
         parseNationalAnswer(body, observer).rows
 
+    /** Which layer a provider's icon category belongs to, if this app draws that one at all. */
+    internal fun nationalKind(iconCategory: Int?): IncidentKind? {
+        val category = iconCategory ?: return null
+        return when {
+            category == NATIONAL_ACCIDENT -> IncidentKind.WRECK
+            category in NATIONAL_TRAFFIC -> IncidentKind.TRAFFIC
+            else -> null
+        }
+    }
+
     /** The same read, with the counts the card needs to say what the answer held. */
     internal fun parseNationalAnswer(body: String, observer: LatLon): NationalAnswer {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return NationalAnswer(0, 0, emptyList(), shapeOk = false)
+            ?: return NationalAnswer(0, 0, 0, emptyList(), shapeOk = false)
         val incidents = root["incidents"] as? JsonArray
-            ?: return NationalAnswer(0, 0, emptyList(), shapeOk = false)
+            ?: return NationalAnswer(0, 0, 0, emptyList(), shapeOk = false)
         var accidents = 0
+        var conditions = 0
         val out = ArrayList<IncidentView>(incidents.size)
         for (element in incidents) {
             val o = element as? JsonObject ?: continue
             val props = o["properties"] as? JsonObject ?: continue
-            if (props.int("iconCategory") != NATIONAL_ACCIDENT) continue
-            accidents++
+            val kind = nationalKind(props.int("iconCategory")) ?: continue
+            if (kind == IncidentKind.WRECK) accidents++ else conditions++
             val geometry = o["geometry"] as? JsonObject
             val cords = geometry?.get("coordinates")?.let { firstPoint(it) }
             if (cords == null) continue
@@ -663,10 +690,11 @@ class IncidentSource(
             out.add(
                 IncidentView(
                     id = id,
-                    kind = IncidentKind.WRECK,
+                    kind = kind,
                     lat = lat,
                     lon = lon,
-                    type = lines.firstOrNull().orEmpty().ifBlank { "Accident" },
+                    type = lines.firstOrNull().orEmpty()
+                        .ifBlank { if (kind == IncidentKind.WRECK) "Accident" else "Traffic" },
                     place = place,
                     agency = "TomTom Traffic",
                     at = nationalTime(props.str("startTime").orEmpty()),
@@ -677,7 +705,7 @@ class IncidentSource(
                 ),
             )
         }
-        return NationalAnswer(incidents.size, accidents, out, shapeOk = true)
+        return NationalAnswer(incidents.size, accidents, conditions, out, shapeOk = true)
     }
 
     /**
@@ -861,3 +889,6 @@ class IncidentSource(
         return abs(dLat) + abs(dLon)
     }
 }
+
+/** "1 accident", "0 accidents": the status line counts both halves of a provider's answer. */
+private fun plural(n: Int, one: String): String = "$n " + if (n == 1) one else one + "s"

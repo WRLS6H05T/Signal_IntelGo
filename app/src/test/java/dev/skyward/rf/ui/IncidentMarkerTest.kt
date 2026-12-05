@@ -32,6 +32,7 @@ class IncidentMarkerTest {
         type = when {
             kind == IncidentKind.WRECK && medical -> "1179-Trfc Collision-1141 Enrt"
             kind == IncidentKind.WRECK -> "1182-Trfc Collision-No Inj"
+            kind == IncidentKind.TRAFFIC -> "Jam"
             else -> "Aid Response"
         },
         place = "NB 110 TORRANCE #1 LN",
@@ -48,6 +49,7 @@ class IncidentMarkerTest {
         incidents: List<IncidentView>,
         showWrecks: Boolean = true,
         showMedic: Boolean = true,
+        showTraffic: Boolean = true,
         minScore: Int = 0,
     ): List<MapMarker> = buildMarkers(
         sky = AirspaceEngine.SkyState(incidents = incidents),
@@ -62,6 +64,7 @@ class IncidentMarkerTest {
         showKiwi = false,
         showWrecks = showWrecks,
         showMedic = showMedic,
+        showTraffic = showTraffic,
         distanceUnit = "km",
         minScore = minScore,
     )
@@ -120,6 +123,32 @@ class IncidentMarkerTest {
         assertEquals("3", lines["Units"])
         assertEquals("wreck · live dispatch", out[0].subtitle)
         assertTrue(out[0].logged.not())
+    }
+
+    @Test
+    fun `a road condition is drawn as traffic and never as a crash`() {
+        val jam = listOf(call("j", IncidentKind.TRAFFIC))
+
+        val onTraffic = markers(jam)
+        assertEquals(1, onTraffic.size)
+        assertEquals(Layer.TRAFFIC, onTraffic[0].layer)
+        assertEquals("traffic · live road report", onTraffic[0].subtitle)
+
+        // Wrecks and medical calls being on must not claim it.
+        assertEquals(Layer.TRAFFIC, markers(jam, showWrecks = true, showMedic = true)[0].layer)
+        // And the traffic switch being off takes it away from every other layer too.
+        assertTrue(markers(jam, showTraffic = false).isEmpty())
+    }
+
+    @Test
+    fun `a road report carries no dispatch facts it does not have`() {
+        val lines = markers(listOf(call("j", IncidentKind.TRAFFIC)))[0].lines.toMap()
+
+        assertEquals("Jam", lines["Type"])
+        assertEquals("CHP", lines["Source"])
+        // Units and the ambulance line are dispatch facts; a jam has neither of them.
+        assertTrue(!lines.containsKey("Units"))
+        assertTrue(!lines.containsKey("Ambulance"))
     }
 
     @Test
