@@ -7,6 +7,10 @@
 # `Repo:`/`Builds:` are deliberately absent. This is a simple binary repo: F-Droid serves the APK
 # the workflow built and signed, and never builds the app itself.
 
+# `Name:` is not cosmetic: a simple binary repo has no build metadata to fall back on, and the
+# APK's own label does not survive the extraction, so without this line the index carries no name
+# and the client lists the app as its package name.
+Name: Signal_IntelGo
 Categories:
   - Navigation
   - Security
