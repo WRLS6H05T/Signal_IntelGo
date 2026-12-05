@@ -788,6 +788,18 @@ parts), rebuilt and saved. The link line says which of the two silences it is:
 `linked · 12 frames · nothing complete yet` is traffic that arrived but would not decode, while
 `waiting for a snapshot` is a phone that has not answered at all.
 
+**Over a cable.** The phone mirrors every drive, as it closes, into a folder a cable can read:
+`Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json`. The Log tab's
+**USB share** card shows that path and how many drives are in it. On the desk, Setup -> **USB FILE
+SHARING** finds the handset with `adb` (the SDK's own, or whatever is on `PATH`), pulls that folder
+into `~/.signal-intelgo/usb-pull` and imports what it finds, re-reading a phone that stays plugged
+in every fifteen seconds. `PULL NOW` forces a pass. `adb` is the one USB path a JVM can read on
+Windows - MTP is a shell namespace, not a drive letter - so without the SDK the pane says so, and a
+card copied by hand still works by dropping its session files into the wardrive folder.
+
+**USB, one cable** is the pairing that matters here: the phone needs no radio link and the desk
+needs no subscriber, and the files survive the phone being switched off afterwards.
+
 ### Testing the link across three devices
 
 A phone, a tablet and the desk, the same build on all three, the link switch on in each device's
@@ -819,18 +831,6 @@ own PEER card counts up is the third hop being starved.
 A drive fetched from the list ends in `saved <name> · N fixes · X km`, or in
 `the phone stopped sending that drive` after twenty seconds of silence - `that drive did not unpack`
 and `that drive did not parse` mean every part arrived and the contents are what is wrong.
-
-**Over a cable.** The phone mirrors every drive, as it closes, into a folder a cable can read:
-`Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json`. The Log tab's
-**USB share** card shows that path and how many drives are in it. On the desk, Setup -> **USB FILE
-SHARING** finds the handset with `adb` (the SDK's own, or whatever is on `PATH`), pulls that folder
-into `~/.signal-intelgo/usb-pull` and imports what it finds, re-reading a phone that stays plugged
-in every fifteen seconds. `PULL NOW` forces a pass. `adb` is the one USB path a JVM can read on
-Windows - MTP is a shell namespace, not a drive letter - so without the SDK the pane says so, and a
-card copied by hand still works by dropping its session files into the wardrive folder.
-
-**USB, one cable** is the pairing that matters here: the phone needs no radio link and the desk
-needs no subscriber, and the files survive the phone being switched off afterwards.
 
 ### What a shown drive looks like
 
