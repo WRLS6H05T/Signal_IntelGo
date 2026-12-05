@@ -8,6 +8,7 @@ import dev.skyward.rf.peer.PeerBudget
 import dev.skyward.rf.peer.PeerFrames
 import dev.skyward.rf.peer.PeerIntel
 import dev.skyward.rf.peer.PeerLogs
+import dev.skyward.rf.peer.PeerPace
 import dev.skyward.rf.peer.PeerProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +130,23 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
     private var sendId = 0
     private var frames = 0
 
+    /** When a slice of the drive being fetched last arrived, for [PeerPace.fetchQuiet]. */
+    @Volatile
+    private var fetchHeardAt = 0L
+
+    /** Complete messages that arrived and still did not parse: two builds that disagree. */
+    private var unreadable = 0
+
+    /**
+     * One thread for the link's writes.
+     *
+     * `writeRequest` is a blocking native call - it waits for the ATT response, which is what
+     * serialises the frames of one message - and it used to run on whichever thread pressed the
+     * button. A request is one to sixteen frames of a twenty-byte link, so half a second with the
+     * window frozen; queued here they go out in order and leave the caller free.
+     */
+    private val writer = Dispatchers.IO.limitedParallelism(1)
+
     fun start() {
         if (job != null) return
         _state.value = State(
@@ -161,9 +179,26 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
     /** Asks for one drive by id; it arrives as a run of parts. */
     fun fetch(id: String) {
         if (id.isBlank()) return
+        if (link == null) {
+            // Nothing is linked, so no request would leave: the pane said "fetching" for a drive
+            // that was never asked for, and said nothing about why.
+            _state.value = _state.value.copy(
+                fetching = "",
+                lastSave = "",
+                note = "no link · nothing to fetch from",
+            )
+            return
+        }
         inParts.remove(id)
         inTotals.remove(id)
-        _state.value = _state.value.copy(fetching = id, progress = 0, progressTotal = 0, lastSave = "")
+        fetchHeardAt = System.currentTimeMillis()
+        _state.value = _state.value.copy(
+            fetching = id,
+            progress = 0,
+            progressTotal = 0,
+            lastSave = "",
+            note = "asking the phone for that drive",
+        )
         send(PeerProtocol.Message(kind = PeerProtocol.KIND_LOGS, want = id))
     }
 
@@ -205,6 +240,10 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
      * writes with. A frame has to fit one write, header included.
      */
     private fun send(message: PeerProtocol.Message) {
+        scope.launch(writer) { writeNow(message) }
+    }
+
+    private fun writeNow(message: PeerProtocol.Message) {
         val peripheral = link ?: return
         val payload = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
         // The body, not the frame. A write carries MTU-3 bytes *including* the four-byte frame
@@ -295,6 +334,8 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
         synchronized(assembler) { assembler.reset() }
         frames = 0
+        unreadable = 0
+        fetchHeardAt = 0L
         inParts.clear()
         inTotals.clear()
         link = peripheral
@@ -319,10 +360,28 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
         // The binding has no disconnect callback of its own that carries the reason, so the link
         // is watched rather than waited on.
-        while (peripheral.isConnected) delay(1_000)
+        while (peripheral.isConnected) {
+            delay(1_000)
+            // A drive that was asked for and then went quiet ends here instead of leaving the
+            // pane saying "fetching" for the life of the link. Every slice that arrives pushes
+            // this back, so a long drive is never called dead while it is still moving.
+            val shown = _state.value
+            if (shown.fetching.isNotBlank() &&
+                PeerPace.fetchQuiet(System.currentTimeMillis(), fetchHeardAt)
+            ) {
+                fetchHeardAt = 0L
+                _state.value = _state.value.copy(
+                    fetching = "",
+                    lastSave = "the phone stopped sending that drive",
+                )
+            }
+        }
+        // Switched off mid-link: the switch owns the state from here, not this loop.
+        if (!currentCoroutineContext().isActive) return true
         link = null
         synchronized(assembler) { assembler.reset() }
-        _state.value = _state.value.copy(linked = false, note = "link dropped · scanning")
+        fetchHeardAt = 0L
+        _state.value = _state.value.copy(linked = false, fetching = "", note = "link dropped · scanning")
         return true
     }
 
@@ -338,7 +397,19 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
             }
             return
         }
-        val message = PeerProtocol.decode(String(payload, Charsets.UTF_8)) ?: return
+        val message = PeerProtocol.decode(String(payload, Charsets.UTF_8))
+        if (message == null) {
+            // A line that arrived whole and still did not parse is a protocol the two builds do
+            // not share - the version is refused rather than guessed. Counting frames without
+            // saying so reads exactly like a device with nothing to send.
+            unreadable++
+            if (unreadable == 1) {
+                _state.value = _state.value.copy(
+                    note = "linked · the other build does not speak this link",
+                )
+            }
+            return
+        }
         if (message.kind == PeerProtocol.KIND_LOGS) {
             takeLogs(message)
             return
@@ -374,6 +445,8 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         }
         val part = message.part ?: return
         if (part.id.isBlank() || part.data.isEmpty()) return
+        // A slice is the drive still on its way, so the quiet clock starts again.
+        fetchHeardAt = System.currentTimeMillis()
         if (part.total <= 0 || part.total > PeerLogs.MAX_PARTS || part.idx !in 0 until part.total) return
 
         val known = inTotals[part.id]

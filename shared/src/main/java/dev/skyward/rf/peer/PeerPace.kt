@@ -26,4 +26,17 @@ object PeerPace {
      */
     fun mayPushPart(wireClear: Boolean, slicesLeft: Int, sinceLastMs: Long, gapMs: Long): Boolean =
         slicesLeft > 0 && wireClear && sinceLastMs >= gapMs
+
+    /** How long a drive that was asked for may stay quiet before the request is called dead. */
+    const val FETCH_QUIET_MS = 20_000L
+
+    /**
+     * Whether a drive that was asked for has gone quiet.
+     *
+     * A drive over a twenty-byte link takes a while, so every slice that arrives pushes the clock
+     * back: only silence ends a fetch, never its own length. Without this the side that asked sat
+     * on "fetching" for as long as the link held, which reads as a feature that does nothing.
+     */
+    fun fetchQuiet(now: Long, lastHeardAt: Long, gapMs: Long = FETCH_QUIET_MS): Boolean =
+        lastHeardAt > 0L && now - lastHeardAt >= gapMs
 }

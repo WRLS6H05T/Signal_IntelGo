@@ -34,6 +34,22 @@ class PeerPaceTest {
         )
     }
 
+    /**
+     * A fetch the other side never answers.
+     *
+     * The desk that asked sat on "fetching" for as long as the link held: nothing ended the
+     * request, so a drive that was refused or lost looked like one that was still coming. Every
+     * slice pushes the clock back, so a slow drive is never called dead while it is moving.
+     */
+    @Test
+    fun `a fetch ends on silence, never on its own length`() {
+        assertFalse("a slice a second ago is a drive on its way", PeerPace.fetchQuiet(now = 100_000, lastHeardAt = 99_000))
+        assertFalse("a long drive keeps resetting the clock", PeerPace.fetchQuiet(now = 600_000, lastHeardAt = 595_000))
+        assertTrue("twenty seconds of nothing is the end of it", PeerPace.fetchQuiet(now = 120_000, lastHeardAt = 100_000))
+        assertTrue("a request nothing ever answered ends", PeerPace.fetchQuiet(now = 101_000, lastHeardAt = 1))
+        assertFalse("nothing was asked for, so nothing is overdue", PeerPace.fetchQuiet(now = 100_000, lastHeardAt = 0))
+    }
+
     @Test
     fun `a finished transfer queues nothing more`() {
         assertFalse(
