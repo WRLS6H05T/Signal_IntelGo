@@ -849,3 +849,7 @@ Firmware is not written from the app. A board arrives already running **Marauder
 or replaced over the cable.
 
 ---
+
+## Licence
+
+MIT. The full terms, including the copyright line, are in [LICENSE](LICENSE).
