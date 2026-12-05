@@ -64,9 +64,17 @@ jobs:
       - name: Build the APK
         run: |
           set -o pipefail
+          # A runner or network blip has already turned this step into a red run and a failure
+          # email on code that built fine minutes later, so the build is attempted twice. One
+          # retry only: if the second attempt fails it is the commit, and the run should be red.
+          build() { ./gradlew :app:assembleDebug --console=plain; }
           # Kept for the failure step: a red run's job log needs a token, its annotations do not,
           # and a build that dies before `fdroid update` writes no fdroid.log at all.
-          ./gradlew :app:assembleDebug --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
+          build 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            echo "first attempt failed - retrying once in 20s" | tee -a "$RUNNER_TEMP/build.log"
+            sleep 20
+            build 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+          }
 
       - name: Name the address
         id: target

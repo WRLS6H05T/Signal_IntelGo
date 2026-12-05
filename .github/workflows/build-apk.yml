@@ -52,7 +52,14 @@ jobs:
         # nobody fixes.
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest --console=plain 2>&1 | tee "$RUNNER_TEMP/unit.log"
+          # One retry, because a failing step here has been a runner or network blip rather than
+          # a test: the same tree passed minutes later. A test that really fails fails twice.
+          tests() { ./gradlew :app:testDebugUnitTest --console=plain; }
+          tests 2>&1 | tee "$RUNNER_TEMP/unit.log" || {
+            echo "first attempt failed - retrying once in 20s" | tee -a "$RUNNER_TEMP/unit.log"
+            sleep 20
+            tests 2>&1 | tee -a "$RUNNER_TEMP/unit.log"
+          }
 
       - name: Say what failed
         if: failure()
@@ -89,7 +96,15 @@ jobs:
           PY
 
       - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --console=plain
+        run: |
+          # Same single retry as the tests above: a transient dependency or runner failure should
+          # not need a second push to clear.
+          build() { ./gradlew :app:assembleDebug --console=plain; }
+          build || {
+            echo "first attempt failed - retrying once in 20s"
+            sleep 20
+            build
+          }
 
       - name: Verify the signature carries all three schemes
         run: |
