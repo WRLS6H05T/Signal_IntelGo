@@ -85,12 +85,17 @@ jobs:
           cd fdroid
           # repo/ is generated and gitignored, so a fresh checkout has no directory to copy into.
           mkdir -p repo
-          # The app's icon is a vector drawable, and fdroidserver cannot pull one out of an APK,
-          # which is why the listing had none. A plain PNG dropped in the repo's per-package
-          # graphics folder is what `fdroid update` scans for, so that is where it goes - and
-          # repo/ is rebuilt from nothing on every run, so it has to be copied in each time.
-          mkdir -p repo/dev.skyward.rf/en-US
+          # Graphics for the listing: fdroidserver cannot lift an icon out of an APK whose only
+          # icon is a vector drawable, and screenshots are not in the APK at all, so both are
+          # copied into the repo's per-package graphics folder, which is what `fdroid update`
+          # scans. repo/ is rebuilt from nothing on every run, so this happens every run.
+          mkdir -p repo/dev.skyward.rf/en-US/phoneScreenshots
           cp icon.png repo/dev.skyward.rf/en-US/icon.png
+          # The screenshots the README already shows are the ones the listing shows: copied out
+          # of docs/ rather than kept a second time beside this config, so a capture refreshed
+          # for the README cannot go stale in the listing.
+          cp ../docs/screenshots/signal-intelgo-*.png \
+            repo/dev.skyward.rf/en-US/phoneScreenshots/
           sed -i "s#^repo_url:.*#repo_url: ${{ steps.target.outputs.repo_url }}#" config.yml
           sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
           grep -E '^(repo_url|sdk_path):' config.yml
