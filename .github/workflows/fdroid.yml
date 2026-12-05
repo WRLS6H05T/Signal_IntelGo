@@ -2,11 +2,18 @@ name: Publish F-Droid repo
 
 # The GitHub release is the download; this is the same APK offered as an F-Droid repository, so a
 # phone that already has F-Droid installs and updates the app from inside it instead of through a
-# browser download. It runs on the same pushes as the APK build and publishes to GitHub Pages:
+# browser download.
+#
+# The repo is served from GitHub Pages at
 #
 #   https://wrls6h05t.github.io/Signal_IntelGo/fdroid/repo
 #
 # which is the URL to add under F-Droid -> Settings -> Repositories.
+#
+# Pages has to have been switched on once, in Settings -> Pages -> Source: GitHub Actions. A
+# workflow token cannot do that itself (the API wants a repository admin), so until it is switched
+# on this job still builds and verifies the repo and says so in a warning, rather than failing on
+# every push for a setting only a human can change.
 on:
   push:
     branches: [ main ]
@@ -61,34 +68,69 @@ jobs:
       - name: Build the APK
         run: ./gradlew :app:assembleDebug --console=plain
 
-      - name: Configure Pages
+      # Reads the Pages site's own address rather than assuming it, so a custom domain or a renamed
+      # repository still ends up with an index whose URLs resolve. Also decides whether the deploy
+      # steps below can run at all.
+      - name: Look for GitHub Pages
         id: pages
-        uses: actions/configure-pages@v5
-        with:
-          # Enables Pages on the repository the first time this runs, instead of leaving the job
-          # red until someone visits Settings -> Pages.
-          enablement: true
-
-      # The index has to carry the URL the phones will fetch from, and that depends on the
-      # repository's own Pages domain, so the placeholder in config.yml is rewritten here rather
-      # than assumed. fdroidserver rejects a repo_url that does not end in /repo.
-      - name: Point the config at this build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd fdroid
-          sed -i "s#^repo_url:.*#repo_url: ${{ steps.pages.outputs.base_url }}/fdroid/repo#" config.yml
-          sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
-          grep -E '^(repo_url|sdk_path):' config.yml
+          code=$(curl -s -o "$RUNNER_TEMP/pages.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
+          fallback="https://$(printf '%s' "${GITHUB_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]').github.io/${GITHUB_REPOSITORY#*/}"
+          ready=true
+          if [ "$code" = "200" ]; then
+            base=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/pages.json'))['html_url'].rstrip('/'))")
+            build_type=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/pages.json')).get('build_type') or '')")
+            if [ "$build_type" != "workflow" ]; then
+              ready=false
+              echo "::warning title=Pages is branch-built::GitHub Pages is set to build from a branch (build_type=${build_type:-unknown}), so an artifact deploy cannot publish. Settings -> Pages -> Source: GitHub Actions, then run this workflow again."
+            fi
+          else
+            base="$fallback"
+            ready=false
+            echo "::warning title=Pages not enabled::GitHub Pages is not enabled for this repository, so the F-Droid repo was built and checked but not published. Settings -> Pages -> Source: GitHub Actions, then run this workflow again."
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "base_url=$base" >> "$GITHUB_OUTPUT"
+          echo "repo_url=$base/fdroid/repo" >> "$GITHUB_OUTPUT"
+          echo "repo URL: $base/fdroid/repo (deployable: $ready)"
 
+      # The index has to carry the URL the phones will fetch from. fdroidserver rejects a repo_url
+      # that does not end in /repo, which is why the path above is written exactly that way.
       - name: Build the repository index
         run: |
-          set -euo pipefail
+          set -o pipefail
           cd fdroid
+          sed -i "s#^repo_url:.*#repo_url: ${{ steps.pages.outputs.repo_url }}#" config.yml
+          sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
+          grep -E '^(repo_url|sdk_path):' config.yml
           cp ../app/build/outputs/apk/debug/app-debug.apk repo/
-          fdroid update --verbose
+          fdroid update --verbose 2>&1 | tee "$RUNNER_TEMP/fdroid.log"
           # The client fetches this file first; a deploy without it is a repo that cannot be added.
           test -f repo/index-v1.jar
           ls -l repo
+
+      # A red run nobody can read is a red run nobody fixes: the log tail goes out as annotations,
+      # which are public on a public repository where the job log is not.
+      - name: Say what failed
+        if: failure()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "fdroid.log")
+          if not os.path.exists(path):
+              print("::error title=fdroid::no log written - the step failed before fdroid update ran")
+              raise SystemExit(0)
+          lines = [l.rstrip() for l in open(path, errors="replace") if l.strip()]
+          for line in lines[-40:]:
+              print("::error title=fdroid::" + line[:400])
+          PY
 
       # Pages serves the artifact at the site root, so the repo is placed at the /fdroid/repo path
       # the client expects.
@@ -100,10 +142,12 @@ jobs:
           du -sh "$RUNNER_TEMP/site"
 
       - name: Upload the site
+        if: steps.pages.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site
 
       - name: Deploy
         id: deploy
+        if: steps.pages.outputs.ready == 'true'
         uses: actions/deploy-pages@v4
