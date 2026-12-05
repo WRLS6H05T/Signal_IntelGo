@@ -69,15 +69,15 @@ class BlePeer(private val context: Context) {
         private const val SEND_MS = 5_000L
         private const val TICK_MS = 40L
         /**
-         * Items per radio in one snapshot, and per board.
+         * Items per radio in one snapshot.
          *
-         * Sized against [MAX_MESSAGE] rather than against the tables: each phone sends its own
-         * sweep plus its own board's intel, and they have to fit one message or the sweep is
-         * dropped whole. The totals carry the full size.
+         * A cap on what is offered, not on what is sent: the message is then trimmed to the link
+         * by [PeerSnapshot], and the totals carry the full size of each table.
          */
         private const val MAX_ITEMS = 20
-        private const val NAME_CHARS = 20
-        private const val MAX_MESSAGE = 4_800
+
+        /** Ticks a refused write is retried for - about two seconds - before the queue is cleared. */
+        private const val FAIL_STREAK_LIMIT = 50
 
         /** How long one drive part may wait before the next is queued, so a sweep gets a turn. */
         private const val PART_GAP_MS = 150L
@@ -200,6 +200,10 @@ class BlePeer(private val context: Context) {
 
     @Volatile
     private var transmitting = false
+
+    /** Consecutive writes the far end has refused; see the tick below. */
+    @Volatile
+    private var failStreak = 0
 
     private val frameId = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -638,9 +642,22 @@ class BlePeer(private val context: Context) {
         if (!ok) {
             // Not ready for this chunk: put it back and try again on the next tick.
             synchronized(lock) { outbox.addFirst(chunk) }
-        } else if (synchronized(lock) { outbox.isEmpty() }) {
-            // A message counts as sent when its last chunk leaves.
-            markSent()
+            failStreak++
+            // A link that never accepts a write used to be retried for ever, which wedged the
+            // whole queue: no sweep, no request, nothing, for as long as the app stayed open.
+            // After a couple of seconds of refusals the stale sweep is dropped - never a drive's
+            // slices, which are mid-transfer and are cancelled by a timeout instead.
+            if (failStreak >= FAIL_STREAK_LIMIT && synchronized(lock) { outParts.isEmpty() }) {
+                synchronized(lock) { outbox.clear() }
+                failStreak = 0
+                _state.value = _state.value.copy(detail = "the other phone is not reading")
+            }
+        } else {
+            failStreak = 0
+            if (synchronized(lock) { outbox.isEmpty() }) {
+                // A message counts as sent when its last chunk leaves.
+                markSent()
+            }
         }
     }
 
@@ -664,37 +681,32 @@ class BlePeer(private val context: Context) {
         val snapshot = snapshotProvider?.invoke() ?: return
         val drive = recordingProvider?.invoke()
         val intel = entityProvider?.invoke().orEmpty()
-        val message = PeerProtocol.Message(
-            kind = PeerProtocol.KIND_SKY,
+        // Trimmed to what this link can carry rather than assembled at full size and dropped
+        // whole when it does not fit: a busy street is about five and a half kilobytes against
+        // a 4 800-byte cap, so the fix, the sweep and the intel all went missing together.
+        val message = PeerSnapshot.build(
+            cap = PeerBudget.cap(mtuSize),
             id = id,
             name = deviceName,
-            lat = snapshot.fix?.lat,
-            lon = snapshot.fix?.lon,
-            sats = snapshot.sats,
             at = System.currentTimeMillis(),
-            wifi = snapshot.wifi.take(MAX_ITEMS).map { it.copy(name = it.name.take(NAME_CHARS)) },
-            ble = snapshot.ble.take(MAX_ITEMS).map { it.copy(name = it.name.take(NAME_CHARS)) },
-            wifiTotal = if (snapshot.wifiTotal > 0) snapshot.wifiTotal else snapshot.wifi.size,
-            bleTotal = if (snapshot.bleTotal > 0) snapshot.bleTotal else snapshot.ble.size,
+            fix = snapshot.fix,
+            sats = snapshot.sats,
+            wifi = snapshot.wifi.take(MAX_ITEMS),
+            ble = snapshot.ble.take(MAX_ITEMS),
+            wifiTotal = snapshot.wifiTotal,
+            bleTotal = snapshot.bleTotal,
             gpsUsed = snapshot.gpsUsed,
             cellUsed = snapshot.cellUsed,
+            boardWifi = snapshot.boardWifi.take(BOARD_ITEMS),
+            boardBle = snapshot.boardBle.take(BOARD_ITEMS),
+            boardWifiTotal = snapshot.boardWifiTotal,
+            boardBleTotal = snapshot.boardBleTotal,
             recording = drive?.first ?: false,
             recordName = drive?.second.orEmpty(),
-            boardWifi = snapshot.boardWifi.take(BOARD_ITEMS)
-                .map { it.copy(name = it.name.take(NAME_CHARS)) },
-            boardBle = snapshot.boardBle.take(BOARD_ITEMS)
-                .map { it.copy(name = it.name.take(NAME_CHARS)) },
-            boardWifiTotal = if (snapshot.boardWifiTotal > 0) snapshot.boardWifiTotal else snapshot.boardWifi.size,
-            boardBleTotal = if (snapshot.boardBleTotal > 0) snapshot.boardBleTotal else snapshot.boardBle.size,
-            // The intel, not the sweep: the entities this phone has caught, newest first. The
-            // total carries the size of the whole table so the card can show both numbers.
-            entities = intel.take(ENTITY_ITEMS).map { it.copy(name = it.name.take(NAME_CHARS)) },
+            entities = intel.take(ENTITY_ITEMS),
             entityTotal = intel.size,
-        )
+        ) ?: return
         val bytes = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
-        // Too big for the pipe means too big: dropping it whole is honest, truncating it would
-        // look like a quiet radio on the other side.
-        if (bytes.size > MAX_MESSAGE) return
         val frames = PeerFrames.split(bytes, payloadSize(), frameId.incrementAndGet() and 0xFF)
         if (frames.isEmpty()) return
         synchronized(lock) {
@@ -837,14 +849,14 @@ class BlePeer(private val context: Context) {
     /** Encodes one message into frames and appends them; false when it cannot be sent. */
     private fun queue(message: PeerProtocol.Message): Boolean {
         val bytes = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
-        if (bytes.size > MAX_MESSAGE) return false
+        if (bytes.size > PeerBudget.CAP) return false
         val frames = PeerFrames.split(bytes, payloadSize(), frameId.incrementAndGet() and 0xFF)
         if (frames.isEmpty()) return false
         synchronized(lock) { outbox.addAll(frames) }
         return true
     }
 
-    private fun payloadSize(): Int = (mtuSize - PeerFrames.HEADER).coerceIn(16, 240)
+    private fun payloadSize(): Int = PeerBudget.payload(mtuSize)
 
     private fun writeCentral(chunk: ByteArray): Boolean {
         val g = gatt ?: return false

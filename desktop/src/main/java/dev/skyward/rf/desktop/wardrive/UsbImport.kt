@@ -222,12 +222,13 @@ class UsbImport(
     }
 
     /**
-     * A cheap fingerprint of the pulled tree: names and sizes, no parsing.
+     * A cheap fingerprint of what [PhoneData] would adopt: names and sizes, no parsing.
      *
      * Enough to tell "the phone has logged nothing since the last pass" from "there is more here",
-     * which is the only question the poll needs answered before it copies megabytes again.
+     * which is the only question the poll needs answered before it copies the table again. The
+     * sessions are not part of it: they are imported on every pass from their own folder.
      */
-    private fun fingerprint(root: File): String = WANTED.joinToString(";") { item ->
+    private fun fingerprint(root: File): String = PhoneData.ITEMS.joinToString(";") { item ->
         val file = File(root, item)
         when {
             file.isFile -> "$item:${file.length()}"

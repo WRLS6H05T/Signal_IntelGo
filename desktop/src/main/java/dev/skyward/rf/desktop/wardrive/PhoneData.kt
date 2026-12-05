@@ -60,12 +60,26 @@ class PhoneData(home: File) {
         load()
     }
 
-    /** Replaces the copy with [pulled] and re-reads it; null when that is not a data tree. */
+    /**
+     * Replaces the copy with [pulled] and re-reads it; null when that is not a data tree.
+     *
+     * Only [ITEMS] are copied. The pulled folder also holds the phone's sessions, which the drive
+     * list already imports from their own folder: copying them here as well put a second copy of
+     * every drive on the desk and made each pull rewrite the lot.
+     */
     fun adopt(pulled: File): Summary? {
         if (!pulled.isDirectory) return null
         dir.deleteRecursively()
-        dir.parentFile?.mkdirs()
-        if (!runCatching { pulled.copyRecursively(dir, overwrite = true) }.getOrDefault(false)) return null
+        dir.mkdirs()
+        var any = false
+        for (item in ITEMS) {
+            val from = File(pulled, item)
+            if (!from.exists()) continue
+            if (runCatching { from.copyRecursively(File(dir, item), overwrite = true) }.getOrDefault(false)) {
+                any = true
+            }
+        }
+        if (!any) return null
         return load()
     }
 
@@ -108,7 +122,10 @@ class PhoneData(home: File) {
         const val PHONE = "phone"
 
         /** The phone's settings file, as `SettingsStore` names it. */
-        private const val SETTINGS = "settings_v1.json"
+        const val SETTINGS = "settings_v1.json"
+
+        /** What the desk takes from the phone's tree: its signal log, its intel, its settings. */
+        val ITEMS = listOf("signals", "logged", SETTINGS)
     }
 }
 
