@@ -1,0 +1,32 @@
+# How the F-Droid client and the repo's web page describe the app.
+#
+# There is no `License:` line because the repository carries no licence file: claiming one here
+# would be a statement about the code that the code does not make. Add the field the moment a
+# LICENSE exists.
+#
+# `Repo:`/`Builds:` are deliberately absent. This is a simple binary repo: F-Droid serves the APK
+# the workflow built and signed, and never builds the app itself.
+
+Categories:
+  - Navigation
+  - Security
+AuthorName: WRLS6H05T
+WebSite: https://github.com/WRLS6H05T/Signal_IntelGo
+SourceCode: https://github.com/WRLS6H05T/Signal_IntelGo
+IssueTracker: https://github.com/WRLS6H05T/Signal_IntelGo/issues
+Summary: Live airspace and RF awareness with a Wi-Fi and BLE wardriving recorder
+Description: |
+  One screen for what is in the air and what is in the airwaves.
+
+  Satellites are propagated on the device from CelesTrak element sets, aircraft come from a
+  community ADS-B feed, drones are decoded from ASTM F3411 Remote ID advertisements, and mesh
+  nodes arrive from the Meshtastic and MeshCore MQTT bridges. Zoomed out the flat map curls into a
+  lit globe and every marker rides it at its own altitude.
+
+  The recorder logs Wi-Fi and BLE while you drive and paints the path on a five-bin red to green
+  scale by signal strength. Mapped CCTV and ALPR cameras are read from OpenStreetMap, and public
+  KiwiSDR receivers are listed without an account.
+
+  Nothing is uploaded anywhere on its own: scans, drives and the entity registry are plain files
+  in the app's data folder, and the exports (CSV, GeoJSON, WiGLE KML) are handed to whatever app
+  you choose.

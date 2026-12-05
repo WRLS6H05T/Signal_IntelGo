@@ -37,3 +37,8 @@ firmware/AttakyField/.pio/
 
 # Built sensor images are artifacts, not sources.
 firmware/out/
+
+# The F-Droid repo is generated: config.yml, metadata, keystore and icon are sources, and the
+# index, icons and copied APKs that `fdroid update` writes beside them are not.
+/fdroid/repo/
+/fdroid/archive/

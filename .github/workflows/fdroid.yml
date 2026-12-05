@@ -1,0 +1,109 @@
+name: Publish F-Droid repo
+
+# The GitHub release is the download; this is the same APK offered as an F-Droid repository, so a
+# phone that already has F-Droid installs and updates the app from inside it instead of through a
+# browser download. It runs on the same pushes as the APK build and publishes to GitHub Pages:
+#
+#   https://wrls6h05t.github.io/Signal_IntelGo/fdroid/repo
+#
+# which is the URL to add under F-Droid -> Settings -> Repositories.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: fdroid-${{ github.ref }}
+  # Queue rather than cancel: a run killed between writing the index and deploying the site would
+  # leave the published repo without the index that matches it.
+  cancel-in-progress: false
+
+jobs:
+  repo:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The build number is the commit count, so versionCode needs the whole history.
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # fdroidserver from the distribution rather than pip: the package pulls the androguard
+      # version it was released against, and a pip fdroidserver with a different androguard is how
+      # `fdroid update` ends up importing a module that moved between releases.
+      - name: Install fdroidserver
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fdroidserver
+          fdroid --version
+
+      - name: Make the wrapper executable
+        run: chmod +x gradlew
+
+      # The very same artifact the GitHub release carries - debug variant, shared keystore - so the
+      # two downloads for one commit are one binary, and a phone moving between F-Droid and the
+      # release page sees the same versionCode rather than an update in one direction only.
+      - name: Build the APK
+        run: ./gradlew :app:assembleDebug --console=plain
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          # Enables Pages on the repository the first time this runs, instead of leaving the job
+          # red until someone visits Settings -> Pages.
+          enablement: true
+
+      # The index has to carry the URL the phones will fetch from, and that depends on the
+      # repository's own Pages domain, so the placeholder in config.yml is rewritten here rather
+      # than assumed. fdroidserver rejects a repo_url that does not end in /repo.
+      - name: Point the config at this build
+        run: |
+          set -euo pipefail
+          cd fdroid
+          sed -i "s#^repo_url:.*#repo_url: ${{ steps.pages.outputs.base_url }}/fdroid/repo#" config.yml
+          sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
+          grep -E '^(repo_url|sdk_path):' config.yml
+
+      - name: Build the repository index
+        run: |
+          set -euo pipefail
+          cd fdroid
+          cp ../app/build/outputs/apk/debug/app-debug.apk repo/
+          fdroid update --verbose
+          # The client fetches this file first; a deploy without it is a repo that cannot be added.
+          test -f repo/index-v1.jar
+          ls -l repo
+
+      # Pages serves the artifact at the site root, so the repo is placed at the /fdroid/repo path
+      # the client expects.
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/site/fdroid"
+          cp -r fdroid/repo "$RUNNER_TEMP/site/fdroid/repo"
+          du -sh "$RUNNER_TEMP/site"
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy
+        id: deploy
+        uses: actions/deploy-pages@v4
