@@ -257,8 +257,20 @@ class TileStore(
         return TileImage(image, fb.srcX, fb.srcY, fb.srcSize)
     }
 
-    /** Loads one tile; returns true when new pixels became available. */
-    suspend fun load(source: String, z: Int, x: Int, y: Int): Boolean {
+    /**
+     * Loads one tile; returns true when new pixels became available.
+     *
+     * [palette] is only about where the atlas recolour happens: a tone built here is built on the
+     * same background thread that downloaded the tile, instead of inside the draw call, where a
+     * tile arriving under a pan was 65,536 pixels of work on the frame that had no time for it.
+     */
+    suspend fun load(
+        source: String,
+        z: Int,
+        x: Int,
+        y: Int,
+        palette: String = MapPalettes.GREY,
+    ): Boolean {
         if (cached(z, x, y) != null) return false
         val k = key(z, x, y)
         if (!inFlight.add(k)) return false
@@ -274,6 +286,9 @@ class TileStore(
                         val bytes = resp.body?.bytes() ?: return@use false
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use false
                         memory.put(k, bmp)
+                        if (palette == MapPalettes.COLOUR && atlas.get(k) == null) {
+                            atlas.put(k, atlasTone(bmp))
+                        }
                         runCatching {
                             val f = fileFor(z, x, y)
                             f.parentFile?.mkdirs()

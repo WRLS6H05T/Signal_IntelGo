@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
@@ -311,6 +313,43 @@ private val GreyscaleFilter: ColorFilter =
 
 /** Nothing to draw, shared: the globe has no tiles, and spinning must not churn lists. */
 private val NoTiles: List<TileRef> = emptyList()
+
+/** The camera reduced to the part a tile request depends on. */
+private data class CameraSpot(val lat: Double, val lon: Double, val zoom: Double)
+
+/**
+ * The tile list for one camera position, memoised so an unchanged view allocates nothing.
+ *
+ * The draw phase asks for this on every frame, including the frames where nothing has moved but
+ * a marker has blinked; rebuilding two dozen refs each time was pure garbage. The projection the
+ * same frame draws with is built from the same camera, so a hit here and a still map agree.
+ */
+private class TileWindow {
+    private var spot = CameraSpot(Double.NaN, Double.NaN, Double.NaN)
+    private var width = -1f
+    private var height = -1f
+    private var list: List<TileRef> = NoTiles
+
+    fun of(
+        store: TileStore,
+        source: String,
+        lat: Double,
+        lon: Double,
+        zoom: Double,
+        widthPx: Float,
+        heightPx: Float,
+        shiftX: Float,
+    ): List<TileRef> {
+        val now = CameraSpot(lat, lon, zoom)
+        if (now == spot && widthPx == width && heightPx == height) return list
+        val next = store.visible(source, lat, lon, zoom, widthPx, heightPx, shiftX)
+        spot = now
+        width = widthPx
+        height = heightPx
+        list = next
+        return next
+    }
+}
 
 /** Globe spin speeds, in the order Settings.globeSpin uses. */
 private val SpinLabels = listOf("SPIN OFF", "SPIN 1X", "SPIN 3X")
@@ -2295,34 +2334,37 @@ private fun TacticalMap(
         // globe's spin invalidate this whole screen - the ball turned at the rate of a full
         // recomposition, which is why it crawled. Behind the branch below the spin only touches
         // the draw phase, where it belongs.
-        val tileLat = if (showTiles) camera.lat else 0.0
-        val tileLon = if (showTiles) camera.lon else 0.0
-        val visible = remember(tileSource, camera.zoom, tileLat, tileLon, w, h, showTiles) {
-            if (showTiles) {
-                tileStore.visible(tileSource, camera.lat, camera.lon, camera.zoom, w, h, viewShiftX(w))
-            } else {
-                // One shared empty list: a fresh one each frame would restart the loader
-                // effect once per frame while the globe spins.
-                NoTiles
-            }
-        }
+        //
+        // The same rule now covers panning. A `remember` keyed on the camera put a recomposition
+        // of this whole screen on every touch event of a drag - the projection already reads the
+        // camera in the draw phase, so the list is read there too, memoised against the camera it
+        // was computed at. Loading still happens outside the draw.
+        val tileWindow = remember { TileWindow() }
 
-        LaunchedEffect(visible, offline) {
+        LaunchedEffect(tileSource, mapPalette, offline, showTiles, w, h) {
             // Offline: the tiles already on the phone are drawn, and nothing is asked for.
-            if (offline) return@LaunchedEffect
-            // A pan rewrites the visible list on every touch event, and each rewrite used to
-            // restart this loop mid-download. Waiting for the finger to settle keeps one load
-            // pass instead of one per frame of the gesture.
-            delay(150)
-            var loaded = false
-            for (t in visible) {
-                if (tileStore.load(tileSource, t.z, t.x, t.y)) loaded = true
-            }
-            // Pull one level out as well, so the next zoom step already has pixels to show.
-            for (t in visible) {
-                if (t.z > 2) tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1)
-            }
-            if (loaded) tileVersion++
+            if (offline || !showTiles) return@LaunchedEffect
+            // A pan moves the camera on every touch event, and a load pass per event used to
+            // restart mid-download and re-request the same tiles. Following the camera and
+            // waiting for the finger to settle keeps one load pass per settled view.
+            snapshotFlow { CameraSpot(camera.lat, camera.lon, camera.zoom) }
+                .collectLatest { spot ->
+                    delay(150)
+                    val list = tileStore.visible(
+                        tileSource, spot.lat, spot.lon, spot.zoom, w, h, viewShiftX(w),
+                    )
+                    var loaded = false
+                    for (t in list) {
+                        if (tileStore.load(tileSource, t.z, t.x, t.y, mapPalette)) loaded = true
+                    }
+                    // Pull one level out as well, so the next zoom step already has pixels.
+                    for (t in list) {
+                        if (t.z > 2) {
+                            tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1, mapPalette)
+                        }
+                    }
+                    if (loaded) tileVersion++
+                }
         }
 
         val labelPaint = remember {
@@ -2445,7 +2487,15 @@ private fun TacticalMap(
             val tileFilter = if (colourMap) null else GreyscaleFilter
             val z = camera.zoom.toInt().coerceIn(2, 18)
             val tileSize = proj.tileSize(z)
-            for (t in visible) {
+            val drawn = if (showTiles) {
+                tileWindow.of(
+                    tileStore, tileSource, camera.lat, camera.lon, camera.zoom,
+                    size.width, size.height, viewShiftX(size.width),
+                )
+            } else {
+                NoTiles
+            }
+            for (t in drawn) {
                         val (sx, sy) = proj.tileOrigin(t.z, t.x, t.y)
                         val px = tileSize.roundToInt()
                         if (px <= 0) continue
