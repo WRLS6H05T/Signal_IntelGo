@@ -1,8 +1,12 @@
 # How the F-Droid client and the repo's web page describe the app.
 #
-# There is no `License:` line because the repository carries no licence file: claiming one here
-# would be a statement about the code that the code does not make. Add the field the moment a
-# LICENSE exists.
+# `License:` is the identifier F-Droid renders in the listing, and it has to match the LICENSE
+# file at the repository root rather than describe it loosely: a licence changed in one place and
+# not the other is a listing that states something about the code that the code does not say.
+#
+# The app's icon is not named here. It is a vector drawable, which fdroidserver cannot read out
+# of an APK, so the workflow copies the 512 px PNG beside config.yml into the repo's per-package
+# graphics folder before `fdroid update` runs, and the index picks it up from there.
 #
 # `Repo:`/`Builds:` are deliberately absent. This is a simple binary repo: F-Droid serves the APK
 # the workflow built and signed, and never builds the app itself.
@@ -11,6 +15,7 @@
 # APK's own label does not survive the extraction, so without this line the index carries no name
 # and the client lists the app as its package name.
 Name: Signal_IntelGo
+License: GPL-3.0-or-later
 Categories:
   - Navigation
   - Security
