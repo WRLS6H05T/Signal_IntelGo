@@ -299,6 +299,12 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
             SmallAction("REFRESH LIST", Sky.cyan) { c.peer.requestLogList() }
             SmallAction("OFFER MINE", Sky.mesh) { c.peer.sendLogList() }
         }
+        // What the link is doing, next to the button that asked: fetching, received, or the
+        // other phone never sending it. It used to be written on Setup, a tab away from FETCH.
+        if (peer.detail.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(peer.detail, color = Sky.cyan, fontSize = 9.sp)
+        }
         if (offered.isEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text("Nothing offered yet.", color = Sky.textDim, fontSize = 10.sp)

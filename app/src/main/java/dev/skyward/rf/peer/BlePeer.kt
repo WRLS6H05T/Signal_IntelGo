@@ -85,6 +85,9 @@ class BlePeer(private val context: Context) {
         /** How many drives are offered at once; more would not fit one message. */
         private const val MAX_OFFERS = 12
 
+        /** How long a requested drive may stay silent before the fetch is called off. */
+        private const val FETCH_GAP_MS = 20_000L
+
         /** Board intel is the smaller half of a snapshot: the cable holds one board, not a city. */
         private const val BOARD_ITEMS = 10
 
@@ -163,8 +166,9 @@ class BlePeer(private val context: Context) {
     @Volatile
     var onPeerLogs: ((List<PeerProtocol.LogInfo>) -> Unit)? = null
 
+    /** Called with a whole drive and the phone it came from; true when it was kept. */
     @Volatile
-    var onPeerLog: ((String, String) -> Unit)? = null
+    var onPeerLog: ((String, String) -> Boolean)? = null
 
     /** The other phone's board intel, so a cable on one phone is a radio on both. */
     @Volatile
@@ -208,9 +212,16 @@ class BlePeer(private val context: Context) {
 
     @Volatile
     private var lastPartAt = 0L
+
+    /** The drive this phone asked for, and when: a request nothing answers gets said, not hung. */
+    @Volatile
+    private var awaiting = ""
+    @Volatile
+    private var awaitingSince = 0L
     private val assembler = PeerFrames.Assembler()
     private val outbox = ArrayDeque<ByteArray>()
     private val lock = Any()
+    @Volatile
     private var ticker: ScheduledExecutorService? = null
 
     private var server: BluetoothGattServer? = null
@@ -405,7 +416,8 @@ class BlePeer(private val context: Context) {
                     detail = if (running) "waiting for the other device" else "off",
                 )
                 onPeerLogs?.invoke(emptyList())
-                synchronized(lock) { outParts.clear() }
+                synchronized(lock) { outParts.clear(); outbox.clear() }
+                awaiting = ""
                 if (running) adapter()?.let { startAdvertising(it) }
             }
         }
@@ -509,7 +521,8 @@ class BlePeer(private val context: Context) {
                     detail = if (running) "searching" else "off",
                 )
                 onPeerLogs?.invoke(emptyList())
-                synchronized(lock) { outParts.clear() }
+                synchronized(lock) { outParts.clear(); outbox.clear() }
+                awaiting = ""
                 adapter()?.let { startScanning(it) }
             }
         }
@@ -584,7 +597,17 @@ class BlePeer(private val context: Context) {
         }
         if (decoded.entities.isNotEmpty()) onPeerEntities?.invoke(decoded.entities)
         if (decoded.wantList) sendLogList()
-        if (decoded.want.isNotBlank()) startSending(decoded.want)
+        if (decoded.want.isNotBlank()) {
+            // Packing a drive reads a whole session off disk and gzips it. Doing that on the
+            // GATT callback thread stalls the very link the drive is about to cross.
+            val wanted = decoded.want
+            val worker = ticker
+            if (worker != null) {
+                worker.execute { runCatching { startSending(wanted) } }
+            } else {
+                startSending(wanted)
+            }
+        }
         decoded.part?.let { takePart(it) }
         if (decoded.wifi.isNotEmpty() || decoded.ble.isNotEmpty() || fix != null) {
             onRemote?.invoke(decoded.wifi, decoded.ble, fix)
@@ -598,6 +621,7 @@ class BlePeer(private val context: Context) {
      */
     private fun tick() {
         if (!running) return
+        giveUpOnFetchIfSilent()
         if (outbox.isEmpty() && System.currentTimeMillis() - lastQueuedAt >= SEND_MS) {
             lastQueuedAt = System.currentTimeMillis()
             queueSnapshot()
@@ -618,6 +642,19 @@ class BlePeer(private val context: Context) {
             // A message counts as sent when its last chunk leaves.
             markSent()
         }
+    }
+
+    /**
+     * Says so when a drive this phone asked for never arrives.
+     *
+     * The link has no refusal of its own, so a request the other phone cannot answer used to
+     * leave this side saying "fetching" for ever - which reads exactly like a dead feature.
+     */
+    private fun giveUpOnFetchIfSilent() {
+        if (awaiting.isEmpty()) return
+        if (System.currentTimeMillis() - awaitingSince < FETCH_GAP_MS) return
+        awaiting = ""
+        _state.value = _state.value.copy(detail = "the other phone did not send that drive")
     }
 
     private fun queueSnapshot() {
@@ -661,7 +698,10 @@ class BlePeer(private val context: Context) {
         val frames = PeerFrames.split(bytes, payloadSize(), frameId.incrementAndGet() and 0xFF)
         if (frames.isEmpty()) return
         synchronized(lock) {
-            outbox.clear()
+            // A sweep replaces a sweep, never a request or a slice queued between the
+            // emptiness check that led here and this line: clearing the queue dropped a FETCH
+            // on the floor and left the other phone waiting for a request that never went out.
+            if (outbox.isNotEmpty()) return@synchronized
             outbox.addAll(frames)
         }
     }
@@ -708,6 +748,8 @@ class BlePeer(private val context: Context) {
                 want = logId,
             ),
         )
+        awaiting = logId
+        awaitingSince = System.currentTimeMillis()
         _state.value = _state.value.copy(detail = "fetching a drive from ${_state.value.peerName}")
     }
 
@@ -731,9 +773,18 @@ class BlePeer(private val context: Context) {
     }
 
     private fun pushPartIfDue() {
-        val next = synchronized(lock) { outParts.firstOrNull() } ?: return
         val now = System.currentTimeMillis()
-        if (now - lastPartAt < PART_GAP_MS) return
+        // One slice at a time, or the next is queued before the last has left: at the default
+        // MTU a slice is dozens of frames, so a whole drive was queued in a fraction of the
+        // time it took to send and the transfer looked like it had hung. See [PeerPace].
+        val ready = PeerPace.mayPushPart(
+            wireClear = synchronized(lock) { outbox.isEmpty() },
+            slicesLeft = synchronized(lock) { outParts.size },
+            sinceLastMs = now - lastPartAt,
+            gapMs = PART_GAP_MS,
+        )
+        if (!ready) return
+        val next = synchronized(lock) { outParts.firstOrNull() } ?: return
         val queued = queue(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_LOGS,
@@ -753,6 +804,8 @@ class BlePeer(private val context: Context) {
     /** Keeps the slices of a drive until the last one lands, then hands the JSON over. */
     private fun takePart(part: PeerProtocol.LogPart) {
         if (part.id.isBlank() || part.data.isEmpty()) return
+        // Slices are arriving, so the request is being answered however long it takes.
+        awaiting = ""
         if (part.total <= 0 || part.total > PeerLogs.MAX_PARTS || part.idx !in 0 until part.total) return
         val complete = synchronized(lock) {
             val total = inTotals[part.id]
@@ -770,10 +823,15 @@ class BlePeer(private val context: Context) {
             inTotals.remove(part.id)
             ordered
         } ?: return
-        val json = PeerLogs.unpack(complete) ?: return
+        val json = PeerLogs.unpack(complete) ?: run {
+            _state.value = _state.value.copy(detail = "a drive arrived damaged")
+            return
+        }
         val from = _state.value.peerName.ifBlank { "peer" }
-        onPeerLog?.invoke(json, from)
-        _state.value = _state.value.copy(detail = "received a drive from $from")
+        val kept = onPeerLog?.invoke(json, from) ?: false
+        _state.value = _state.value.copy(
+            detail = if (kept) "received a drive from $from" else "could not read the drive from $from",
+        )
     }
 
     /** Encodes one message into frames and appends them; false when it cannot be sent. */

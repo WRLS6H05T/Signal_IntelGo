@@ -467,7 +467,11 @@ class Container(context: Context) {
         }
         peer.onPeerLogs = { list -> peerLogs.value = list }
         peer.onPeerLog = { json, from ->
-            if (!sharingWithFriend()) wardrive.importSession(json, from)
+            // A drive that arrives is kept whatever this phone is set to share. Offering it was
+            // the other phone's decision and it made that on its own end; refusing it here - the
+            // guard that used to sit on this line - is why FETCH did nothing at all on a phone
+            // set to share with a friend, which is how a linked pair is usually set up.
+            wardrive.importSession(json, from)
         }
 
         // Reported so the other phone's card can say a drive is running there. This side never
