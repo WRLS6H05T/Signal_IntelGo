@@ -64,7 +64,13 @@ object PeerFrames {
 
         private val pending = HashMap<Int, Partial>()
 
-        /** Returns the complete message when [bytes] finished one, otherwise null. */
+        /**
+         * Returns the complete message when [bytes] finished one, otherwise null.
+         *
+         * Synchronized because a server and a client callback do not arrive on one thread, and
+         * one device clears this from its own thread while a frame is being added.
+         */
+        @Synchronized
         fun add(bytes: ByteArray): ByteArray? {
             val frame = parse(bytes) ?: return null
             val entry = pending[frame.id]
@@ -92,6 +98,9 @@ object PeerFrames {
             return out
         }
 
-        fun reset() = pending.clear()
+        @Synchronized
+        fun reset() {
+            pending.clear()
+        }
     }
 }

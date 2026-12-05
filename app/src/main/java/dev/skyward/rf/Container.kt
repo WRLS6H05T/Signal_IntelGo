@@ -18,6 +18,7 @@ import dev.skyward.rf.net.WeatherFeed
 import dev.skyward.rf.net.WigleApi
 import dev.skyward.rf.peer.BlePeer
 import dev.skyward.rf.peer.PeerIntel
+import dev.skyward.rf.peer.PeerOffer
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.scan.CellScanner
 import dev.skyward.rf.scan.RfScanner
@@ -468,10 +469,9 @@ class Container(context: Context) {
             // Then what other devices shared, newest first, so intel goes on to the next device
             // instead of stopping at the first one that hears about it. Keyed by layer and id:
             // an entity arriving back down the link is a row already held, not a second row.
-            val seen = HashSet<String>()
-            (own + peerIntel.newestFirst())
-                .filter { seen.add(it.key) }
-                .take(ENTITY_SHARE)
+            // Sampled across both, not own-first: a tablet with a table of its own used to spend
+            // every slot on it, so the phone's intel never reached the desk behind it.
+            PeerOffer.sample(own, peerIntel.newestFirst(), ENTITY_SHARE)
         }
         peer.onPeerEntities = { incoming ->
             peerEntities.value = peerIntel.merge(incoming, from = peer.state.value.peerName)

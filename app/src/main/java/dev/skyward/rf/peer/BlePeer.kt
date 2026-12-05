@@ -231,7 +231,13 @@ class BlePeer(private val context: Context) {
     private var awaiting = ""
     @Volatile
     private var awaitingSince = 0L
-    private val assembler = PeerFrames.Assembler()
+
+    /**
+     * Reassembly for a frame whose link is not known - a write from an address that has already
+     * gone. Every open link keeps its own ([PeerLink.assembler]); one for the whole phone mixed
+     * two links' frame ids, which are the same numbers on both.
+     */
+    private val orphanFrames = PeerFrames.Assembler()
 
     /** Guards the receive-side maps; each link guards its own queues. */
     private val lock = Any()
@@ -309,14 +315,17 @@ class BlePeer(private val context: Context) {
         runCatching { server?.close() }
         server = null
         peerAddress = null
-        links.forEach { it.clear() }
+        links.forEach {
+            it.clear()
+            it.assembler.reset()
+        }
         links.clear()
         peripherals.clear()
         synchronized(lock) {
             inParts.clear()
             inTotals.clear()
         }
-        assembler.reset()
+        orphanFrames.reset()
         onPeerLogs?.invoke(emptyList())
         _peerFix.value = null
         _state.value = State(detail = "off")
@@ -638,7 +647,9 @@ class BlePeer(private val context: Context) {
     // ---------------- data ----------------
 
     private fun ingest(bytes: ByteArray, link: PeerLink?) {
-        val message = assembler.add(bytes) ?: return
+        // This link's assembler. One for the whole phone spliced the frames of two centrals: every
+        // link numbers its first message 1, so the second message to finish was lost outright.
+        val message = (link?.assembler ?: orphanFrames).add(bytes) ?: return
         val decoded = PeerProtocol.decode(String(message, Charsets.UTF_8)) ?: return
         received++
         // Local copies: the message type is compiled in :shared now, and a smart cast does not
@@ -648,7 +659,9 @@ class BlePeer(private val context: Context) {
         val fix = if (fixLat != null && fixLon != null) LatLon(fixLat, fixLon) else null
         if (fix != null) _peerFix.value = fix
         _state.value = _state.value.copy(
-            peerName = decoded.name.ifBlank { decoded.id },
+            // A request carries no name - the desk only listens, and does not speak for itself -
+            // and taking its blank one cleared the name on the card for every other link too.
+            peerName = decoded.name.ifBlank { decoded.id }.ifBlank { _state.value.peerName },
             received = received,
             peerEntities = decoded.entities.size,
             peerEntityTotal = if (decoded.entityTotal > 0) decoded.entityTotal else decoded.entities.size,
@@ -841,7 +854,10 @@ class BlePeer(private val context: Context) {
     /** Packs the requested drive and queues it a slice at a time, on the link that asked. */
     private fun startSending(logId: String, link: PeerLink) {
         val json = logSource?.invoke(logId) ?: return
-        val parts = PeerLogs.pack(json)
+        // Cut to this link's budget rather than to a constant: a 1 200-character slice is larger
+        // than the whole cap on a link at the default MTU, so the first one was refused and the
+        // transfer gave up before a byte of the drive crossed.
+        val parts = PeerLogs.pack(json, PeerLogs.chars(link.cap))
         if (parts.isEmpty()) return
         if (parts.size > PeerLogs.MAX_PARTS) {
             // Honest refusal: half a drive would look like a complete one on the other side.

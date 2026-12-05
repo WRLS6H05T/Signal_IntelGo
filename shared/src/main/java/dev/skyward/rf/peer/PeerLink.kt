@@ -53,6 +53,16 @@ class PeerLink(val address: String, val central: Boolean) {
     private val frames = AtomicInteger(0)
     private val lock = Any()
 
+    /**
+     * Reassembly for the frames arriving on this link.
+     *
+     * One assembler served every link, and every link numbers its first message 1: a tablet with
+     * a phone and a desk on two centrals put the same frame id in the same map, and whichever of
+     * the two messages lost each sequence slot was dropped whole. Both ends still reported a live
+     * link, and the link that lost read as a device that had nothing to offer.
+     */
+    val assembler = PeerFrames.Assembler()
+
     private var failStreak = 0
 
     /** The largest message worth encoding for this link, and the frame payload it implies. */

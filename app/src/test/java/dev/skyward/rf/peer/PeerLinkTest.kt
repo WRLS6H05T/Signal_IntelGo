@@ -59,7 +59,7 @@ class PeerLinkTest {
 
     @Test
     fun `the cap follows the link, so a busy sweep fits one and not the other`() {
-        val narrow = PeerLink("aa", central = false).apply { mtu = 23 }   // cap 950
+        val narrow = PeerLink("aa", central = false).apply { mtu = 23 }   // cap 800
         val wide = PeerLink("bb", central = true).apply { mtu = 517 }     // cap 4 800
         val busy = sweep(items = 14)                                     // about 1.3 kB
 
@@ -125,6 +125,76 @@ class PeerLinkTest {
         val decoded = PeerProtocol.decode(String(back, Charsets.UTF_8))
         assertEquals("the queued message is still the request", true, decoded?.wantList)
         assertTrue("and it carries no sweep", decoded?.wifi.isNullOrEmpty())
+    }
+
+    private fun named(name: String) = PeerProtocol.Message(
+        kind = PeerProtocol.KIND_SKY,
+        id = "abc123",
+        name = name,
+        at = 1_700_000_000_000L,
+        wifi = (1..4).map {
+            PeerProtocol.Ap(
+                id = String.format(Locale.US, "aa:bb:cc:dd:ee:%02d", it),
+                name = "Net $it",
+                rssi = -50 - it,
+                ch = 6,
+            )
+        },
+    )
+
+    /**
+     * What one assembler did with two links sending at once.
+     *
+     * Every link numbers its first message 1, so both streams landed on the same id in the one
+     * assembler a phone used to have. Each sequence slot went to whichever frame arrived first and
+     * the other message was lost whole - while both links reported a live connection, which is
+     * exactly a peer that is linked and has nothing to say.
+     */
+    @Test
+    fun `one assembler loses a message two links are sending at once`() {
+        val phone = PeerLink("phone", central = true).apply { mtu = 23 }
+        val desk = PeerLink("desk", central = false).apply { mtu = 23 }
+        // Equal-length names, so both messages cut into the same number of frames.
+        assertTrue(phone.offer(named("Pixel1")))
+        assertTrue(desk.offer(named("Desk11")))
+        val a = drain(phone)
+        val b = drain(desk)
+        assertEquals("both messages cost the same frames", a.size, b.size)
+        assertTrue("the messages span more than one frame", a.size > 1)
+
+        val shared = PeerFrames.Assembler()
+        var finished = 0
+        for (i in a.indices) {
+            if (shared.add(a[i]) != null) finished++
+            if (shared.add(b[i]) != null) finished++
+        }
+        assertEquals("one of the two messages is lost", 1, finished)
+    }
+
+    @Test
+    fun `each link reassembles its own message`() {
+        val phone = PeerLink("phone", central = true).apply { mtu = 23 }
+        val desk = PeerLink("desk", central = false).apply { mtu = 23 }
+        assertTrue(phone.offer(named("Pixel1")))
+        assertTrue(desk.offer(named("Desk11")))
+        val a = drain(phone)
+        val b = drain(desk)
+
+        val names = HashMap<String, String>()
+        for (i in 0 until maxOf(a.size, b.size)) {
+            a.getOrNull(i)?.let { frame ->
+                phone.assembler.add(frame)?.let {
+                    names["phone"] = PeerProtocol.decode(String(it, Charsets.UTF_8))?.name.orEmpty()
+                }
+            }
+            b.getOrNull(i)?.let { frame ->
+                desk.assembler.add(frame)?.let {
+                    names["desk"] = PeerProtocol.decode(String(it, Charsets.UTF_8))?.name.orEmpty()
+                }
+            }
+        }
+        assertEquals("Pixel1", names["phone"])
+        assertEquals("Desk11", names["desk"])
     }
 
     @Test
