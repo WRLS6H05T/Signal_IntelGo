@@ -105,12 +105,18 @@ jobs:
       - name: Build the repository index
         run: |
           set -o pipefail
+          # Everything this step prints goes to the file the failure step reads: a job log needs a
+          # token to open, an annotation does not, so the reason has to travel in the annotation.
+          exec > >(tee "$RUNNER_TEMP/fdroid.log") 2>&1
+          set -x
           cd fdroid
+          # repo/ is generated and gitignored, so a fresh checkout has no directory to copy into.
+          mkdir -p repo
           sed -i "s#^repo_url:.*#repo_url: ${{ steps.pages.outputs.repo_url }}#" config.yml
           sed -i "s#^sdk_path:.*#sdk_path: ${ANDROID_HOME}#" config.yml
           grep -E '^(repo_url|sdk_path):' config.yml
           cp ../app/build/outputs/apk/debug/app-debug.apk repo/
-          fdroid update --verbose 2>&1 | tee "$RUNNER_TEMP/fdroid.log"
+          fdroid update --verbose
           # The client fetches this file first; a deploy without it is a repo that cannot be added.
           test -f repo/index-v1.jar
           ls -l repo
