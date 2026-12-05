@@ -5,13 +5,14 @@ import dev.skyward.rf.wardrive.WardriveSession
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 /**
  * What a cable pull can be proved to do on a machine with no phone on it: read the layout the phone
- * writes, and hand it to the same store the Bluetooth path uses.
+ * writes, hand it to the same store the Bluetooth path uses, and say what adb actually said.
  */
 class UsbImportTest {
 
@@ -31,6 +32,8 @@ class UsbImportTest {
             bleDevices = 4,
         ),
     )
+
+    private fun importer(home: File) = UsbImport(DeskDrives(home), home)
 
     @Test
     fun `an export folder pulled off a phone is imported, twice without duplicating`() {
@@ -58,5 +61,43 @@ class UsbImportTest {
         val empty = File(home, "empty").apply { mkdirs() }
         File(empty, "notes.txt").writeText("nothing here")
         assertEquals(0, importer.importFolder(empty))
+    }
+
+    /**
+     * A handset whose debugging prompt was never accepted says `unauthorized`, and that used to be
+     * filtered away with the rest, so the desk said "no phone attached" to a phone on the cable.
+     */
+    @Test
+    fun `adb devices keeps the state, including a phone that was never authorized`() {
+        val out = "List of devices attached\r\n" +
+            "R58M12ABCDE\tdevice\r\n" +
+            "ZY22KLMNOP\tunauthorized\r\n" +
+            "emulator-5554\toffline\r\n" +
+            "\r\n"
+        val devices = importer(Files.createTempDirectory("usb-states").toFile()).parseDevices(out)
+        assertEquals(listOf("R58M12ABCDE", "ZY22KLMNOP", "emulator-5554"), devices.map { it.serial })
+        assertEquals(listOf("device", "unauthorized", "offline"), devices.map { it.state })
+    }
+
+    @Test
+    fun `the long listing still reads serial and state, and notices are dropped`() {
+        val out = "* daemon not running; starting now at tcp:5037\r\n" +
+            "* daemon started successfully\r\n" +
+            "List of devices attached\r\n" +
+            "R58M12ABCDE\tdevice product:beyond1 model:SM_G973F device:beyond1 transport_id:3\r\n"
+        val devices = importer(Files.createTempDirectory("usb-long").toFile()).parseDevices(out)
+        assertEquals(1, devices.size)
+        assertEquals("R58M12ABCDE", devices[0].serial)
+        assertEquals("device", devices[0].state)
+    }
+
+    /** adb's reason, not a cheerful "nothing to import", is what the Setup card repeats. */
+    @Test
+    fun `a failed pull repeats adb's own last line`() {
+        val out = "adb: error: failed to stat remote object " +
+            "'/sdcard/Android/data/dev.skyward.rf/files/SignalIntelGo': Permission denied\r\n"
+        val complaint = importer(Files.createTempDirectory("usb-say").toFile()).complaintOf(out)
+        assertTrue(complaint.startsWith("error: failed to stat"))
+        assertTrue(complaint.endsWith("Permission denied"))
     }
 }

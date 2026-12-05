@@ -16,6 +16,11 @@ import java.util.concurrent.TimeUnit
  *
  * Importing is idempotent: each session is written under its own id, so pulling twice leaves one
  * file per drive rather than duplicates.
+ *
+ * What the phone says is repeated back rather than smoothed over. A handset whose USB debugging
+ * prompt was never accepted reports `unauthorized`, and adb's own line is what names a permission
+ * problem, so the card can say "accept the prompt on the handset" instead of "no phone attached" -
+ * which is what sent the operator looking at the cable.
  */
 class UsbImport(private val drives: DeskDrives, home: File) {
 
@@ -31,23 +36,42 @@ class UsbImport(private val drives: DeskDrives, home: File) {
         val at: Long = 0L,
     )
 
+    /** One line of `adb devices`: the serial, and the state adb reports for it. */
+    data class Device(val serial: String, val state: String)
+
     private companion object {
         const val PACKAGE = "dev.skyward.rf"
         const val REMOTE = "/sdcard/Android/data/$PACKAGE/files/SignalIntelGo"
         const val TIMEOUT_S = 25L
+
+        /** The states `adb devices` prints after the serial; anything else is a notice line. */
+        val STATES = setOf(
+            "device", "unauthorized", "offline", "recovery", "bootloader", "sideload", "rescue", "no",
+        )
     }
 
     /** The adb binary: the SDK's copy first, then whatever PATH offers. */
     fun adb(): File? {
+        // The SDK ships a Windows exe and a bare binary everywhere else, and a desk packaged for
+        // a Mac or a Linux box was told "no adb on this machine" with adb sitting on PATH.
+        val exe = if (System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+            "adb.exe"
+        } else {
+            "adb"
+        }
         val home = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
         val candidates = buildList {
-            if (!home.isNullOrBlank()) add(File(home, "platform-tools/adb.exe"))
+            if (!home.isNullOrBlank()) {
+                add(File(home, "platform-tools/$exe"))
+                add(File(home, "$exe"))
+            }
             val local = System.getenv("LOCALAPPDATA")
-            if (!local.isNullOrBlank()) add(File(local, "Android/Sdk/platform-tools/adb.exe"))
+            if (!local.isNullOrBlank()) add(File(local, "Android/Sdk/platform-tools/$exe"))
         }
         candidates.firstOrNull { it.isFile }?.let { return it }
         val onPath = System.getenv("PATH").orEmpty().split(File.pathSeparator)
-            .map { File(it, "adb.exe") }
+            .filter { it.isNotBlank() }
+            .map { File(it, exe) }
             .firstOrNull { it.isFile }
         return onPath
     }
@@ -72,50 +96,125 @@ class UsbImport(private val drives: DeskDrives, home: File) {
         return imported
     }
 
+    /**
+     * Parses `adb devices`.
+     *
+     * The state is kept rather than filtered away on the spot: a phone that is plugged in but has
+     * never had its debugging prompt accepted says `unauthorized`, and calling that "no phone
+     * attached" is a lie the operator cannot act on.
+     */
+    fun parseDevices(out: String): List<Device> = out.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("List of devices") && !it.startsWith("*") }
+        .mapNotNull { line ->
+            val parts = line.split(Regex("\\s+"))
+            val state = parts.firstOrNull { it in STATES } ?: return@mapNotNull null
+            Device(parts.first(), state)
+        }
+        .toList()
+
+    /** Every device adb admits to, whatever state it is in. */
+    fun deviceStates(adb: File): List<Device> = parseDevices(run(adb, "devices").orEmpty())
+
     /** `adb devices -l`, counting only devices that are actually ready. */
-    fun devices(adb: File): List<String> {
-        val out = run(adb, "devices") ?: return emptyList()
-        return out.lineSequence()
-            .drop(1)
-            .filter { it.contains("\tdevice") || it.endsWith(" device") }
-            .map { it.substringBefore('\t').substringBefore(' ') }
-            .filter { it.isNotBlank() }
-            .toList()
-    }
+    fun devices(adb: File): List<String> =
+        deviceStates(adb).filter { it.state == "device" }.map { it.serial }
 
     /** One pass: find a device, pull its export folder into a scrape directory, import it. */
     fun pull(adb: File): State {
-        val serials = devices(adb)
+        val seen = deviceStates(adb)
+        val serials = seen.filter { it.state == "device" }.map { it.serial }
         if (serials.isEmpty()) {
-            return State(adb = adb.path, devices = 0, note = "no phone attached")
+            return State(adb = adb.path, devices = 0, note = whyNoDevice(seen))
         }
-        var total = 0
+        val before = drives.list().map { it.id }.toSet()
+        var complaint = ""
         for (serial in serials) {
+            // Every pull starts from an empty scrape folder. A file left by the last attempt
+            // would otherwise be imported again and counted as if it had just been pulled, which
+            // is what made "imported 12 drive(s)" appear every fifteen seconds for ever.
+            scratch.deleteRecursively()
             scratch.mkdirs()
             // Pulled into the scrape folder, then read from there: a failed pull leaves the files
             // already imported on the desk untouched.
-            run(adb, "-s", serial, "pull", REMOTE, scratch.path)
-            total += importFolder(File(scratch, "SignalIntelGo"))
-            total += importFolder(scratch)
+            val out = run(adb, "-s", serial, "pull", REMOTE, scratch.path)
+            if (out == null) {
+                complaint = "adb did not answer · replug the phone"
+                continue
+            }
+            val pulled = File(scratch, "SignalIntelGo")
+            if (!pulled.isDirectory) {
+                // adb's own words. "Nothing to import yet" printed over "Permission denied" is
+                // what made a working cable read as a broken one.
+                complaint = complaintOf(out)
+                continue
+            }
+            importFolder(pulled)
         }
+        val after = drives.list()
+        val added = after.count { it.id !in before }
         return State(
             adb = adb.path,
             devices = serials.size,
-            imported = total,
-            note = if (total == 0) "phone attached · nothing to import yet" else "imported $total drive(s)",
+            imported = added,
+            note = when {
+                added > 0 -> "imported $added new drive(s) · ${after.size} on the desk"
+                complaint.isNotBlank() -> complaint
+                after.isEmpty() -> "phone attached · it has no drives to give yet"
+                else -> "${after.size} drive(s) on the desk · nothing new"
+            },
             at = System.currentTimeMillis(),
         )
     }
 
-    private fun run(adb: File, vararg args: String): String? = runCatching {
-        val process = ProcessBuilder(adb.path, *args)
-            .redirectErrorStream(true)
-            .start()
-        val text = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(TIMEOUT_S, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            return@runCatching null
+    /** Why a plugged-in phone is not usable, in the words the operator can act on. */
+    private fun whyNoDevice(seen: List<Device>): String = when {
+        seen.isEmpty() -> "no phone attached"
+        seen.any { it.state == "unauthorized" } ->
+            "phone attached · accept the USB debugging prompt on the handset"
+        seen.any { it.state == "offline" } -> "phone attached but offline · replug the cable"
+        seen.any { it.state == "no" } -> "phone attached but not permitted · add it to udev/plugdev"
+        else -> "phone attached as " + seen.joinToString(", ") { "${it.serial} ${it.state}" }
+    }
+
+    /** adb's last line, which is its reason. */
+    internal fun complaintOf(out: String): String =
+        out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+            ?.removePrefix("adb: ")
+            ?.take(140)
+            ?: "adb gave no reason"
+
+    /**
+     * Runs adb and returns what it printed.
+     *
+     * The output is drained on its own thread: reading the stream to the end blocks until the
+     * process exits, so the timeout waiting behind it could never fire. A device that went away
+     * mid-pull, or adb waiting on a handset that never answers, held the pull coroutine for ever
+     * and the USB card simply stopped updating.
+     */
+    private fun run(adb: File, vararg args: String): String? {
+        val process = runCatching {
+            ProcessBuilder(adb.path, *args).redirectErrorStream(true).start()
+        }.getOrNull() ?: return null
+        val text = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(text) { text.append(line).append('\n') }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "adb-reader"
         }
-        text
-    }.getOrNull()
+        runCatching { reader.start() }
+        val finished = runCatching { process.waitFor(TIMEOUT_S, TimeUnit.SECONDS) }.getOrDefault(false)
+        if (!finished) {
+            runCatching { process.destroyForcibly() }
+            runCatching { reader.interrupt() }
+            return null
+        }
+        runCatching { reader.join(2_000) }
+        return synchronized(text) { text.toString() }
+    }
 }
