@@ -249,6 +249,11 @@ its own glyph and switches its layer when clicked.
 ./gradlew :desktop:createDistributable   # a runnable bundle in desktop/build/compose/binaries/main/app
 ```
 
+Building the desk fetches one dependency that is not MIT: the BLE peer link is
+`org.simpleble:simplejavable`, under BUSL-1.1 - free for non-commercial use, each release
+becoming GPL-3.0 four years after it ships. That licence covers the desk build alone: the
+Android APK, and so the F-Droid listing, links none of it.
+
 | Panel | What it does |
 | --- | --- |
 | **INTEL** | the layer switches, opened from the header over the rail: `SAT`, `AIR`, `UAV`, `MESH`, `ESP`, `WIFI`, `BLE`, live and logged counts, the feed's own status line, and the globe spin |
