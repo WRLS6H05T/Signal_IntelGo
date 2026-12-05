@@ -4,6 +4,7 @@ import dev.skyward.rf.core.FileStore
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.DeskDrives
+import dev.skyward.rf.peer.PeerBudget
 import dev.skyward.rf.peer.PeerFrames
 import dev.skyward.rf.peer.PeerIntel
 import dev.skyward.rf.peer.PeerLogs
@@ -36,7 +37,8 @@ import java.io.File
  *  - the binding exposes a peripheral's address, RSSI and manufacturer data, but not the service
  *    UUIDs it advertises, so the phone cannot be picked out of a scan. Each candidate is therefore
  *    connected and its GATT table read; a device whose table does not hold the peer service is
- *    dropped and not probed again for two minutes.
+ *    left alone for half a minute and then looked at again, because one reading of a table taken
+ *    the instant the link comes up is evidence, not a verdict.
  *  - connecting is slow, so one round probes a handful of the strongest signals rather than every
  *    peripheral in range. A desk in a room full of BLE would otherwise spend all its time dialling
  *    other people's headphones.
@@ -88,8 +90,13 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         /** Below this a candidate is another room's device, not a phone on the desk. */
         const val RSSI_FLOOR = -88
 
-        /** Peripherals probed per round: each probe is a full connect and service discovery. */
-        const val PROBES = 6
+        /**
+         * Peripherals probed per round: each probe is a full connect and service discovery.
+         *
+         * Six of the strongest is not many in a room with a TV, a watch and a headset in it, and
+         * the tablet three feet away can be seventh. Ten probes still finish in the scan window.
+         */
+        const val PROBES = 10
 
         /** How often what the link shared is written out; the notify callback never touches disk. */
         const val SAVE_MS = 15_000L
@@ -194,18 +201,23 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
      *
      * The phone reads this characteristic through the same frame assembler it feeds its own
      * notifications into, so a request longer than the MTU has to be cut the same way the sweeps
-     * are. The negotiated MTU is used when the stack reports one, with the 23-byte default as the
-     * floor.
+     * are - and the frame size comes from [PeerBudget], the arithmetic the phone frames its own
+     * writes with. A frame has to fit one write, header included.
      */
     private fun send(message: PeerProtocol.Message) {
         val peripheral = link ?: return
         val payload = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
-        val chunk = (peripheral.mtu - 3).coerceIn(20, 512)
-        val id = sendId++ and 0xFF
+        // The body, not the frame. A write carries MTU-3 bytes *including* the four-byte frame
+        // header, and sizing this from the MTU alone put three bytes on every write: the phone
+        // truncates it, both stacks report success, and the request is never read.
+        val chunk = PeerBudget.payload(peripheral.mtu)
+        val frames = PeerFrames.split(payload, chunk, sendId++ and 0xFF)
+        if (frames.isEmpty()) {
+            _state.value = _state.value.copy(note = "that request is too large to send")
+            return
+        }
         runCatching {
-            PeerFrames.split(payload, chunk, id).forEach { frame ->
-                peripheral.writeRequest(SERVICE, DOWN, frame)
-            }
+            frames.forEach { frame -> peripheral.writeRequest(SERVICE, DOWN, frame) }
         }.onFailure {
             _state.value = _state.value.copy(note = "write refused · ${it.message ?: "link busy"}")
         }
@@ -273,7 +285,11 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         }.getOrDefault(false)
         if (!ours) {
             runCatching { peripheral.disconnect() }
-            skipUntil[peripheral.identifier] = System.currentTimeMillis() + 120_000
+            // Half a minute, not two. The table is read the instant the link comes up, and a
+            // device that has only just started advertising may not have registered its service
+            // yet: the first read says "stranger", the next one after it settles says "ours".
+            // Two minutes of being invisible is long enough to conclude the desk cannot see it.
+            skipUntil[peripheral.identifier] = System.currentTimeMillis() + 30_000
             return false
         }
 

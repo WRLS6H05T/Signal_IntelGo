@@ -24,8 +24,21 @@ object PeerBudget {
      */
     const val FRAMES = 50
 
-    /** Body bytes per frame for a link with this MTU; the four-byte frame header comes off. */
-    fun payload(mtu: Int): Int = (mtu - 4).coerceIn(16, 240)
+    /**
+     * Body bytes per frame for a link with this MTU.
+     *
+     * A GATT write or notification carries an ATT PDU of at most the MTU, and the PDU names its
+     * operation and attribute handle before the value: three bytes, whatever the transport. The
+     * value is what a frame is, and a frame is [PeerFrames.HEADER] bytes of header plus the body,
+     * so the body is `mtu - 3 - HEADER`.
+     *
+     * This used to be `mtu - HEADER`, which is three bytes too many: at the default MTU of 23 the
+     * frames came out 23 bytes long for a write that can carry 20, and neither stack reports that
+     * as an error - the write is accepted and the far end truncates or drops it. Every read of the
+     * link then found nothing, on any link below an MTU of 247, and looked exactly like a radio
+     * that hears no one.
+     */
+    fun payload(mtu: Int): Int = (mtu - 3 - PeerFrames.HEADER).coerceIn(16, 240)
 
     /** The largest message worth queuing for a link with this MTU. */
     fun cap(mtu: Int): Int = minOf(CAP, payload(mtu) * FRAMES)

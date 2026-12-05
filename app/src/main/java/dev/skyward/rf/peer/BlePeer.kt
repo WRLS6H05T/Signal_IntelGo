@@ -27,47 +27,56 @@ import dev.skyward.rf.core.LatLon
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * A second phone, linked over Bluetooth Low Energy.
+ * The devices this one is linked to over Bluetooth Low Energy.
  *
- * Both phones advertise the same service and both scan for it, so either one finds the other
- * first. To keep one link instead of two crossed ones, only the phone with the smaller id dials;
- * the other stays connectable and accepts. One GATT connection then carries both directions:
- * the central writes to [DOWN] and the peripheral notifies on [UP].
+ * Every device advertises the same service and scans for it, so either one finds the other first.
+ * To keep one link instead of two crossed ones, only the device with the smaller id dials; the
+ * other stays connectable and accepts. One GATT connection then carries both directions: the
+ * central writes to [DOWN] and the peripheral notifies on [UP].
+ *
+ * A device can be both at once, and in a chain of three it is: a tablet linked to a phone and
+ * serving a desk has two centrals on one radio. Android's GATT server takes several centrals, so
+ * the server keeps advertising while it is linked and every subscriber is notified. Each link has
+ * its own send side ([PeerLink]) - its own queue, its own negotiated MTU, its own drive transfer -
+ * because the two ends of a chain do not negotiate the same MTU and one link's stalls used to
+ * cancel the other's transfer.
  *
  * While linked, each side keeps scanning Wi-Fi and BLE with the app's normal scanners and sends
- * what it holds every few seconds. So the link is a second radio, not a replacement: a phone
+ * what it holds every few seconds. So the link is a second radio, not a replacement: a device
  * paired with another still wardrives on its own, and each side ends up with both sets of
  * observations.
  *
  * What crosses the link is data and only data: observations, fixes, board intel, logged entities
- * and recorded drives, plus the bare facts a card needs to describe the other phone. No command
- * travels, so neither phone can start, stop, reconfigure or speak for the other, and no role is
+ * and recorded drives, plus the bare facts a card needs to describe the other device. No command
+ * travels, so neither side can start, stop, reconfigure or speak for the other, and no role is
  * handed out - each screen shows what its own user chose.
  *
  * BLE is a narrow pipe - twenty bytes per write until the MTU is negotiated - so messages are
- * chunked ([PeerFrames]) and capped in size. A sweep that does not fit is dropped whole rather
- * than sent truncated; the next one is a few seconds away.
+ * chunked ([PeerFrames]) and trimmed to the link's budget ([PeerSnapshot]).
  */
 class BlePeer(private val context: Context) {
 
     companion object {
         val SERVICE: UUID = UUID.fromString("7a1f5e10-3c6b-4a2e-9f1d-5b8c2d4e6f70")
 
-        /** Peripheral to central: notifications carrying this phone's sweeps. */
+        /** Peripheral to central: notifications carrying this device's sweeps. */
         val UP: UUID = UUID.fromString("7a1f5e11-3c6b-4a2e-9f1d-5b8c2d4e6f70")
 
-        /** Central to peripheral: writes carrying the other phone's sweeps. */
+        /** Central to peripheral: writes carrying the other device's sweeps. */
         val DOWN: UUID = UUID.fromString("7a1f5e12-3c6b-4a2e-9f1d-5b8c2d4e6f70")
 
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private const val SEND_MS = 5_000L
         private const val TICK_MS = 40L
+
         /**
          * Items per radio in one snapshot.
          *
@@ -95,7 +104,7 @@ class BlePeer(private val context: Context) {
         private const val ENTITY_ITEMS = 8
     }
 
-    /** What this device offers the other one. */
+    /** What this device offers the others. */
     data class Snapshot(
         val fix: LatLon?,
         val sats: Int,
@@ -120,12 +129,12 @@ class BlePeer(private val context: Context) {
         val scanning: Boolean = false,
         val connected: Boolean = false,
         val peerName: String = "",
-        /** How many entities the other phone has logged, and how many arrived last time. */
+        /** How many entities the other device has logged, and how many arrived last time. */
         val peerEntities: Int = 0,
         val peerEntityTotal: Int = 0,
         val peerWifiTotal: Int = 0,
         val peerBleTotal: Int = 0,
-        /** The other phone's own answer to whether it is using GPS and cellular. */
+        /** The other device's own answer to whether it is using GPS and cellular. */
         val peerGps: Boolean = false,
         val peerCell: Boolean = false,
         val detail: String = "off",
@@ -133,10 +142,12 @@ class BlePeer(private val context: Context) {
         val received: Int = 0,
         val peerWifi: Int = 0,
         val peerBle: Int = 0,
-        /** The other phone's ESP32 intel, and whether it is recording a drive right now. */
+        /** The other device's ESP32 intel, and whether it is recording a drive right now. */
         val peerBoardWifi: Int = 0,
         val peerBoardBle: Int = 0,
         val peerRecording: Boolean = false,
+        /** How many links are open: three devices make a chain, not a pair. */
+        val links: Int = 0,
     )
 
     private val id: String = UUID.randomUUID().toString().replace("-", "").take(6)
@@ -162,15 +173,15 @@ class BlePeer(private val context: Context) {
     @Volatile
     var logSource: ((String) -> String?)? = null
 
-    /** The other phone's list, and a drive it has finished sending. */
+    /** The other device's list, and a drive it has finished sending. */
     @Volatile
     var onPeerLogs: ((List<PeerProtocol.LogInfo>) -> Unit)? = null
 
-    /** Called with a whole drive and the phone it came from; true when it was kept. */
+    /** Called with a whole drive and the device it came from; true when it was kept. */
     @Volatile
     var onPeerLog: ((String, String) -> Boolean)? = null
 
-    /** The other phone's board intel, so a cable on one phone is a radio on both. */
+    /** The other device's board intel, so a cable on one phone is a radio on both. */
     @Volatile
     var onPeerBoard: ((List<PeerProtocol.Ap>, List<PeerProtocol.Device>) -> Unit)? = null
 
@@ -182,7 +193,7 @@ class BlePeer(private val context: Context) {
     @Volatile
     var entityProvider: (() -> List<PeerProtocol.Entity>)? = null
 
-    /** The other phone's logged entities, as they arrive. */
+    /** The other device's logged entities, as they arrive. */
     @Volatile
     var onPeerEntities: ((List<PeerProtocol.Entity>) -> Unit)? = null
 
@@ -190,32 +201,30 @@ class BlePeer(private val context: Context) {
     private var running = false
 
     @Volatile
-    private var mtuSize = 23
-
-    @Volatile
     private var sent = 0
 
     @Volatile
     private var received = 0
 
-    @Volatile
-    private var transmitting = false
-
-    /** Consecutive writes the far end has refused; see the tick below. */
-    @Volatile
-    private var failStreak = 0
-
     private val frameId = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** Drive parts waiting for the pipe, and the slices of a drive arriving. */
-    private val outParts = ArrayDeque<PeerProtocol.LogPart>()
+    /**
+     * Every open link, one send side each.
+     *
+     * One outbox, one MTU and one subscriber slot used to serve the whole phone. That is right for
+     * exactly two devices and comes apart at three: the second central's notification descriptor
+     * replaced the first's, so the phone stopped being notified the moment the desk subscribed,
+     * and both ends still reported a live link.
+     */
+    private val links = CopyOnWriteArrayList<PeerLink>()
 
+    /** The server's device per link address, so a notification can name one subscriber. */
+    private val peripherals = ConcurrentHashMap<String, BluetoothDevice>()
+
+    /** The slices of a drive arriving, keyed by drive id. */
     private val inParts = HashMap<String, HashMap<Int, String>>()
 
     private val inTotals = HashMap<String, Int>()
-
-    @Volatile
-    private var lastPartAt = 0L
 
     /** The drive this phone asked for, and when: a request nothing answers gets said, not hung. */
     @Volatile
@@ -223,18 +232,14 @@ class BlePeer(private val context: Context) {
     @Volatile
     private var awaitingSince = 0L
     private val assembler = PeerFrames.Assembler()
-    private val outbox = ArrayDeque<ByteArray>()
+
+    /** Guards the receive-side maps; each link guards its own queues. */
     private val lock = Any()
+
     @Volatile
     private var ticker: ScheduledExecutorService? = null
 
     private var server: BluetoothGattServer? = null
-
-    @Volatile
-    private var connection: BluetoothDevice? = null
-
-    @Volatile
-    private var subscription: BluetoothDevice? = null
 
     @Volatile
     private var gatt: BluetoothGatt? = null
@@ -244,9 +249,6 @@ class BlePeer(private val context: Context) {
 
     private var advertiserStarted = false
     private var scanningStarted = false
-
-    @Volatile
-    private var lastQueuedAt = 0L
 
     fun isRunning(): Boolean = running
 
@@ -306,16 +308,14 @@ class BlePeer(private val context: Context) {
         runCatching { server?.clearServices() }
         runCatching { server?.close() }
         server = null
-        connection = null
-        subscription = null
         peerAddress = null
+        links.forEach { it.clear() }
+        links.clear()
+        peripherals.clear()
         synchronized(lock) {
-            outbox.clear()
-            outParts.clear()
             inParts.clear()
             inTotals.clear()
         }
-        lastPartAt = 0L
         assembler.reset()
         onPeerLogs?.invoke(emptyList())
         _peerFix.value = null
@@ -353,7 +353,14 @@ class BlePeer(private val context: Context) {
         )
         service.addCharacteristic(up)
         service.addCharacteristic(down)
-        runCatching { s.addService(service) }
+        // addService only starts the registration; onServiceAdded is what says it landed. A
+        // central that connects in between reads a table without the service, writes this device
+        // off as "not one of ours" and does not look again, which from the outside is a device
+        // that advertises the link and refuses every attempt to use it.
+        val started = runCatching { s.addService(service) }.getOrDefault(false)
+        if (!started) {
+            _state.value = _state.value.copy(detail = "cannot publish the link service")
+        }
         server = s
     }
 
@@ -366,7 +373,7 @@ class BlePeer(private val context: Context) {
             .setTimeout(0)
             .build()
         val data = AdvertiseData.Builder()
-            // Service data alone carries both the service UUID and this phone's id: a 128-bit
+            // Service data alone carries both the service UUID and this device's id: a 128-bit
             // UUID plus a separate UUID field would overrun the 31-byte advertisement and the
             // stack rejects the whole thing instead of trimming it.
             .addServiceData(ParcelUuid(SERVICE), id.toByteArray())
@@ -394,35 +401,43 @@ class BlePeer(private val context: Context) {
     }
 
     private val serverCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            if (status != BluetoothGatt.GATT_SUCCESS || service?.uuid != SERVICE) {
+                // Silent until now: the app advertised a link it could not serve, and every
+                // central that connected wrote it off as a stranger.
+                _state.value = _state.value.copy(detail = "link service not registered ($status)")
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
+            val address = runCatching { device?.address }.getOrNull() ?: return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                connection = device
-                stopAdvertising()
+                val link = linkFor(address) ?: PeerLink(address, central = false).also {
+                    it.name = runCatching { device?.name }.getOrNull().orEmpty()
+                    links.add(it)
+                }
+                if (device != null) peripherals[address] = device
+                // Advertising is left running. A second central - a desk - has to be able to find
+                // this device while it is serving the first, which is exactly what a chain needs;
+                // stopping it here is what made a linked tablet invisible to the desk.
                 _state.value = _state.value.copy(
                     connected = true,
-                    peerName = runCatching { device?.name }.getOrNull() ?: "BLE peer",
+                    links = links.size,
+                    peerName = linkName(),
                     detail = "linked",
                 )
-                // Both ends offer their drives straight away; the lists are small.
-                sendLogList()
+                sendLogList(link)
             } else {
-                connection = null
-                subscription = null
-                _state.value = _state.value.copy(
-                    connected = false,
-                    peerName = "",
-                    peerWifi = 0,
-                    peerBle = 0,
-                    peerWifiTotal = 0,
-                    peerBleTotal = 0,
-                    peerGps = false,
-                    peerCell = false,
-                    detail = if (running) "waiting for the other device" else "off",
-                )
-                onPeerLogs?.invoke(emptyList())
-                synchronized(lock) { outParts.clear(); outbox.clear() }
-                awaiting = ""
-                if (running) adapter()?.let { startAdvertising(it) }
+                val link = linkFor(address)
+                if (link != null && !link.central) {
+                    links.remove(link)
+                    peripherals.remove(address)
+                }
+                // Only this link's queues. Clearing every queue here cancelled a drive transfer
+                // that was still running on the other link, which then waited for slices that
+                // would never arrive.
+                link?.clear()
+                if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
             }
         }
 
@@ -435,8 +450,14 @@ class BlePeer(private val context: Context) {
             offset: Int,
             value: ByteArray?,
         ) {
-            if (descriptor?.uuid == CCCD) {
-                subscription = if (value?.any { it.toInt() != 0 } == true) device else null
+            val address = runCatching { device?.address }.getOrNull()
+            val mode = value?.firstOrNull()?.toInt() ?: 0
+            if (descriptor?.uuid == CCCD && address != null) {
+                val link = linkFor(address) ?: PeerLink(address, central = false).also { links.add(it) }
+                // Per link. One slot meant the desk's subscription silenced the phone that had
+                // subscribed first, while both apps still reported a live link.
+                link.subscribed = mode != 0
+                if (mode != 0) sendLogList(link)
             }
             if (responseNeeded) {
                 runCatching { server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value) }
@@ -452,14 +473,17 @@ class BlePeer(private val context: Context) {
             offset: Int,
             value: ByteArray?,
         ) {
-            if (characteristic?.uuid == DOWN && value != null) ingest(value)
+            if (characteristic?.uuid == DOWN && value != null) {
+                // The link the write came from, so a request is answered on the link that asked.
+                ingest(value, runCatching { device?.address }.getOrNull()?.let { linkFor(it) })
+            }
             if (responseNeeded) {
                 runCatching { server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value) }
             }
         }
 
         override fun onMtuChanged(device: BluetoothDevice?, mtu: Int) {
-            mtuSize = mtu.coerceIn(23, 517)
+            runCatching { device?.address }.getOrNull()?.let { linkFor(it)?.mtu = mtu.coerceIn(23, 517) }
         }
     }
 
@@ -489,12 +513,12 @@ class BlePeer(private val context: Context) {
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            if (gatt != null || connection != null) return
+            if (gatt != null || links.isNotEmpty()) return
             val peerId = runCatching {
                 result.scanRecord?.getServiceData(ParcelUuid(SERVICE))?.toString(Charsets.UTF_8)
             }.getOrNull().orEmpty()
             if (peerId.isBlank() || peerId == id) return
-            // Both phones advertise and scan, so only the smaller id dials and the other accepts.
+            // Both ends advertise and scan, so only the smaller id dials and the other accepts.
             if (id > peerId) return
             val device = result.device ?: return
             peerAddress = runCatching { device.address }.getOrNull()
@@ -504,29 +528,34 @@ class BlePeer(private val context: Context) {
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt?, status: Int, newState: Int) {
+            val address = runCatching { g?.device?.address }.getOrNull()
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 gatt = g
                 stopScanning()
+                val link = (address?.let { linkFor(it) }) ?: PeerLink(address.orEmpty(), central = true).also {
+                    it.name = runCatching { g?.device?.name }.getOrNull().orEmpty()
+                    links.add(it)
+                }
+                g?.device?.let { device -> if (address != null) peripherals[address] = device }
+                link.subscribed = true
                 runCatching { g?.requestMtu(517) }
                 runCatching { g?.discoverServices() }
-                _state.value = _state.value.copy(connected = true, detail = "linked")
-                sendLogList()
+                _state.value = _state.value.copy(
+                    connected = true,
+                    links = links.size,
+                    peerName = linkName(),
+                    detail = "linked",
+                )
+                sendLogList(link)
             } else {
                 runCatching { g?.close() }
                 gatt = null
-                _state.value = _state.value.copy(
-                    connected = false,
-                    peerWifi = 0,
-                    peerBle = 0,
-                    peerWifiTotal = 0,
-                    peerBleTotal = 0,
-                    peerGps = false,
-                    peerCell = false,
-                    detail = if (running) "searching" else "off",
-                )
-                onPeerLogs?.invoke(emptyList())
-                synchronized(lock) { outParts.clear(); outbox.clear() }
-                awaiting = ""
+                val link = address?.let { linkFor(it) }?.takeIf { it.central }
+                if (link != null) {
+                    links.remove(link)
+                    link.clear()
+                }
+                if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
                 adapter()?.let { startScanning(it) }
             }
         }
@@ -549,7 +578,7 @@ class BlePeer(private val context: Context) {
         }
 
         override fun onMtuChanged(g: BluetoothGatt?, mtu: Int, status: Int) {
-            mtuSize = mtu.coerceIn(23, 517)
+            runCatching { g?.device?.address }.getOrNull()?.let { linkFor(it)?.mtu = mtu.coerceIn(23, 517) }
         }
 
         override fun onCharacteristicChanged(
@@ -557,19 +586,58 @@ class BlePeer(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            ingest(value)
+            ingest(value, runCatching { g.device.address }.getOrNull()?.let { linkFor(it) })
         }
 
         @Deprecated("Required below Android 13")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?) {
-            characteristic?.value?.let { ingest(it) }
+            characteristic?.value?.let { ingest(it, runCatching { g?.device?.address }.getOrNull()?.let { a -> linkFor(a) }) }
         }
+    }
+
+    // ---------------- links ----------------
+
+    /** The link that came up for [address], if it is still open. */
+    private fun linkFor(address: String?): PeerLink? =
+        if (address == null) null else links.firstOrNull { it.address == address }
+
+    /**
+     * The link the cards and the drive list are about.
+     *
+     * The UI still describes one other device; with two links it describes the one this phone
+     * dialled, or the first that connected. Sending a request asks that one.
+     */
+    private fun primary(): PeerLink? = links.firstOrNull { it.central } ?: links.firstOrNull()
+
+    private fun linkName(): String = (primary()?.name ?: "").ifBlank {
+        links.firstOrNull { it.name.isNotBlank() }?.name.orEmpty()
+    }
+
+    /** Clears the peer-facing state once the last link has gone. No link's queue is touched. */
+    private fun forgetPeer() {
+        _state.value = _state.value.copy(
+            connected = false,
+            links = 0,
+            peerName = "",
+            peerWifi = 0,
+            peerBle = 0,
+            peerWifiTotal = 0,
+            peerBleTotal = 0,
+            peerGps = false,
+            peerCell = false,
+            peerBoardWifi = 0,
+            peerBoardBle = 0,
+            peerRecording = false,
+            detail = if (running) "waiting for the other device" else "off",
+        )
+        onPeerLogs?.invoke(emptyList())
+        awaiting = ""
     }
 
     // ---------------- data ----------------
 
-    private fun ingest(bytes: ByteArray) {
+    private fun ingest(bytes: ByteArray, link: PeerLink?) {
         val message = assembler.add(bytes) ?: return
         val decoded = PeerProtocol.decode(String(message, Charsets.UTF_8)) ?: return
         received++
@@ -586,7 +654,7 @@ class BlePeer(private val context: Context) {
             peerEntityTotal = if (decoded.entityTotal > 0) decoded.entityTotal else decoded.entities.size,
             peerWifi = decoded.wifi.size,
             peerBle = decoded.ble.size,
-            // The totals are what the other phone actually holds, not just what got sent.
+            // The totals are what the other device actually holds, not just what got sent.
             peerWifiTotal = if (decoded.wifiTotal > 0) decoded.wifiTotal else decoded.wifi.size,
             peerBleTotal = if (decoded.bleTotal > 0) decoded.bleTotal else decoded.ble.size,
             peerGps = decoded.gpsUsed,
@@ -600,16 +668,19 @@ class BlePeer(private val context: Context) {
             onPeerBoard?.invoke(decoded.boardWifi, decoded.boardBle)
         }
         if (decoded.entities.isNotEmpty()) onPeerEntities?.invoke(decoded.entities)
-        if (decoded.wantList) sendLogList()
+        // A request is answered on the link it came in on, not broadcast: two centrals each hold
+        // their own queue, and a drive the desk asked for must not be written to the phone.
+        if (decoded.wantList) link?.let { sendLogList(it) } ?: sendLogList()
         if (decoded.want.isNotBlank()) {
             // Packing a drive reads a whole session off disk and gzips it. Doing that on the
             // GATT callback thread stalls the very link the drive is about to cross.
             val wanted = decoded.want
+            val target = link ?: primary()
             val worker = ticker
             if (worker != null) {
-                worker.execute { runCatching { startSending(wanted) } }
-            } else {
-                startSending(wanted)
+                worker.execute { runCatching { if (target != null) startSending(wanted, target) } }
+            } else if (target != null) {
+                startSending(wanted, target)
             }
         }
         decoded.part?.let { takePart(it) }
@@ -619,65 +690,70 @@ class BlePeer(private val context: Context) {
     }
 
     /**
-     * One chunk per tick. BLE cannot take a whole message at once, and a characteristic write
-     * that is still in flight will fail if another is issued behind it, so the ticker paces the
-     * outbox instead of bursting it.
+     * One chunk per link per tick. BLE cannot take a whole message at once, and a characteristic
+     * write that is still in flight will fail if another is issued behind it, so each link's
+     * queue is paced separately rather than one queue being paced for all of them.
      */
     private fun tick() {
         if (!running) return
         giveUpOnFetchIfSilent()
-        if (outbox.isEmpty() && System.currentTimeMillis() - lastQueuedAt >= SEND_MS) {
-            lastQueuedAt = System.currentTimeMillis()
-            queueSnapshot()
+        val now = System.currentTimeMillis()
+        for (link in links) {
+            if (!link.subscribed) continue
+            if (link.idle() && now - link.lastQueuedAt >= SEND_MS) {
+                link.lastQueuedAt = now
+                queueSnapshot(link)
+            }
+            pushPartIfDue(link)
+            drain(link)
         }
-        pushPartIfDue()
-        if (transmitting) return
-        val chunk = synchronized(lock) { outbox.removeFirstOrNull() } ?: return
-        transmitting = true
+    }
+
+    private fun drain(link: PeerLink) {
+        if (link.busy) return
+        val chunk = link.take() ?: return
+        link.busy = true
         val ok = try {
-            if (gatt != null) writeCentral(chunk) else notifyPeripheral(chunk)
+            if (link.central) writeCentral(chunk) else notify(link, chunk)
         } finally {
-            transmitting = false
+            link.busy = false
         }
         if (!ok) {
             // Not ready for this chunk: put it back and try again on the next tick.
-            synchronized(lock) { outbox.addFirst(chunk) }
-            failStreak++
-            // A link that never accepts a write used to be retried for ever, which wedged the
-            // whole queue: no sweep, no request, nothing, for as long as the app stayed open.
-            // After a couple of seconds of refusals the stale sweep is dropped - never a drive's
-            // slices, which are mid-transfer and are cancelled by a timeout instead.
-            if (failStreak >= FAIL_STREAK_LIMIT && synchronized(lock) { outParts.isEmpty() }) {
-                synchronized(lock) { outbox.clear() }
-                failStreak = 0
-                _state.value = _state.value.copy(detail = "the other phone is not reading")
+            link.putBack(chunk)
+            if (link.refused(FAIL_STREAK_LIMIT)) {
+                // A link that never accepts a write used to be retried for ever, which wedged the
+                // queue: no sweep, no request, nothing. Two seconds of refusals now drops the
+                // stale sweep - never a drive's slices, which end in the fetch timeout instead.
+                _state.value = _state.value.copy(detail = "the other device is not reading")
             }
-        } else {
-            failStreak = 0
-            if (synchronized(lock) { outbox.isEmpty() }) {
-                // A message counts as sent when its last chunk leaves.
-                markSent()
-            }
+            return
+        }
+        link.accepted()
+        if (link.isEmpty()) {
+            // A message counts as sent when its last chunk leaves.
+            sent++
+            _state.value = _state.value.copy(sent = sent)
         }
     }
 
     /**
      * Says so when a drive this phone asked for never arrives.
      *
-     * The link has no refusal of its own, so a request the other phone cannot answer used to
+     * The link has no refusal of its own, so a request the other device cannot answer used to
      * leave this side saying "fetching" for ever - which reads exactly like a dead feature.
      */
     private fun giveUpOnFetchIfSilent() {
         if (awaiting.isEmpty()) return
         if (System.currentTimeMillis() - awaitingSince < FETCH_GAP_MS) return
         awaiting = ""
-        _state.value = _state.value.copy(detail = "the other phone did not send that drive")
+        _state.value = _state.value.copy(detail = "the other device did not send that drive")
     }
 
-    private fun queueSnapshot() {
-        // A drive owns the pipe until its last slice is out: replacing the queue mid-file would
-        // leave the other phone holding a transfer that can never complete.
-        if (synchronized(lock) { outParts.isNotEmpty() }) return
+    private fun queueSnapshot(link: PeerLink) {
+        // A drive owns the link until its last slice is out: replacing the queue mid-file would
+        // leave the other device holding a transfer that can never complete.
+        if (link.partsPending()) return
         val snapshot = snapshotProvider?.invoke() ?: return
         val drive = recordingProvider?.invoke()
         val intel = entityProvider?.invoke().orEmpty()
@@ -685,7 +761,7 @@ class BlePeer(private val context: Context) {
         // whole when it does not fit: a busy street is about five and a half kilobytes against
         // a 4 800-byte cap, so the fix, the sweep and the intel all went missing together.
         val message = PeerSnapshot.build(
-            cap = PeerBudget.cap(mtuSize),
+            cap = PeerBudget.cap(link.mtu),
             id = id,
             name = deviceName,
             at = System.currentTimeMillis(),
@@ -706,24 +782,19 @@ class BlePeer(private val context: Context) {
             entities = intel.take(ENTITY_ITEMS),
             entityTotal = intel.size,
         ) ?: return
-        val bytes = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
-        val frames = PeerFrames.split(bytes, payloadSize(), frameId.incrementAndGet() and 0xFF)
-        if (frames.isEmpty()) return
-        synchronized(lock) {
-            // A sweep replaces a sweep, never a request or a slice queued between the
-            // emptiness check that led here and this line: clearing the queue dropped a FETCH
-            // on the floor and left the other phone waiting for a request that never went out.
-            if (outbox.isNotEmpty()) return@synchronized
-            outbox.addAll(frames)
-        }
+        link.offerSweep(message)
     }
 
     /** Offers this phone's recorded drives. Small: twelve names and their counts. */
     fun sendLogList() {
-        if (!_state.value.connected) return
+        primary()?.let { sendLogList(it) }
+    }
+
+    private fun sendLogList(link: PeerLink) {
+        if (links.isEmpty()) return
         val logs = logProvider?.invoke()?.take(MAX_OFFERS)?.map { it.copy(name = it.name.take(40)) }
             ?: return
-        queue(
+        link.offer(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_LOGS,
                 id = id,
@@ -734,24 +805,26 @@ class BlePeer(private val context: Context) {
         )
     }
 
-    /** Asks the other phone to send its list again. */
+    /** Asks the other devices to send their lists again. */
     fun requestLogList() {
-        if (!_state.value.connected) return
-        queue(
-            PeerProtocol.Message(
-                kind = PeerProtocol.KIND_LOGS,
-                id = id,
-                name = deviceName,
-                at = System.currentTimeMillis(),
-                wantList = true,
-            ),
-        )
+        links.forEach { link ->
+            link.offer(
+                PeerProtocol.Message(
+                    kind = PeerProtocol.KIND_LOGS,
+                    id = id,
+                    name = deviceName,
+                    at = System.currentTimeMillis(),
+                    wantList = true,
+                ),
+            )
+        }
     }
 
     /** Asks for one drive by id; it arrives as a run of parts. */
     fun requestLog(logId: String) {
-        if (!_state.value.connected || logId.isBlank()) return
-        queue(
+        val link = primary() ?: return
+        if (logId.isBlank()) return
+        link.offer(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_LOGS,
                 id = id,
@@ -765,8 +838,8 @@ class BlePeer(private val context: Context) {
         _state.value = _state.value.copy(detail = "fetching a drive from ${_state.value.peerName}")
     }
 
-    /** Packs the requested drive and queues it a slice at a time. */
-    private fun startSending(logId: String) {
+    /** Packs the requested drive and queues it a slice at a time, on the link that asked. */
+    private fun startSending(logId: String, link: PeerLink) {
         val json = logSource?.invoke(logId) ?: return
         val parts = PeerLogs.pack(json)
         if (parts.isEmpty()) return
@@ -775,29 +848,28 @@ class BlePeer(private val context: Context) {
             _state.value = _state.value.copy(detail = "that drive is too large to send")
             return
         }
-        synchronized(lock) {
-            outParts.clear()
-            parts.forEachIndexed { idx, data ->
-                outParts.add(PeerProtocol.LogPart(id = logId, idx = idx, total = parts.size, data = data))
-            }
-        }
+        link.startTransfer(
+            parts.mapIndexed { idx, data ->
+                PeerProtocol.LogPart(id = logId, idx = idx, total = parts.size, data = data)
+            },
+        )
         _state.value = _state.value.copy(detail = "sending a drive to ${_state.value.peerName}")
     }
 
-    private fun pushPartIfDue() {
+    private fun pushPartIfDue(link: PeerLink) {
         val now = System.currentTimeMillis()
         // One slice at a time, or the next is queued before the last has left: at the default
         // MTU a slice is dozens of frames, so a whole drive was queued in a fraction of the
         // time it took to send and the transfer looked like it had hung. See [PeerPace].
         val ready = PeerPace.mayPushPart(
-            wireClear = synchronized(lock) { outbox.isEmpty() },
-            slicesLeft = synchronized(lock) { outParts.size },
-            sinceLastMs = now - lastPartAt,
+            wireClear = link.isEmpty(),
+            slicesLeft = link.partsLeft(),
+            sinceLastMs = now - link.lastPartAt,
             gapMs = PART_GAP_MS,
         )
         if (!ready) return
-        val next = synchronized(lock) { outParts.firstOrNull() } ?: return
-        val queued = queue(
+        val next = link.peekPart() ?: return
+        val queued = link.offer(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_LOGS,
                 id = id,
@@ -806,11 +878,12 @@ class BlePeer(private val context: Context) {
                 part = next,
             ),
         )
-        synchronized(lock) {
-            if (queued) outParts.removeFirstOrNull() else outParts.clear()
+        if (queued) {
+            link.dropPart()
+        } else {
+            link.giveUpTransfer()
+            _state.value = _state.value.copy(detail = "could not send the drive")
         }
-        lastPartAt = now
-        if (!queued) _state.value = _state.value.copy(detail = "could not send the drive")
     }
 
     /** Keeps the slices of a drive until the last one lands, then hands the JSON over. */
@@ -846,18 +919,6 @@ class BlePeer(private val context: Context) {
         )
     }
 
-    /** Encodes one message into frames and appends them; false when it cannot be sent. */
-    private fun queue(message: PeerProtocol.Message): Boolean {
-        val bytes = PeerProtocol.encode(message).toByteArray(Charsets.UTF_8)
-        if (bytes.size > PeerBudget.CAP) return false
-        val frames = PeerFrames.split(bytes, payloadSize(), frameId.incrementAndGet() and 0xFF)
-        if (frames.isEmpty()) return false
-        synchronized(lock) { outbox.addAll(frames) }
-        return true
-    }
-
-    private fun payloadSize(): Int = PeerBudget.payload(mtuSize)
-
     private fun writeCentral(chunk: ByteArray): Boolean {
         val g = gatt ?: return false
         val characteristic = g.getService(SERVICE)?.getCharacteristic(DOWN) ?: return false
@@ -877,8 +938,8 @@ class BlePeer(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun notifyPeripheral(chunk: ByteArray): Boolean {
-        val device = subscription ?: return false
+    private fun notify(link: PeerLink, chunk: ByteArray): Boolean {
+        val device = peripherals[link.address] ?: return false
         val s = server ?: return false
         val characteristic = s.getService(SERVICE)?.getCharacteristic(UP) ?: return false
         return runCatching {
@@ -892,11 +953,5 @@ class BlePeer(private val context: Context) {
                 s.notifyCharacteristicChanged(device, characteristic, false)
             }
         }.getOrDefault(false)
-    }
-
-    /** Called once per ticker pass so the send counter reflects what actually went out. */
-    private fun markSent() {
-        sent++
-        _state.value = _state.value.copy(sent = sent)
     }
 }
