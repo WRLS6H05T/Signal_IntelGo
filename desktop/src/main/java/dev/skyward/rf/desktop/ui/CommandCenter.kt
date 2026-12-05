@@ -77,6 +77,7 @@ import dev.skyward.rf.desktop.sky.DeskSky
 import dev.skyward.rf.desktop.wardrive.DeskDrives
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.UsbImport
+import dev.skyward.rf.desktop.wardrive.mergeSignals
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -191,16 +192,28 @@ fun CommandCenter(
     // The dots beside each INTEL row: what has been written down. The desk's own session and the
     // phone's drives both count - a sweep that arrived over the cable or the radio link is logged
     // data too, and on a desk with no board of its own it is the only logged data there is.
-    val loggedCounts = remember(recorder.count, peerState.saved.size) {
+    // The phone's own signal log, as last pulled over the cable. Keyed on the size of what
+    // arrived rather than on the poll: walking every saved drive to rebuild the table below is not
+    // something to repeat every fifteen seconds just because a cable is still plugged in.
+    val phoneKey = usbState.phone.let { "${it.signals}/${it.entities}/${it.settings}" }
+    val phoneSignals = remember(phoneKey) { usb.phone.signals }
+    val loggedCounts = remember(recorder.count, peerState.saved.size, phoneKey) {
         val rows = recorder.rows()
         mapOf(
-            "WIFI" to rows.count { it.kind == SessionRecorder.WIFI } + peerState.saved.sumOf { it.wifi },
-            "BLE" to rows.count { it.kind == SessionRecorder.BLE } + peerState.saved.sumOf { it.ble },
+            // A signal the phone logged is logged data too, exactly like one a drive carried.
+            "WIFI" to rows.count { it.kind == SessionRecorder.WIFI } +
+                peerState.saved.sumOf { it.wifi } +
+                phoneSignals.count { it.kind == "WIFI" },
+            "BLE" to rows.count { it.kind == SessionRecorder.BLE } +
+                peerState.saved.sumOf { it.ble } +
+                phoneSignals.count { it.kind == "BLE" },
         )
     }
-    // One row per signal the fetched drives heard. Recomputed when the drive list changes, not
-    // per frame: a long drive is 700 fixes of observations to walk.
-    val loggedSignals = remember(peerState.saved.size) { peer.signals() }
+    // One row per signal, from the drives and from the phone's own log, strongest hearing kept.
+    // Recomputed when either source changes, not per frame: a long drive is 700 fixes to walk.
+    val loggedSignals = remember(peerState.saved.size, phoneKey) {
+        mergeSignals(peer.signals(), phoneSignals)
+    }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var sessionName by remember { mutableStateOf("desk") }
     var startedAt by remember { mutableStateOf<Long?>(null) }
@@ -1694,7 +1707,9 @@ private fun SetupPane(
             "On a cable the drives come off the handset's own files instead of the radio link: the " +
                 "phone writes each session to a folder the cable can read and this side copies it " +
                 "in. Both routes end in the same store, so a drive is listed once however it " +
-                "arrived.",
+                "arrived. The pull takes the rest of what the phone keeps from the same tree - " +
+                "its signal log, the intel it has logged and its settings - so the networks it " +
+                "heard are listed here beside the ones a drive carried.",
             color = Desk.dim,
             fontSize = 11.sp,
         )

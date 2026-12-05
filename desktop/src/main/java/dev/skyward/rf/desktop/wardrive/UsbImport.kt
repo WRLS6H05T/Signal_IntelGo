@@ -14,6 +14,10 @@ import java.util.concurrent.TimeUnit
  * the same folder is still looked for on any mounted drive, which covers a phone left in USB
  * storage mode and any card that was copied off one.
  *
+ * The same cable carries the rest of what the phone keeps. Its signal log, the intel it has logged
+ * and its settings sit beside the sessions in `.../files/data`, so a pull takes those too and the
+ * desk can list the networks the handset heard, not only the drives it recorded. See [PhoneData].
+ *
  * Importing is idempotent: each session is written under its own id, so pulling twice leaves one
  * file per drive rather than duplicates.
  *
@@ -22,10 +26,18 @@ import java.util.concurrent.TimeUnit
  * problem, so the card can say "accept the prompt on the handset" instead of "no phone attached" -
  * which is what sent the operator looking at the cable.
  */
-class UsbImport(private val drives: DeskDrives, home: File) {
+class UsbImport(
+    private val drives: DeskDrives,
+    home: File,
+    /** The phone's signal log, logged intel and settings, kept beside its drives. */
+    val phone: PhoneData = PhoneData(home),
+) {
 
     /** Where a pull is staged: a phone that vanishes mid-copy must not leave part-files behind. */
     private val scratch = File(home, "usb-pull")
+
+    /** What the phone's files looked like last time, so an unchanged tree is not copied again. */
+    private var lastPhonePrint = ""
 
     /** What the Setup pane shows: whether a cable path exists, and what it last did. */
     data class State(
@@ -34,6 +46,8 @@ class UsbImport(private val drives: DeskDrives, home: File) {
         val imported: Int = 0,
         val note: String = "no phone attached",
         val at: Long = 0L,
+        /** What the phone's own tree held, as of this pull. */
+        val phone: PhoneData.Summary = PhoneData.Summary(),
     )
 
     /** One line of `adb devices`: the serial, and the state adb reports for it. */
@@ -41,8 +55,25 @@ class UsbImport(private val drives: DeskDrives, home: File) {
 
     private companion object {
         const val PACKAGE = "dev.skyward.rf"
-        const val REMOTE = "/sdcard/Android/data/$PACKAGE/files/SignalIntelGo"
+
+        /** The phone's external folder: `data/` is its own tree, `SignalIntelGo/` its mirror. */
+        const val REMOTE = "/sdcard/Android/data/$PACKAGE/files"
         const val TIMEOUT_S = 25L
+
+        /**
+         * What a pull asks for, relative to [REMOTE].
+         *
+         * Asked for one item at a time rather than pulling `files/` whole: the same tree holds
+         * sub-GHz captures, KML exports and the SDR library, which are megabytes and belong to the
+         * phone, not to a poll that runs every fifteen seconds while it is plugged in.
+         */
+        val WANTED = listOf(
+            "data/wardrives",
+            "data/signals",
+            "data/logged",
+            "data/settings_v1.json",
+            "SignalIntelGo/wardrives",
+        )
 
         /** The states `adb devices` prints after the serial; anything else is a notice line. */
         val STATES = setOf(
@@ -129,42 +160,83 @@ class UsbImport(private val drives: DeskDrives, home: File) {
         }
         val before = drives.list().map { it.id }.toSet()
         var complaint = ""
+        var arrived = 0
+        var pulledPhone: PhoneData.Summary? = null
         for (serial in serials) {
             // Every pull starts from an empty scrape folder. A file left by the last attempt
             // would otherwise be imported again and counted as if it had just been pulled, which
             // is what made "imported 12 drive(s)" appear every fifteen seconds for ever.
             scratch.deleteRecursively()
             scratch.mkdirs()
-            // Pulled into the scrape folder, then read from there: a failed pull leaves the files
-            // already imported on the desk untouched.
-            val out = run(adb, "-s", serial, "pull", REMOTE, scratch.path)
-            if (out == null) {
-                complaint = "adb did not answer · replug the phone"
-                continue
+            // Each item lands under the same relative path it has on the phone, so the pulled
+            // folder is a small `data` tree the shared readers can open as-is.
+            for (item in WANTED) {
+                val into = File(scratch, item.substringBeforeLast('/')).apply { mkdirs() }
+                val out = run(adb, "-s", serial, "pull", "$REMOTE/$item", into.path)
+                when {
+                    File(scratch, item).exists() -> arrived++
+                    out == null -> if (complaint.isBlank()) complaint = "adb did not answer · replug the phone"
+                    // A folder the phone has not written yet is normal; adb's words are kept in
+                    // case nothing at all arrives, which is the case that needs explaining.
+                    complaint.isBlank() -> complaint = complaintOf(out)
+                }
             }
-            val pulled = File(scratch, "SignalIntelGo")
-            if (!pulled.isDirectory) {
-                // adb's own words. "Nothing to import yet" printed over "Permission denied" is
-                // what made a working cable read as a broken one.
-                complaint = complaintOf(out)
-                continue
+            // The sessions: the phone's own tree first, then the mirror an older build wrote, so
+            // either layout imports.
+            importFolder(File(scratch, "data/wardrives"))
+            importFolder(File(scratch, "SignalIntelGo/wardrives"))
+            // Everything else it keeps: its signal log, its logged intel and its settings.
+            // Only when it has actually changed - this poll runs every fifteen seconds, and
+            // deleting and re-copying the whole tree each pass is disk churn for nothing.
+            val pulled = File(scratch, "data")
+            val print = fingerprint(pulled)
+            if (print != lastPhonePrint) {
+                phone.adopt(pulled)?.let {
+                    pulledPhone = it
+                    lastPhonePrint = print
+                }
             }
-            importFolder(pulled)
         }
         val after = drives.list()
         val added = after.count { it.id !in before }
+        val phones = pulledPhone ?: phone.summary
+        val phoneNote = if (phones.any) {
+            " · phone: ${phones.signals} signals, ${phones.entities} logged" +
+                if (phones.settings) ", settings" else ""
+        } else {
+            ""
+        }
         return State(
             adb = adb.path,
             devices = serials.size,
             imported = added,
+            phone = phones,
             note = when {
-                added > 0 -> "imported $added new drive(s) · ${after.size} on the desk"
-                complaint.isNotBlank() -> complaint
-                after.isEmpty() -> "phone attached · it has no drives to give yet"
+                arrived == 0 && complaint.isNotBlank() -> complaint
+                added > 0 -> "imported $added new drive(s) · ${after.size} on the desk$phoneNote"
+                phones.any -> "${after.size} drive(s) · phone data up to date$phoneNote"
                 else -> "${after.size} drive(s) on the desk · nothing new"
             },
             at = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * A cheap fingerprint of the pulled tree: names and sizes, no parsing.
+     *
+     * Enough to tell "the phone has logged nothing since the last pass" from "there is more here",
+     * which is the only question the poll needs answered before it copies megabytes again.
+     */
+    private fun fingerprint(root: File): String = WANTED.joinToString(";") { item ->
+        val file = File(root, item)
+        when {
+            file.isFile -> "$item:${file.length()}"
+            file.isDirectory -> file.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { it.path }
+                .joinToString(",") { "${it.name}:${it.length()}" }
+            else -> "$item:-"
+        }
     }
 
     /** Why a plugged-in phone is not usable, in the words the operator can act on. */
