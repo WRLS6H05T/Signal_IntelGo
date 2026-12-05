@@ -1063,7 +1063,8 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val markers by produceState(
         initialValue = emptyList<MapMarker>(),
         sky, showSats, showAir, showDrones, showMesh, showCells, showEsp32, showWatch,
-        showCameras, showKiwi, showWrecks, showMedic, settings.dropWeakDots, settings.distanceUnit,
+        showCameras, showKiwi, showWrecks, showMedic, showTraffic,
+        settings.dropWeakDots, settings.distanceUnit,
         peerIntel,
         crew, loggedMesh,
     ) {

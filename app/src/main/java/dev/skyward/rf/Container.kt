@@ -7,6 +7,7 @@ import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.RfObservation
 import dev.skyward.rf.core.Watcher
+import dev.skyward.rf.core.Settings
 import dev.skyward.rf.core.SettingsStore
 import dev.skyward.rf.core.Units
 import dev.skyward.rf.core.VoiceStyles
@@ -281,14 +282,16 @@ class Container(context: Context) {
             // and matter before they are found by radio, so both open switched on.
             add(Layer.WRECK)
             add(Layer.MEDIC)
-            // Traffic does not: a country's roadworks drawn over a map opened for the sky is
-            // noise, and the INTEL row counts them whether the layer is drawn or not, so the
-            // number itself is what offers the tap.
+            // Traffic is the road rather than a call, and only a provider key fills it: with
+            // no key there is nothing to draw there, and a country's roadworks opened over a
+            // map meant for the sky is noise. With a key it opens, because the road reports
+            // are what the key was typed in for. The INTEL row still counts them either way.
             // The mesh layer follows the Setup switches rather than opening on its own: the
             // broker is a subscription to somebody else's server, and a MESH card sitting on
             // the map over a feed nobody switched on is what "the mesh tab popped up even
             // though mesh is not on" looked like.
             val s = settingsStore.current
+            if (s.tomtomKey.isNotBlank()) add(Layer.TRAFFIC)
             if (s.meshMqttEnabled || s.meshCoreEnabled) add(Layer.MESH)
         },
     )
@@ -346,6 +349,25 @@ class Container(context: Context) {
         // the Setup switch.
         layers = mapLayers,
     )
+
+    init {
+        // The two layers that follow a Setup switch rather than opening with the map.
+        //
+        // MESH is owned by the Meshtastic and MeshCore switches and TRAFFIC by the TomTom
+        // key, because those are what start their feeds. The map read that state once, at
+        // construction: turning either on afterwards started the feed and drew nothing, with
+        // the MESH row sitting over a live table and the layer still off. Following the
+        // switch here is what puts the nodes and the road reports on the map; clearing the
+        // key or both mesh switches takes the layer back off with the feed.
+        scope.launch {
+            var previous = settingsStore.state.value
+            settingsStore.state.collect { cfg ->
+                val before = previous
+                previous = cfg
+                mapLayers.value = layersAfterSettingsChange(mapLayers.value, before, cfg)
+            }
+        }
+    }
 
     @Volatile
     private var running = false
@@ -884,4 +906,32 @@ class Container(context: Context) {
         location.stop()
         running = false
     }
+}
+
+/**
+ * The map's layer set after Setup has changed.
+ *
+ * Two layers are owned by something outside the map: MESH by the Meshtastic and MeshCore
+ * switches, TRAFFIC by the national provider key. Each opens with the feed that fills it and
+ * closes when that feed is gone. The map used to read both once, at construction, so a feed
+ * switched on later ran with its layer still off and drew nothing at all - which is exactly
+ * what "the mesh does not show" and "TomTom does not show" looked like from the map.
+ *
+ * Only a change in those two facts is acted on. An unrelated Settings write - a unit, a colour,
+ * a tile source - must not switch back on a layer the operator tapped off in the INTEL table,
+ * so this compares before and after rather than reading the current value.
+ */
+internal fun layersAfterSettingsChange(
+    layers: Set<Layer>,
+    before: Settings,
+    after: Settings,
+): Set<Layer> {
+    var out = layers
+    val meshWas = before.meshMqttEnabled || before.meshCoreEnabled
+    val meshNow = after.meshMqttEnabled || after.meshCoreEnabled
+    if (meshWas != meshNow) out = if (meshNow) out + Layer.MESH else out - Layer.MESH
+    val keyWas = before.tomtomKey.isNotBlank()
+    val keyNow = after.tomtomKey.isNotBlank()
+    if (keyWas != keyNow) out = if (keyNow) out + Layer.TRAFFIC else out - Layer.TRAFFIC
+    return out
 }
