@@ -1,10 +1,25 @@
-# Still in Development!
+<div align="center">
 
-# Signal_IntelGo
+  <h1>Signal_IntelGo</h1>
 
-**Install or update:** [download the latest APK](https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest) - that page always lists the newest build, whose asset is named for its version. It is signed with the same key as every earlier build, so Android installs it over the old one instead of demanding an uninstall.
+  <p><b>Live airspace and RF awareness for Android, built around a Wi-Fi / BLE war-driving recorder.</b></p>
 
- under [Releases](https://github.com/WRLS6H05T/Signal_IntelGo/releases) as the *Assets* of the **Latest build**, not in the file tree: it is rebuilt by CI on every push. Setup -> About shows the installed build (for example `Signal_IntelGo 1.1.11`), and the release notes name the commit it was built from, so the two can be compared.
+  <p>
+    <img src="https://img.shields.io/badge/status-in%20development-C0252B?style=flat-square" alt="Status" />
+    <img src="https://img.shields.io/badge/version-1.1.212-2C2C2C?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/platform-Android%208.0%2B-007ACC?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/license-MIT-6E40C9?style=flat-square" alt="License" />
+  </p>
+
+  <p>
+    <a href="https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest"><b>Download</b></a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Signal_IntelGo/releases">Releases</a> &nbsp;·&nbsp; <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Signal_IntelGo/issues">Issues</a>
+  </p>
+
+</div>
+
+---
+
+## Overview
 
 A native Android app for live airspace + RF awareness, built around a **Wi-Fi / BLE war-driving recorder**.
 
@@ -13,6 +28,42 @@ One screen shows what is above you: **satellites** (SGP4), **aircraft** (ADS-B),
 from WADAMESH firmware and the MQTT observer bridges). The recorder logs
 **Wi-Fi and BLE** as you drive, and the driven path is painted on a **5-colour red → green
 scale** by how strong the best signal was at each fix.
+
+## Contents
+
+- [Overview](#overview)
+- [Install](#install)
+- [Screenshots](#screenshots)
+- [The colour language](#the-colour-language)
+- [Zoom behaviour](#zoom-behaviour)
+- [Data sources](#data-sources)
+- [Build](#build)
+- [Using it](#using-it)
+- [Known limits](#known-limits)
+- [Verification performed](#verification-performed)
+- [ESP32 sensor boards](#esp32-sensor-boards)
+- [Installing and updating without a cable or an SD card](#installing-and-updating-without-a-cable-or-an-sd-card)
+- [F-Droid](#f-droid)
+- [WiGLE](#wigle)
+- [Offline map](#offline-map)
+- [Getting around](#getting-around)
+- [Clock and weather](#clock-and-weather)
+- [Units](#units)
+- [Clock](#clock)
+- [Watcher](#watcher)
+- [Watch list](#watch-list)
+- [Two phones, one picture: peer to peer](#two-phones-one-picture-peer-to-peer)
+- [BIRDS-3](#birds-3)
+- [Drives on the desk: the radio link and the cable](#drives-on-the-desk-the-radio-link-and-the-cable)
+- [Moving the intel to another phone](#moving-the-intel-to-another-phone)
+- [Sensor firmware](#sensor-firmware)
+- [License](#license)
+
+## Install
+
+**Install or update:** [download the latest APK](https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest) - that page always lists the newest build, whose asset is named for its version. It is signed with the same key as every earlier build, so Android installs it over the old one instead of demanding an uninstall.
+
+Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_IntelGo/releases) as the *Assets* of the **Latest build**, not in the file tree: it is rebuilt by CI on every push. Setup -> About shows the installed build (for example `Signal_IntelGo 1.1.11`), and the release notes name the commit it was built from, so the two can be compared.
 
 ---
 
@@ -855,6 +906,13 @@ or replaced over the cable.
 
 ---
 
-## Licence
+## License
 
 MIT. The full terms, including the copyright line, are in [LICENSE](LICENSE).
+
+
+---
+
+<div align="center">
+  <sub><b>W1R3L3556H05T</b> &nbsp;·&nbsp; <a href="https://fwstore.attaky.com/en/">Attaky</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Signal_IntelGo">Repository</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Signal_IntelGo/issues">Issues</a></sub>
+</div>
