@@ -156,3 +156,36 @@ jobs:
           git push --force --quiet origin HEAD:refs/heads/fdroid-repo
           echo "published $(git rev-parse --short HEAD) to fdroid-repo"
           echo "${{ steps.target.outputs.repo_url }}" >> "$GITHUB_STEP_SUMMARY"
+
+      # A green run only ever meant the upload worked. The icon and the screenshots were both
+      # missing from the listing while every step reported success, because the index is written
+      # by fdroidserver and nothing read it back. This reads the branch the way a phone does and
+      # fails the run unless every element is there and matches the APK built above - including
+      # the digest, so a stale branch left over from an earlier commit cannot pass.
+      - name: Read the listing back
+        run: |
+          set -o pipefail
+          python3 fdroid/verify_published.py \
+            --repo-url "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/fdroid-repo/repo" \
+            --built fdroid/repo/index-v2.json \
+            --metadata fdroid/metadata/dev.skyward.rf.yml \
+            --apk app/build/outputs/apk/debug/app-debug.apk \
+            --screenshots "$(find docs/screenshots -maxdepth 1 -name 'signal-intelgo-*.png' | wc -l)" \
+            --timeout 600 2>&1 | tee "$RUNNER_TEMP/verify.log"
+
+      # The other failure step sits before the publish; this one reports the check that runs
+      # after it, so a listing that does not match the build can be read without a token.
+      - name: Say what the listing check found
+        if: failure()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "verify.log")
+          if not os.path.exists(path):
+              print("::error title=listing::the run failed before the listing check ran")
+              raise SystemExit(0)
+          lines = [l.rstrip() for l in open(path, errors="replace") if l.strip()]
+          for line in lines[-40:]:
+              print("::error title=listing::" + line[:400])
+          PY
