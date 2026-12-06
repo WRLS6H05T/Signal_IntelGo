@@ -162,6 +162,19 @@ def check(repo_url, built_path, metadata_path, apk_path, screenshots):
             problems.append("index-v1 carries no icon for en-US")
         if len(localized.get("phoneScreenshots") or []) != screenshots:
             problems.append("index-v1 carries %d screenshots" % len(localized.get("phoneScreenshots") or []))
+        # fdroidserver signs the v1 jar with SHA-1 and the publish step re-signs it with SHA-256,
+        # so a branch that still carries SHA-1 means the re-sign did not happen - which is exactly
+        # the state a modern JDK refuses to verify. Read the digest lines back rather than trusting
+        # the step that wrote them.
+        signature_files = [n for n in jar.namelist() if n.endswith(".SF")]
+        signature = jar.read(signature_files[0]).decode("latin-1") if signature_files else ""
+        if "SHA-256-Digest-Manifest" not in signature:
+            problems.append("index-v1.jar is not signed with SHA-256")
+        elif "SHA1-Digest" in signature:
+            problems.append("index-v1.jar still carries a SHA-1 signature block")
+        else:
+            facts.append("index-v1.jar signature: " + signature_files[0] + ", SHA-256")
+
         v1_version = v1["packages"][package][0]
         if (v1_version.get("versionName"), v1_version.get("versionCode")) != (
             want_version.get("versionName"),

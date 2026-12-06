@@ -123,6 +123,32 @@ jobs:
           test -f repo/index-v1.jar
           ls -l repo
 
+      # fdroidserver signs index-v1.jar and index.jar with SHA1withRSA whatever the JDK can do, and
+      # its signindex.py says why: "The old indexes must be signed by SHA1withRSA otherwise they will
+      # no longer be compatible with old Androids". entry.jar, the index-v2 entry point a current
+      # client reads, is already signed with SHA-256 by apksigner; the v1 jars are not, and a JDK 21
+      # jarsigner refuses them outright - "signed with a weak algorithm that is now disabled",
+      # treated as unsigned - so the index on this branch could not be verified with a modern
+      # toolchain at all.
+      #
+      # Re-signing with SHA-256 and the same key fixes that without disturbing a single phone: what
+      # F-Droid pins when a repository is added is the certificate, not the digest algorithm, so the
+      # fingerprint stays exactly where it was. fdroid/resign_index.py does the work and refuses to
+      # finish unless it re-read both fingerprints and found them equal, which is why this is a
+      # script with tests rather than four lines of shell.
+      - name: Sign the v1 indexes with SHA-256
+        run: |
+          set -o pipefail
+          # Appended to the log the failure step reads, so a red run can be read without a token.
+          exec > >(tee -a "$RUNNER_TEMP/fdroid.log") 2>&1
+          set -eu
+          cd fdroid
+          # The passwords fdroidserver itself used, out of the same file, exported rather than passed
+          # on a command line: this step runs with `set -x` off so they cannot reach the log.
+          export FDROID_KEY_STORE_PASS="$(sed -n 's/^keystorepass:[[:space:]]*//p' config.yml)"
+          export FDROID_KEY_PASS="$(sed -n 's/^keypass:[[:space:]]*//p' config.yml)"
+          python3 resign_index.py --repodir repo --keystore repo-key.jks --alias signal-intelgo-repo
+
       # A red run nobody can read is a red run nobody fixes: the log tail goes out as annotations,
       # which are public on a public repository where the job log is not.
       - name: Say what failed

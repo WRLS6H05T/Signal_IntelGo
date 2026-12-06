@@ -520,7 +520,18 @@ fingerprint is
 ```
 
 F-Droid prints that fingerprint under the repository once it is added; if it differs, the index did
-not come from this repository and the repo should be removed. The key is committed on purpose, for
+not come from this repository and the repo should be removed.
+
+The index jars on that branch are signed with SHA-256, and the fingerprint above is unchanged by
+it. fdroidserver signs `index-v1.jar` and `index.jar` with SHA1withRSA whatever the JDK supports -
+its `signindex.py` says old clients can verify nothing stronger - while `entry.jar`, the index-v2
+entry point a current client reads, is already signed with SHA-256 by apksigner. A JDK 21
+`jarsigner` refuses a SHA-1 jar outright ("treated as unsigned"), so `fdroid/resign_index.py`
+re-signs the two v1 jars with SHA-256 after `fdroid update`, re-reads the certificate fingerprint
+before and after, and fails the run if it moved. Re-signing changes the digest algorithm and not
+the certificate, which is what F-Droid pins, so no phone removes and re-adds the repository: the
+only clients that lose anything are those too old to verify a SHA-256 jar signature, and those
+are older than the Android 8 this app already requires. The key is committed on purpose, for
 the same reason the app key is: CI has to sign an index with no human present, and a stable key is
 what lets the client keep trusting the repo between builds. It signs only the index of a personal
 repo whose app signing key is already in the repository, so write access to this repository already
