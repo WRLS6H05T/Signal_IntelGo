@@ -16,6 +16,11 @@
 # Every later release needs a new Builds entry, because the version is the commit count rather
 # than a tag; there is no tag for fdroiddata's checkupdates to follow, which is why both update
 # modes below are None.
+#
+# The entry below is the release commit, not the commit that carries this file: a commit that only
+# edits this recipe is not a release, and listing it would publish a build nobody has run. As of
+# 2026-12-06 the entry matches what the repository's own F-Droid repo serves - versionCode 239,
+# versionName 1.1.238, app-debug.apk, 20532306 bytes.
 
 License: MIT
 AuthorName: WRLS6H05T
@@ -49,15 +54,15 @@ RepoType: git
 Repo: https://github.com/WRLS6H05T/Signal_IntelGo.git
 
 Builds:
-  - versionName: 1.1.237
-    versionCode: 238
-    commit: a302ae845cb1882d912f629e52fdf5ec4fe23ddb
+  - versionName: 1.1.238
+    versionCode: 239
+    commit: f65d9e8f3e8a5a0ccbe6fd320869b6742a8c4a24
     gradle:
       - assembleRelease
 
 UpdateCheckMode: None
-CurrentVersion: 1.1.237
-CurrentVersionCode: 238
+CurrentVersion: 1.1.238
+CurrentVersionCode: 239
 
 # For the reviewer, and for whoever submits this:
 #
