@@ -162,6 +162,13 @@ class BlePeer(private val context: Context) {
         val peerRecording: Boolean = false,
         /** How many links are open: three devices make a chain, not a pair. */
         val links: Int = 0,
+        /**
+         * What each link has done, one entry per link: sent, heard, subscription and MTU.
+         *
+         * Per link rather than per phone, because a tablet in a chain has two and the question
+         * "which direction is dead" has a different answer on each.
+         */
+        val diag: List<PeerDiag.Link> = emptyList(),
     )
 
     private val id: String = UUID.randomUUID().toString().replace("-", "").take(6)
@@ -908,6 +915,20 @@ class BlePeer(private val context: Context) {
                 warnOnce(link, "the other device has not sent anything back")
             }
         }
+        publishDiagnostics()
+    }
+
+    /**
+     * Puts each link's own numbers on the card, and only when they change.
+     *
+     * Read straight off the links rather than counted again: a phone-wide total mixed two links
+     * together, and the subscription and MTU were only visible inside [PeerLink]. The list is
+     * compared before publishing, so a tick that changed nothing costs an equality check.
+     */
+    private fun publishDiagnostics() {
+        val now = links.map { PeerDiag.of(it) }
+        if (now == _state.value.diag) return
+        _state.value = _state.value.copy(diag = now)
     }
 
     /** Says a link's fault once, rather than on every tick. */

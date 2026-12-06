@@ -1288,6 +1288,28 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                             maxLines = 1,
                         )
                     }
+                    // One readout per link, and only while there are links. These four numbers
+                    // separate a peer with nothing to offer from a direction that is dead: a
+                    // link that has sent eleven messages and heard none is a phone that cannot
+                    // hear, and a peripheral showing `sub no` is one that cannot be heard. Each
+                    // link's own figures, so a tablet in a chain shows which of its two is quiet.
+                    peer.diag.forEach { link ->
+                        Text(
+                            (if (link.central) "via " else "from ") + link.name.take(12) +
+                                " \u00b7 mtu " + link.mtu +
+                                " \u00b7 sub " +
+                                (link.subscribed?.let { if (it) "yes" else "no" } ?: "n/a"),
+                            color = if (link.subscribed == false) Sky.warn else Sky.textDim,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "sent " + link.sent + " \u00b7 heard " + link.heard,
+                            color = Sky.textDim,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 

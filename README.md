@@ -829,6 +829,13 @@ The link line is `not linked · <note>` when there is no link and `<note> · <na
 | `the other device has not sent anything back` | this side writes and hears nothing: half a link |
 | `the other device refused the notification subscription` | the descriptor write failed three times |
 
+The PEER card also prints one plain readout per link - `via Pixel · mtu 517 · sub yes` over
+`sent 12 · heard 9` - read straight off the link: messages that fully left it, messages that
+arrived whole, whether the far end took this phone's notifications (`sub n/a` on the end that
+dialled, which waits on none), and the MTU it negotiated. Two phones side by side therefore say
+which direction is dead: `sent 11 · heard 0` is a phone that cannot hear, and `sub no` on a
+peripheral is one that cannot be heard.
+
 Under it, `sats · wifi · ble · entities N kept of M`: `N` is what this desk holds, and it survives
 the link dropping and the desk restarting, while `M` is the far device's total. A snapshot carries
 eight entities at most, half its own and half what it was told, so `N` climbing by up to eight
