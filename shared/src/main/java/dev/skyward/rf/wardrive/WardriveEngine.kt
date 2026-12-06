@@ -224,14 +224,17 @@ class WardriveEngine(
     fun sessionJson(id: String): String? = store.readText("session_$id.json")
 
     /**
-     * Stores a drive another phone sent. The id is kept, so fetching the same drive twice
-     * replaces the copy instead of stacking duplicates, and the sender's name is recorded so
-     * the list can say where it came from.
+     * Stores a drive that arrived over a cable. [from] names the device it came from.
+     *
+     * The id is the drive's own recording id, so a file offered twice is one drive: a drive that
+     * is already held is left exactly as it is, which is also what keeps a handset's own drive
+     * from coming back up the same cable labelled as somebody else's.
      */
     fun importSession(json: String, from: String): Boolean {
         val session = runCatching { appJson.decodeFromString<WardriveSession>(json) }.getOrNull()
             ?: return false
         if (session.id.isBlank()) return false
+        if (loadSession(session.id) != null) return false
         val stamped = if (session.from.isBlank()) session.copy(from = from.take(32)) else session
         store.write("session_${stamped.id}.json", stamped)
         refreshSessions()

@@ -54,7 +54,7 @@ scale** by how strong the best signal was at each fix.
 - [Watch list](#watch-list)
 - [Two phones, one picture: peer to peer](#two-phones-one-picture-peer-to-peer)
 - [BIRDS-3](#birds-3)
-- [Drives on the desk: the radio link and the cable](#drives-on-the-desk-the-radio-link-and-the-cable)
+- [Drives: the cable, both ways](#drives-the-cable-both-ways)
 - [Moving the intel to another phone](#moving-the-intel-to-another-phone)
 - [Sensor firmware](#sensor-firmware)
 - [License](#license)
@@ -735,14 +735,15 @@ the larger screen shows the globe and the smaller one the wardriving view.
 
 **Sharing with** says whose phone is on the other end. **MY OWN DEVICES** shares everything below;
 **A FRIEND** shares the radios, the fix, the board intel and the entity table both ways, and keeps
-the drive library, the shared drive recording and forwarded Watcher commands on your own devices.
+forwarded Watcher commands on your own devices. Recorded drives are not on this link at all, in
+either direction - a drive is a file, and files go over the cable.
 
 The choice is announced over the link with every message, and the entity table crosses only
 between two devices that made the same one. A phone set to a friend and one set to your own
 devices stay linked and still share the radios and the fix; each PEER card then says the other
 device is on a different setting, instead of the intel quietly stopping.
 
-Six things travel, the same way in both directions:
+Five things travel, the same way in both directions:
 
 | What | Why |
 | --- | --- |
@@ -750,7 +751,6 @@ Six things travel, the same way in both directions:
 | the GPS fix | the other phone's position while this one has none |
 | board intel | an ESP32 on one phone's cable is a radio on both |
 | logged entities | satellites, aircraft, drones, mesh nodes and watch hits, drawn cyan as the peer's catch |
-| drives | a drive started on either phone is recorded by both, and a finished one can be fetched |
 | Watcher commands | a command said to either phone is obeyed by both |
 
 The **PEER** card names the other phone, its screen role, its Wi-Fi/BLE totals, its GPS and
@@ -779,31 +779,47 @@ for their catalogue numbers on every element-set refresh and gives them the same
 as everything else, with a gold glow when caught, but there are no live elements to propagate, so
 nothing is plotted today. They appear automatically if any of them is catalogued again.
 
-## Drives on the desk: the radio link and the cable
+## Drives: the cable, both ways
 
-A wardrive recorded on the phone can reach the desk two ways, and both end in the same store -
-`~/.signal-intelgo/wardrive`, one JSON file per drive - so a drive is listed once however it
-arrived, and a second fetch of the same drive replaces the file rather than duplicating it.
+A recorded drive is a file, not an observation, so it does not travel the peer link. It goes over
+a cable, and everything at the end of one reads it the same way: one JSON file per drive, named
+after the drive's own id, so a second copy of the same drive replaces the first instead of
+stacking a duplicate beside it.
 
-**Over BLE.** Setup -> **PEER · THE PHONE** links the desk to the handset's peer service as a
-central: it scans for the service, subscribes, and writes its first request a second and a half
-after the link is up instead of waiting to be spoken to. `ASK FOR THE LIST` asks again. Each drive
-the phone offers is fetched in slices over the peer protocol (`KIND_LOGS`, gzipped, cut into
-parts), rebuilt and saved. The link line says which of the two silences it is:
-`linked · 12 frames · nothing complete yet` is traffic that arrived but would not decode, while
-`waiting for a snapshot` is a phone that has not answered at all.
+There is no cable a handset can hold to another handset. An Android phone is a USB *host* to its
+own peripherals, and the one device-to-device mode it has - MTP - is what a computer reads it
+with; an app cannot be the far end of it from the phone side. So the host between two phones is a
+machine: the desk, or any computer a handset is plugged into. What moves between the phones is a
+folder.
 
-**Over a cable.** The phone mirrors every drive, as it closes, into a folder a cable can read:
-`Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json`. The Log tab's
-**USB share** card shows that path and how many drives are in it. On the desk, Setup -> **USB FILE
-SHARING** finds the handset with `adb` (the SDK's own, or whatever is on `PATH`), pulls that folder
-into `~/.signal-intelgo/usb-pull` and imports what it finds, re-reading a phone that stays plugged
-in every fifteen seconds. `PULL NOW` forces a pass. `adb` is the one USB path a JVM can read on
-Windows - MTP is a shell namespace, not a drive letter - so without the SDK the pane says so, and a
-card copied by hand still works by dropping its session files into the wardrive folder.
+**Out of the phone.** Every drive is mirrored into
+`Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json` as it closes, and
+once when the app starts. The Log tab's **USB share** card shows that path and how many drives are
+in it; **WRITE FILES NOW** rewrites them.
 
-**USB, one cable** is the pairing that matters here: the phone needs no radio link and the desk
-needs no subscriber, and the files survive the phone being switched off afterwards.
+**Into the phone.** `Android/data/dev.skyward.rf/files/SignalIntelGo/incoming` is read for drives
+when the app starts, and by **TAKE FROM CABLE** on the same card. Each file is imported once and
+renamed `<name>.imported`, so a later pass does not read it again. A drive this handset already
+holds is left exactly as it is, which is also what keeps a phone's own drive from coming back up
+the cable wearing somebody else's name. A drive taken in joins the list under the card, tagged
+with where it came from, and is shown on the map or exported like any other.
+
+**The desk in between.** Setup -> **USB FILE SHARING** finds a handset with `adb` (the SDK's own,
+or whatever is on `PATH`), pulls the two folders above into `~/.signal-intelgo/usb-pull` and
+imports what it finds, re-reading a phone that stays plugged in every fifteen seconds; `PULL NOW`
+forces a pass. It then pushes every drive it holds into each plugged handset's `incoming` folder,
+skipping a phone that has been given that drive already. Two phones plugged into the desk therefore
+end up with each other's drives without the link at all, and a drive the desk got from one of them
+does not come home as a second copy, because the id is the same.
+
+`adb` is the one USB path a JVM can read on Windows - MTP is a shell namespace, not a drive letter
+- so without the SDK the pane says so, and a folder copied by hand still works by dropping its
+session files into `incoming` on the phone.
+
+The link keeps its wire for the live sweeps: nothing here needs Bluetooth, nothing here needs both
+apps open, and the files survive the phone being switched off afterwards. The peer protocol is
+version 4 - the one without the drive transfer - so a build that still offers or asks for a drive
+is refused rather than linked into half a feature, and both ends must be the same build.
 
 ### Testing the link across three devices
 
@@ -842,57 +858,6 @@ eight entities at most, half its own and half what it was told, so `N` climbing 
 every five seconds is the healthy shape rather than a slow link. `N` stuck at zero with `M` above
 it is a device offering nothing; `receiving snapshots` with a frozen `N` while the other device's
 own PEER card counts up is the third hop being starved.
-
-A drive fetched from the list ends in `saved <name> · N fixes · X km`, or in
-`the phone stopped sending that drive` after twenty seconds of silence - `that drive did not unpack`
-and `that drive did not parse` mean every part arrived and the contents are what is wrong.
-
-On the phones, FETCH asks the device that offered the drive rather than whichever link came up
-first: with the tablet in the middle, the desk offers no drives and answers no request, so asking
-it looked exactly like a phone that refused to send.
-
-A phone that has the drive and will not send it now says why, on the card that asked: a library
-kept on your own devices, or a session file that has gone, reads as one of those two sentences
-instead of twenty seconds of silence. A request that gets no answer at all is asked again every
-four seconds until the twenty-second clock runs out, so one message lost on the link no longer
-costs the fetch. Silence from that point on means the asking phone was never heard, not refused.
-The repeats stop at the first slice, because a holder asked again starts the transfer over; from
-there the twenty seconds are measured from the last slice to arrive, so a drive that stops halfway
-reads as `the drive stopped after N of M slices` instead of a card that says `fetching` for as long
-as the link holds.
-
-OFFER MINE puts this phone's drive list on every link, trimmed to what that link can carry: newest
-first, up to twelve names, measured against the link's own budget rather than assembled at full
-size, which is what made the button appear to do nothing on a link still at the default MTU. A
-list that cannot fit even one drive says `the drive list will not fit this link` on the card that
-offered it. If the other device's service table was read before it had published the link service,
-it is read again up to three times and the link is then called what it is -
-`the other device has not published the link service` - rather than reported as linked while only
-one direction works.
-
-The list is offered again while the wire is idle - four times on the five-second clock until the
-other device has said what it has, then every fifteen - so one lost with a cleared queue or sent
-before the far end subscribed heals by itself instead of costing a reconnect. The fast repeat is
-bounded because not every device answers: a desk has no drive list of its own to offer, so waiting
-for one would keep a narrow link's idle wire busy with a list nobody replies to. On a link this phone dialled the list is
-not queued until the far end has taken the notification subscription, because before that the
-service table has not been read and not one frame of it can be written: it used to be queued and
-then cleared by the refusal streak a second later, with `offering 3 drives to the other device`
-already on the card. Pressing OFFER MINE says what it queued (`offering 3 drives to the other device`) or that it could
-not. An empty list is an answer rather than silence: a peer with no drives to fetch says so on the
-card, instead of leaving `Nothing offered yet` up for a phone that had answered. An open PEER
-card asks for the list by itself - every five seconds while a link is up and no answer has come -
-and says so (`Asked the other phone for its list - waiting for an answer`), so the side that can
-offer nothing does not have to be found by pressing REFRESH LIST. Asking stops at the answer, not
-at the first drive: a phone with an empty library has answered, and its card reads `The other phone
-is offering no drives` rather than asking forever, and pressed with no link up it says
-`no other device is linked`. The card is drawn whether or not a link holds: with the link off, or
-with none yet, it says which and how many drives this handset has to offer, instead of taking the
-buttons away in exactly the state that needs them found. Half a link is
-named too - `the other device is not taking the link's messages` when a queue cannot drain because
-the far end never subscribed, and `the other device has not sent anything back` when this side has
-been writing for thirty seconds and heard nothing, which is the shape of one phone showing FETCH
-while the other offers nothing.
 
 ### What a shown drive looks like
 

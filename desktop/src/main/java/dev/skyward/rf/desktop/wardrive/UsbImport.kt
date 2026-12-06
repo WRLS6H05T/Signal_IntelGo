@@ -39,6 +39,9 @@ class UsbImport(
     /** What the phone's files looked like last time, so an unchanged tree is not copied again. */
     private var lastPhonePrint = ""
 
+    /** Drives already pushed into each serial's cable inbox, so a poll pushes only new ones. */
+    private val pushed = HashMap<String, MutableSet<String>>()
+
     /** What the Setup pane shows: whether a cable path exists, and what it last did. */
     data class State(
         val adb: String = "",
@@ -185,6 +188,7 @@ class UsbImport(
             // either layout imports.
             importFolder(File(scratch, "data/wardrives"))
             importFolder(File(scratch, "SignalIntelGo/wardrives"))
+            pushDrives(adb, serial)
             // Everything else it keeps: its signal log, its logged intel and its settings.
             // Only when it has actually changed - this poll runs every fifteen seconds, and
             // deleting and re-copying the whole tree each pass is disk churn for nothing.
@@ -219,6 +223,35 @@ class UsbImport(
             },
             at = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * Puts every drive this desk holds into [serial]'s cable inbox.
+     *
+     * This is the other direction of the same cable, and the whole of file sharing between two
+     * handset: there is no link a phone can hold to another phone, but both can be plugged into
+     * a host, and the host is this desk. A drive that arrived from one handset is therefore
+     * pushed into the next one's inbox, where that handset imports it on its next launch or on
+     * TAKE FROM CABLE.
+     *
+     * Only drives this serial has not already been given are pushed: the poll runs every
+     * fifteen seconds, and re-sending the whole library each pass is a file rewritten on the
+     * phone for nothing. A handset keeps the drives it already has, so a phone's own drive
+     * coming back to it costs a copy.It is renamed there and never imported twice.
+     */
+    private fun pushDrives(adb: File, serial: String) {
+        val done = pushed.getOrPut(serial) { HashSet() }
+        val fresh = drives.list().filter { it.id !in done }
+        if (fresh.isEmpty()) return
+        val folder = "$REMOTE/SignalIntelGo/incoming"
+        if (run(adb, "-s", serial, "shell", "mkdir", "-p", folder) == null) return
+        for (row in fresh) {
+            val file = drives.pathOf(row.id) ?: continue
+            val out = run(adb, "-s", serial, "push", file.path, "$folder/desk_${row.id}.json")
+            // adb answers a failed push with its reason on stdout, so the words are what
+            // decides: marking a refusal as done would leave the drive never sent.
+            if (out != null && !out.contains("error")) done.add(row.id)
+        }
     }
 
     /**

@@ -40,7 +40,6 @@ import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.SignalScale
 import dev.skyward.rf.core.Units
-import dev.skyward.rf.peer.PeerAsk
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.wardrive.LoggedCategories
 import dev.skyward.rf.wardrive.SessionSummary
@@ -159,8 +158,6 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
 
         item { WigleCard(c) }
 
-        item { PeerLogsCard(c, df) }
-
         item { UsbShareCard(c) }
 
         item {
@@ -277,113 +274,14 @@ private fun SessionRow(
     }
 }
 
-@Composable
-/**
- * The drives the other phone has recorded.
- *
- * The link carries live sweeps all the time; a recorded drive is a file, so it is fetched on
- * request instead of pushed. Fetching copies it into this phone's list, marked with the name of
- * the phone it came from.
- */
-private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
-    val peer by c.peer.state.collectAsState()
-    val offered by c.peerLogs.collectAsState()
-    val sessions by c.wardrive.sessions.collectAsState()
-
-    // This card is where the peer's drives are shown, so it is where they are asked for. It used
-    // to wait to be told: a link up, nothing on the card, and the other phone's list only crossing
-    // if someone found REFRESH LIST. Asked again on the ask clock until the other phone answers -
-    // an empty answer counts, which is what ends the loop - so neither end sits on an empty list
-    // wondering whether its request ever crossed. The effect is tied to the link, so it stops when
-    // the card is left or the link drops.
-    LaunchedEffect(peer.connected) {
-        while (true) {
-            val now = c.peer.state.value
-            if (!PeerAsk.wanted(now.connected, now.peerDrivesKnown)) break
-            c.peer.requestLogList()
-            delay(PeerAsk.ASK_MS)
-        }
-    }
-
-    // Drawn in every state. It used to be hidden unless a link held, and a phone with the link off
-    // - which is how a phone sits most of the time - had no drive sharing on it at all: no button
-    // to press, and nothing saying the buttons existed anywhere. The link is the one thing this
-    // card needs, so it says which part is missing instead of disappearing.
-    SectionCard(
-        title = "Peer drives",
-        trailing = when {
-            peer.connected -> peer.peerName.ifBlank { "linked" }
-            peer.running -> "no link"
-            else -> "link off"
-        },
-    ) {
-        Text(
-            "Recorded on the other phone. FETCH copies a drive here, where it joins the list " +
-                "below and can be shown on the map or exported.",
-            color = Sky.textDim,
-            fontSize = 11.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("REFRESH LIST", Sky.cyan) { c.peer.requestLogList() }
-            SmallAction("OFFER MINE", Sky.mesh) { c.peer.sendLogList() }
-        }
-        if (!peer.connected) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                (if (peer.running) "No other device linked yet. " else "The link is off. ") +
-                    "Turn it on in Setup, under Two devices. This handset has ${sessions.size} " +
-                    "drive${if (sessions.size == 1) "" else "s"} to offer.",
-                color = Sky.textDim,
-                fontSize = 10.sp,
-            )
-        }
-        // What the link is doing, next to the button that asked: fetching, received, or the
-        // other phone never sending it. It used to be written on Setup, a tab away from FETCH.
-        if (peer.connected && peer.detail.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(peer.detail, color = Sky.cyan, fontSize = 9.sp)
-        }
-        if (peer.connected && offered.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                // An empty answer and no answer are different things: one means the other phone
-                // has nothing to fetch, the other that it has not said. This card showed the
-                // same line for both, so a peer with no drives read as a broken button.
-                when {
-                    peer.peerDrivesKnown -> "The other phone is offering no drives."
-                    peer.peerListAsked ->
-                        "Asked the other phone for its list - waiting for an answer."
-                    else -> "Nothing offered yet - press REFRESH LIST."
-                },
-                color = Sky.textDim,
-                fontSize = 10.sp,
-            )
-        }
-        offered.forEach { info ->
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(info.name, color = Sky.text, fontSize = 12.sp)
-                    Text(
-                        "${df.format(Date(info.at))} · ${info.points} fixes · " +
-                            Units.distance(info.km, c.settings.distanceUnit, 2),
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                    )
-                }
-                SmallAction("FETCH", Sky.cyan) { c.peer.requestLog(info.id) }
-            }
-        }
-    }
-}
-
 /**
  * The cable side of sharing, on the phone.
  *
- * The radio link shares a drive while both apps are open; a cable shares everything that is stored
- * and keeps working with the link off. The files are written as each drive closes, so this card is
- * mostly the answer to "where did they go, and did it work".
+ * A drive is a file, and a file is the one thing a cable carries without a link. The folder
+ * below the buttons is written for the desk to pull; the one beside it is where a drive for
+ * this handset is left - by the desk pushing one it holds, or by hand off the other phone. It
+ * is read when the app starts and again here, so a phone that has been plugged in has the
+ * other device's drives without anyone having to press anything first.
  */
 @Composable
 private fun UsbShareCard(c: Container) {
@@ -391,9 +289,9 @@ private fun UsbShareCard(c: Container) {
     var result by remember { mutableStateOf<String?>(null) }
     SectionCard(title = "USB share", trailing = "${sessions.size} drives") {
         Text(
-            "Plug the phone into the desk and every drive recorded here copies across without " +
-                "Bluetooth. Each session is written to the folder below as it closes, so the desk " +
-                "has nothing to wait for on this end.",
+            "Recorded drives travel by cable, not by the radio link: every drive recorded here " +
+                "is written to the folder below as it closes, and a drive left in the other " +
+                "folder is taken into this phone's list.",
             color = Sky.textDim,
             fontSize = 11.sp,
         )
@@ -404,6 +302,15 @@ private fun UsbShareCard(c: Container) {
             SmallAction("WRITE FILES NOW", Sky.cyan) {
                 val n = c.usbExport.export()
                 result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
+            }
+            SmallAction("TAKE FROM CABLE", Sky.mesh) {
+                val taken = c.cableInbox.import(c.cableFolder())
+                result = when {
+                    !taken.folder -> "This handset has no folder a cable can reach."
+                    taken.imported > 0 -> "${taken.imported} drive(s) taken from the cable"
+                    taken.seen > 0 -> "No new drives in the cable folder."
+                    else -> "Nothing waiting in the cable folder."
+                }
             }
         }
         result?.let {

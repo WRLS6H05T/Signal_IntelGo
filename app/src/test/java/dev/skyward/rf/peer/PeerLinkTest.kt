@@ -32,9 +32,6 @@ class PeerLinkTest {
         },
     )
 
-    private fun part(idx: Int, total: Int) =
-        PeerProtocol.LogPart(id = "drive", idx = idx, total = total, data = "x".repeat(40))
-
     private fun drain(link: PeerLink): List<ByteArray> = buildList {
         while (true) add(link.take() ?: break)
     }
@@ -71,19 +68,6 @@ class PeerLinkTest {
     }
 
     @Test
-    fun `one link going away cannot cancel the other link's drive`() {
-        val phone = PeerLink("phone", central = true)
-        val desk = PeerLink("desk", central = false)
-        phone.startTransfer(listOf(part(0, 2), part(1, 2)))
-        desk.startTransfer(listOf(part(0, 2)))
-
-        desk.clear()   // the desk disconnected, and this used to clear every queue on the phone
-
-        assertEquals(0, desk.partsLeft())
-        assertEquals("the phone's drive is untouched", 2, phone.partsLeft())
-    }
-
-    @Test
     fun `a wedged link drops its own sweep and leaves the neighbour's alone`() {
         val phone = PeerLink("phone", central = true)
         val desk = PeerLink("desk", central = false)
@@ -99,31 +83,22 @@ class PeerLinkTest {
     }
 
     @Test
-    fun `a link mid-transfer never gives up, however long it refuses`() {
-        val phone = PeerLink("phone", central = true)
-        phone.startTransfer(listOf(part(0, 1)))
-        phone.offerSweep(sweep())
-
-        repeat(200) { assertFalse(phone.refused(limit = 50)) }
-        assertEquals(1, phone.partsLeft())
-    }
-
-    @Test
-    fun `a sweep replaces a sweep but never a queued request`() {
+    fun `a sweep replaces a sweep but never a message already queued`() {
         val link = PeerLink("phone", central = true)
         assertTrue(link.offerSweep(sweep()))
         assertFalse("a second sweep waits its turn", link.offerSweep(sweep()))
 
         val empty = PeerLink("other", central = true)
-        assertTrue(empty.offer(PeerProtocol.Message(kind = PeerProtocol.KIND_LOGS, wantList = true)))
+        val answer = PeerProtocol.Message(kind = PeerProtocol.KIND_SKY, id = "abc123", name = "Desk", at = 1L, sats = 7)
+        assertTrue(empty.offer(answer))
         assertFalse(empty.offerSweep(sweep()))
-        // What comes off the queue is the request and nothing else: decode it back to be sure the
-        // refused sweep did not sneak a frame in ahead of it.
+        // What comes off the queue is the message that was there and nothing else: decode it back
+        // to be sure the refused sweep did not sneak a frame in ahead of it.
         val asm = PeerFrames.Assembler()
         val back = drain(empty).mapNotNull { asm.add(it) }.firstOrNull()
-            ?: throw AssertionError("the request never reassembled")
+            ?: throw AssertionError("the queued message never reassembled")
         val decoded = PeerProtocol.decode(String(back, Charsets.UTF_8))
-        assertEquals("the queued message is still the request", true, decoded?.wantList)
+        assertEquals("the queued message is still the one that was there", 7, decoded?.sats)
         assertTrue("and it carries no sweep", decoded?.wifi.isNullOrEmpty())
     }
 

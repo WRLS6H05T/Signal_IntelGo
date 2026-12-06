@@ -33,10 +33,12 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
         }
         runCatching {
             File(root, "SignalIntelGo/readme.txt").writeText(
-                "Signal IntelGo drives for the desktop command centre.\n" +
-                    "Plug the phone in and use the desk's Setup > USB import, or run:\n" +
+                "Signal IntelGo drives, for a desk or another phone over the cable.\n" +
+                    "Plug the phone in and use the desk's Setup > PULL NOW, or run:\n" +
                     "  adb pull /sdcard/Android/data/dev.skyward.rf/files/SignalIntelGo\n" +
-                    "Files here are the sessions as recorded; the app rewrites them after every drive.\n",
+                    "Files here are the sessions as recorded; the app rewrites them after every \n" +
+                    "drive. A drive for this phone goes in SignalIntelGo/incoming and is taken on \n" +
+                    "the next launch, or with TAKE FROM CABLE on the log screen.\n",
             )
         }
         return written

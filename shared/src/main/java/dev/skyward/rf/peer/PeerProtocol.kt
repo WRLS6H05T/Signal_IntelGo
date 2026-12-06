@@ -8,9 +8,15 @@ import kotlinx.serialization.json.Json
  *
  * Both ends are the same kind of peer. There is no host and no follower: neither phone assigns
  * the other a scan, rewrites its settings or speaks for it. What travels is what each side has
- * to offer - the networks and advertisers its own radios heard, its fix, its boards, the
- * entities it has logged and the drives it has recorded - so your own two devices, or two
- * friends' phones, end up holding the same intel without either of them being in charge.
+ * to offer - the networks and advertisers its own radios heard, its fix, its boards and the
+ * entities it has logged - so your own two devices, or two friends' phones, end up holding the
+ * same intel without either of them being in charge.
+ *
+ * Recorded drives are files, not observations, and do not cross this link. They used to: a list of
+ * names, a request for one and a run of slices, all fitted to a twenty-byte pipe, which is a
+ * transfer that works only while both apps are open and eats the wire the live sweeps use. A drive
+ * goes over a cable instead - the same folder the desk already reads - so what is left here is
+ * live data.
  *
  * Data only, deliberately: nothing here asks the other end to do anything. There is no command
  * kind, no recording control and no screen role, because a shared observation is not an
@@ -26,16 +32,14 @@ import kotlinx.serialization.json.Json
 object PeerProtocol {
 
     /**
-     * Bumped when the link stops being what the old one was. This version is the data-only one:
-     * the forwarded-command kind, the voice field and the screen role are gone, so a build that
-     * still expects to be obeyed or to be told what to show is refused rather than half-linked.
+     * Bumped when the link stops being what the old one was. Version 4 is the one without the
+     * drive transfer: the list of drives, the request for one, its slices and the refusal are
+     * gone, so a build that still offers or asks for a drive is refused rather than linked into
+     * half a feature - it would wait out its own clock for an answer nothing here sends.
      */
-    const val VERSION = 3
+    const val VERSION = 4
 
     const val KIND_SKY = "sky"
-
-    /** Messages about recorded drives, as opposed to live sweeps. */
-    const val KIND_LOGS = "logs"
 
     /** Whose phone is on the other end: a second device of yours, or one a friend is holding. */
     const val SHARE_OWN = "own"
@@ -69,23 +73,6 @@ object PeerProtocol {
         val key: String get() = "$layer:$id"
     }
 
-    /** One recorded drive this phone is offering, as the other one sees it in its list. */
-    @Serializable
-    data class LogInfo(
-        val id: String,
-        val name: String,
-        val at: Long,
-        val points: Int,
-        val km: Double,
-        val wifi: Int,
-        val ble: Int,
-        val best: Int,
-    )
-
-    /** One slice of a drive being sent; [total] must agree on every slice. */
-    @Serializable
-    data class LogPart(val id: String, val idx: Int, val total: Int, val data: String)
-
     @Serializable
     data class Message(
         val v: Int = VERSION,
@@ -112,36 +99,6 @@ object PeerProtocol {
         val cellUsed: Boolean = false,
         val wifi: List<Ap> = emptyList(),
         val ble: List<Device> = emptyList(),
-        /** The drives this phone has recorded and is willing to hand over. */
-        val logs: List<LogInfo> = emptyList(),
-        /**
-         * Whether this message *is* the drive list, including a list with nothing in it.
-         *
-         * An empty list used to be indistinguishable from no answer at all: the receiving card
-         * said "Nothing offered yet" whether the other phone had no drives or had never spoken,
-         * and the drives it used to offer were never forgotten. One device showed FETCH and the
-         * other showed nothing, with no line on either card to say why. The flag is what lets an
-         * empty list be an answer, and it is additive - a build that does not set it still reads
-         * the drives that are there.
-         */
-        val offers: Boolean = false,
-        /** Asks the other phone to push its list of drives. */
-        val wantList: Boolean = false,
-        /** The id of a drive to fetch; it answers with a run of [part] messages. */
-        val want: String = "",
-        /** One slice of a drive on its way over. */
-        val part: LogPart? = null,
-        /**
-         * The id of a drive this phone will not send, with [refuseWhy] in words the other end
-         * can show.
-         *
-         * A drive that could not leave used to be answered with nothing at all: the asking phone
-         * waited out its twenty seconds and reported the other device's silence, which is exactly
-         * what it reports for a request that was lost on the way. A statement about this phone's
-         * own library, like [recording], and no request of any kind. See [PeerRefusal].
-         */
-        val refuse: String = "",
-        val refuseWhy: String = "",
         /** Whether this phone is recording a drive right now, and what it called that drive. */
         val recording: Boolean = false,
         val recordName: String = "",

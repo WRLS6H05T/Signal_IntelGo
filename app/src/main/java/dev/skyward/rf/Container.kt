@@ -36,6 +36,7 @@ import dev.skyward.rf.sky.MeshSource
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.wardrive.LoggedRegistry
 import dev.skyward.rf.wardrive.SignalLog
+import dev.skyward.rf.wardrive.CableInbox
 import dev.skyward.rf.wardrive.UsbExport
 import dev.skyward.rf.wardrive.WardriveEngine
 import kotlinx.coroutines.CoroutineScope
@@ -117,8 +118,18 @@ class Container(context: Context) {
      */
     val usbExport = UsbExport(appContext, wardrive)
 
+    /** Drives a cable left for this phone, taken into the list beside this one. */
+    val cableInbox = CableInbox(wardrive)
+
+    /** Where a host drops a drive for this handset; null when there is no shared storage. */
+    fun cableFolder(): File? =
+        appContext.getExternalFilesDir(null)?.let { File(it, CableInbox.FOLDER) }
+
     init {
         scope.launch { wardrive.sessions.collect { usbExport.export() } }
+        // A drive the cable left before this launch is taken now, not on the first visit to
+        // the card: the app is starting anyway, and a file read here is not worth a press.
+        scope.launch { cableInbox.import(cableFolder()) }
     }
 
     val rf = RfScanner(appContext)
@@ -163,9 +174,6 @@ class Container(context: Context) {
      * and a UDP discovery port, which is not something an app should do uninvited.
      */
     val peer = BlePeer(appContext)
-
-    /** The drives the other phone says it has, as last offered over the link. */
-    val peerLogs = MutableStateFlow<List<PeerProtocol.LogInfo>>(emptyList())
 
     /**
      * What other devices have shared, kept on disk.
@@ -423,30 +431,6 @@ class Container(context: Context) {
                 boardBleTotal = boards.bleTotal,
             )
         }
-        // Recorded drives travel on request, not with every sweep: a long drive would hold the
-        // pipe for a minute and stall the live picture both phones are watching.
-        // Drives are offered to your own devices only. A friend's phone gets the intel, not this
-        // phone's drive library: those files are the record of where you have been.
-        peer.logProvider = {
-            if (sharingWithFriend()) {
-                emptyList()
-            } else {
-                wardrive.sessions.value.map {
-                    PeerProtocol.LogInfo(
-                        id = it.id,
-                        name = it.name,
-                        at = it.startedAt,
-                        points = it.points,
-                        km = it.km,
-                        wifi = it.wifiAps,
-                        ble = it.bleDevices,
-                        best = it.bestScore,
-                    )
-                }
-            }
-        }
-        peer.logSource = { id -> if (sharingWithFriend()) null else wardrive.sessionJson(id) }
-
         // The choice is announced with everything this phone sends, so a device on the other end
         // can tell whose phone it is holding before either side offers its entity table.
         peer.shareProvider = { settingsStore.current.peerShareMode }
@@ -488,15 +472,6 @@ class Container(context: Context) {
                 peerIntel.saveIfDirty()
             }
         }
-        peer.onPeerLogs = { list -> peerLogs.value = list }
-        peer.onPeerLog = { json, from ->
-            // A drive that arrives is kept whatever this phone is set to share. Offering it was
-            // the other phone's decision and it made that on its own end; refusing it here - the
-            // guard that used to sit on this line - is why FETCH did nothing at all on a phone
-            // set to share with a friend, which is how a linked pair is usually set up.
-            wardrive.importSession(json, from)
-        }
-
         // Reported so the other phone's card can say a drive is running there. This side never
         // acts on it: recording stays a decision each phone makes for itself.
         peer.recordingProvider = {

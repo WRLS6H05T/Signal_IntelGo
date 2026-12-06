@@ -1,0 +1,87 @@
+package dev.skyward.rf.wardrive
+
+import dev.skyward.rf.core.FileStore
+import dev.skyward.rf.core.appJson
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * The folder a cable leaves a drive in.
+ *
+ * Two rules are worth pinning: a file is dealt with once, and a drive that is already here is not
+ * replaced. The second is what keeps a handset's own drive - which the desk pushes back to every
+ * phone it holds drives for - from coming home labelled as the cable's.
+ */
+class CableInboxTest {
+
+    private fun engine(): Pair<WardriveEngine, File> {
+        val root = Files.createTempDirectory("cable-inbox").toFile()
+        val engine = WardriveEngine(
+            store = FileStore(File(root, "wardrives").apply { mkdirs() }),
+            logged = LoggedRegistry(FileStore(File(root, "logged").apply { mkdirs() })),
+        )
+        return engine to root
+    }
+
+    private fun drive(id: String): String = appJson.encodeToString(
+        WardriveSession.serializer(),
+        WardriveSession(id = id, name = "drive $id", startedAt = 1L, endedAt = 2L),
+    )
+
+    @Test
+    fun `a drive left in the folder is taken and the file renamed`() {
+        val (engine, root) = engine()
+        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        File(dir, "other_phone.json").writeText(drive("abc"))
+
+        val result = CableInbox(engine).import(dir)
+
+        assertTrue(result.folder)
+        assertEquals(1, result.seen)
+        assertEquals(1, result.imported)
+        assertEquals(1, engine.sessions.value.size)
+        assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
+        assertFalse("dealt with once", File(dir, "other_phone.json").exists())
+        assertTrue("the file is kept, under a name no pass reads", File(dir, "other_phone.imported").isFile)
+    }
+
+    @Test
+    fun `a second pass takes nothing, and a missing folder is an answer`() {
+        val (engine, root) = engine()
+        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        File(dir, "a.json").writeText(drive("abc"))
+        val inbox = CableInbox(engine)
+        inbox.import(dir)
+
+        val again = inbox.import(dir)
+
+        assertEquals("nothing left to read", 0, again.seen)
+        assertEquals(0, again.imported)
+        assertEquals(1, engine.sessions.value.size)
+        assertFalse("no folder is said, not thrown", inbox.import(null).folder)
+        assertFalse(inbox.import(File(root, "nowhere")).folder)
+    }
+
+    @Test
+    fun `a drive already here keeps its own name`() {
+        val (engine, root) = engine()
+        val own = drive("own")
+        assertTrue(engine.importSession(own, from = ""))
+        assertTrue("recorded here, so nobody else's", engine.sessions.value.first().from.isBlank())
+
+        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        File(dir, "back_from_the_desk.json").writeText(own)
+        val result = CableInbox(engine).import(dir)
+
+        assertEquals(0, result.imported)
+        assertEquals(1, engine.sessions.value.size)
+        assertTrue(
+            "a handset's own drive does not come back labelled as the cable's",
+            engine.sessions.value.first().from.isBlank(),
+        )
+    }
+}

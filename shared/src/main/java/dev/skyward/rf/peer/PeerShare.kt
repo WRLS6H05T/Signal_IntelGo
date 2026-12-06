@@ -4,10 +4,10 @@ package dev.skyward.rf.peer
  * Whether two devices have chosen the same thing to share.
  *
  * The PEER card offers two choices - your own devices, or a friend's phone - and the difference
- * between them is the drive library: a friend's phone gets the intel and not the record of where
- * you have been. The choice was made on each phone and never compared, so a phone set to a friend
- * and one set to your own devices linked and swapped their entity tables the moment they
- * connected, while the card on each said the other thing.
+ * between them is the entity table: a friend's phone gets the radios and the fix, not the record of
+ * what this phone has caught and where. The choice was made on each phone and never compared, so a
+ * phone set to a friend and one set to your own devices linked and swapped their entity tables the
+ * moment they connected, while the card on each said the other thing.
  *
  * So the choice travels with every message ([PeerProtocol.Message.share]) and the table is offered
  * only toward a device that announced the same one. A device that announces nothing agrees: the

@@ -11,10 +11,10 @@ import java.io.File
 /**
  * Drives that arrived from the handset, kept where the desk keeps everything else.
  *
- * A drive crosses the peer link as the same JSON the phone records, gzipped and cut into parts by
- * `PeerLogs`; this is where the rebuilt text lands. One file per drive, named after its id, so a
- * second fetch of the same drive overwrites rather than duplicating - the phone re-sends an updated
- * session when a drive is still recording.
+ * A drive arrives over the cable, as the same JSON the phone recorded, pulled out of the phone's
+ * own export folder; this is where it lands. One file per drive, named after its id, so a second
+ * pull of the same drive overwrites rather than duplicating - the phone re-writes a session that
+ * is still recording.
  *
  * The stored text is what the phone wrote, with [WardriveSession.from] stamped with the sender's
  * name when the phone did not write one: a drive on this desk has to say which device recorded it.
@@ -64,6 +64,9 @@ class DeskDrives(home: File) {
             .onFailure { return null }
         return row(stamped)
     }
+
+    /** The file one saved drive is stored in, for the copy that goes back out over the cable. */
+    fun pathOf(id: String): File? = File(dir, "peer_$id.json").takeIf { it.isFile }
 
     /**
      * The fixes of one saved drive.

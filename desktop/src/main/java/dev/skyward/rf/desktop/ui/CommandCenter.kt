@@ -347,8 +347,6 @@ fun CommandCenter(
                 },
                 boards = ordered,
                 peer = peerState,
-                onAskDrives = { peer.requestList() },
-                onFetchDrive = { peer.fetch(it) },
                 onShowDrive = { showDrive(it) },
                 usb = usbState,
                 onUsbPull = { usbWant++ },
@@ -1326,8 +1324,6 @@ private fun SetupPane(
     onRead: () -> Unit,
     boards: List<BoardState>,
     peer: DeskPeer.State,
-    onAskDrives: () -> Unit,
-    onFetchDrive: (String) -> Unit,
     onShowDrive: (String) -> Unit,
     usb: UsbImport.State,
     onUsbPull: () -> Unit,
@@ -1600,63 +1596,14 @@ private fun SetupPane(
             fontFamily = Desk.mono,
         )
         Spacer(Modifier.height(6.dp))
-        SectionLabel("DRIVES FROM THE PHONE")
-        Spacer(Modifier.height(8.dp))
         Text(
-            "A drive recorded on the handset crosses the same link: gzipped, cut into parts, rebuilt " +
-                "here and kept under ~/.signal-intelgo/wardrive. Pick one below and its track is drawn " +
-                "on the map.",
+            "A drive comes over the cable, not the radio link: plug the handset in and PULL NOW " +
+                "takes its files. Every drive this desk holds is also pushed back into each " +
+                "handset's own cable folder, so a phone plugged in beside another one ends up " +
+                "with that one's drives without the link at all.",
             color = Desk.dim,
             fontSize = 11.sp,
         )
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onAskDrives) {
-                Text("ASK FOR THE LIST", color = Desk.cyan, fontSize = 10.sp, fontFamily = Desk.mono)
-            }
-            if (peer.fetching.isNotBlank()) {
-                Text(
-                    "fetching · ${peer.progress}/${peer.progressTotal}",
-                    color = Desk.accent,
-                    fontSize = 10.sp,
-                    fontFamily = Desk.mono,
-                )
-            }
-        }
-        if (peer.offered.isEmpty()) {
-            Text(
-                if (peer.linked) "The phone has not offered a list yet." else "Link to the phone first.",
-                color = Desk.dim,
-                fontSize = 11.sp,
-            )
-        } else {
-            peer.offered.forEach { drive ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            drive.name.ifBlank { drive.id },
-                            color = Desk.text,
-                            fontSize = 11.sp,
-                            fontFamily = Desk.mono,
-                        )
-                        Text(
-                            clockOf(drive.at) + " · ${drive.points} fixes · " +
-                                String.format("%.1f", drive.km) + " km · " +
-                                "${drive.wifi} AP · ${drive.ble} BLE",
-                            color = Desk.dim,
-                            fontSize = 10.sp,
-                            fontFamily = Desk.mono,
-                        )
-                    }
-                    TextButton(onClick = { onFetchDrive(drive.id) }) {
-                        Text("FETCH", color = Desk.accent, fontSize = 10.sp, fontFamily = Desk.mono)
-                    }
-                }
-            }
-        }
         Spacer(Modifier.height(6.dp))
         Text(
             "KEPT ON THIS DESK",
@@ -1695,10 +1642,6 @@ private fun SetupPane(
                     }
                 }
             }
-        }
-        if (peer.lastSave.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text(peer.lastSave, color = Desk.accent, fontSize = 10.sp, fontFamily = Desk.mono)
         }
         Spacer(Modifier.height(6.dp))
         SectionLabel("USB FILE SHARING")

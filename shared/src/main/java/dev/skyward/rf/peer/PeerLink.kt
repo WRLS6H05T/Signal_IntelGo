@@ -15,10 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger
  *  - a single MTU field was shared by both links, so a message framed for a 517-byte link had its
  *    frames refused on the 23-byte one, which reads exactly like a dead link;
  *  - one outbox meant one link was written to per tick, whichever the code happened to pick;
- *  - and any device disconnecting cleared the queue, cancelling a drive transfer to the other.
+ *  - and any device disconnecting cleared the queue, throwing away the other link's pending work.
  *
  * Each link owns all of it now: [cap] and [payload] come from that link's own negotiated MTU,
- * [clear] touches nothing else, and one link's refusals cannot cancel another's transfer.
+ * [clear] touches nothing else, and one link's refusals cannot empty another's queue.
  */
 class PeerLink(val address: String, val central: Boolean) {
 
@@ -49,9 +49,6 @@ class PeerLink(val address: String, val central: Boolean) {
     var busy: Boolean = false
 
     @Volatile
-    var lastPartAt: Long = 0L
-
-    @Volatile
     var lastQueuedAt: Long = 0L
 
     /**
@@ -77,7 +74,6 @@ class PeerLink(val address: String, val central: Boolean) {
     var sent: Int = 0
 
     private val queue = ArrayDeque<ByteArray>()
-    private val parts = ArrayDeque<PeerProtocol.LogPart>()
     private val frames = AtomicInteger(0)
     private val lock = Any()
 
@@ -99,11 +95,7 @@ class PeerLink(val address: String, val central: Boolean) {
 
     fun isEmpty(): Boolean = synchronized(lock) { queue.isEmpty() }
 
-    fun idle(): Boolean = synchronized(lock) { queue.isEmpty() && parts.isEmpty() }
-
-    fun partsPending(): Boolean = synchronized(lock) { parts.isNotEmpty() }
-
-    fun partsLeft(): Int = synchronized(lock) { parts.size }
+    fun idle(): Boolean = synchronized(lock) { queue.isEmpty() }
 
     /**
      * Encodes [message] into frames for this link; false when it does not fit [cap].
@@ -140,15 +132,10 @@ class PeerLink(val address: String, val central: Boolean) {
         synchronized(lock) { queue.addFirst(chunk) }
     }
 
-    /**
-     * Counts a refused write; true when this link has refused for long enough to be wedged.
-     *
-     * Never true mid-transfer: a drive's slices are the reason to keep trying, and they end in
-     * the fetch timeout rather than in a cleared queue.
-     */
+    /** Counts a refused write; true when this link has refused for long enough to be wedged. */
     fun refused(limit: Int): Boolean = synchronized(lock) {
         failStreak++
-        if (failStreak < limit || parts.isNotEmpty()) {
+        if (failStreak < limit) {
             false
         } else {
             queue.clear()
@@ -165,30 +152,10 @@ class PeerLink(val address: String, val central: Boolean) {
         }
     }
 
-    /** Queues a whole drive, a slice at a time; replaces any transfer already under way. */
-    fun startTransfer(slices: List<PeerProtocol.LogPart>) {
-        synchronized(lock) {
-            parts.clear()
-            parts.addAll(slices)
-        }
-    }
-
-    fun peekPart(): PeerProtocol.LogPart? = synchronized(lock) { parts.firstOrNull() }
-
-    fun dropPart() {
-        synchronized(lock) { parts.removeFirstOrNull() }
-        lastPartAt = System.currentTimeMillis()
-    }
-
-    fun giveUpTransfer() {
-        synchronized(lock) { parts.clear() }
-    }
-
-    /** Drops this link's queues. Never another link's. */
+    /** Drops this link's queue. Never another link's. */
     fun clear() {
         synchronized(lock) {
             queue.clear()
-            parts.clear()
             failStreak = 0
         }
     }
