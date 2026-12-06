@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +40,11 @@ import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.SignalScale
 import dev.skyward.rf.core.Units
+import dev.skyward.rf.peer.PeerAsk
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.wardrive.LoggedCategories
 import dev.skyward.rf.wardrive.SessionSummary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -287,6 +290,21 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
     val offered by c.peerLogs.collectAsState()
     if (!peer.connected) return
 
+    // This card is where the peer's drives are shown, so it is where they are asked for. It used
+    // to wait to be told: a link up, nothing on the card, and the other phone's list only crossing
+    // if someone found REFRESH LIST. Asked again on the ask clock until the other phone answers -
+    // an empty answer counts, which is what ends the loop - so neither end sits on an empty list
+    // wondering whether its request ever crossed. The effect is tied to the link, so it stops when
+    // the card is left or the link drops.
+    LaunchedEffect(peer.connected) {
+        while (true) {
+            val now = c.peer.state.value
+            if (!PeerAsk.wanted(now.connected, now.peerDrivesKnown)) break
+            c.peer.requestLogList()
+            delay(PeerAsk.ASK_MS)
+        }
+    }
+
     SectionCard(title = "Peer drives", trailing = peer.peerName.ifBlank { "linked" }) {
         Text(
             "Recorded on the other phone. FETCH copies a drive here, where it joins the list " +
@@ -311,10 +329,11 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
                 // An empty answer and no answer are different things: one means the other phone
                 // has nothing to fetch, the other that it has not said. This card showed the
                 // same line for both, so a peer with no drives read as a broken button.
-                if (peer.peerDrivesKnown) {
-                    "The other phone is offering no drives."
-                } else {
-                    "Nothing offered yet - press REFRESH LIST."
+                when {
+                    peer.peerDrivesKnown -> "The other phone is offering no drives."
+                    peer.peerListAsked ->
+                        "Asked the other phone for its list - waiting for an answer."
+                    else -> "Nothing offered yet - press REFRESH LIST."
                 },
                 color = Sky.textDim,
                 fontSize = 10.sp,

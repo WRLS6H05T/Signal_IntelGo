@@ -867,7 +867,12 @@ The list is offered again every fifteen seconds while the wire is idle, so one l
 queue or sent before the far end subscribed heals by itself instead of costing a reconnect, and
 pressing OFFER MINE says what it queued (`offering 3 drives to the other device`) or that it could
 not. An empty list is an answer rather than silence: a peer with no drives to fetch says so on the
-card, instead of leaving `Nothing offered yet` up for a phone that had answered. Half a link is
+card, instead of leaving `Nothing offered yet` up for a phone that had answered. An open PEER
+card asks for the list by itself - every five seconds while a link is up and no answer has come -
+and says so (`Asked the other phone for its list - waiting for an answer`), so the side that can
+offer nothing does not have to be found by pressing REFRESH LIST. Asking stops at the answer, not
+at the first drive: a phone with an empty library has answered, and its card reads `The other phone
+is offering no drives` rather than asking forever. Half a link is
 named too - `the other device is not taking the link's messages` when a queue cannot drain because
 the far end never subscribed, and `the other device has not sent anything back` when this side has
 been writing for thirty seconds and heard nothing, which is the shape of one phone showing FETCH

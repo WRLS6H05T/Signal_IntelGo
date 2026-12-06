@@ -149,6 +149,8 @@ class BlePeer(private val context: Context) {
          * both, so a peer with nothing to fetch reads as a peer whose button did not work.
          */
         val peerDrivesKnown: Boolean = false,
+        /** Whether this phone has asked the other one for its list and is waiting on an answer. */
+        val peerListAsked: Boolean = false,
         val detail: String = "off",
         val sent: Int = 0,
         val received: Int = 0,
@@ -768,6 +770,7 @@ class BlePeer(private val context: Context) {
             peerCell = false,
             peerShare = "",
             peerDrivesKnown = false,
+            peerListAsked = false,
             peerBoardWifi = 0,
             peerBoardBle = 0,
             peerRecording = false,
@@ -1104,6 +1107,12 @@ class BlePeer(private val context: Context) {
         }
         if (links.isNotEmpty() && !asked) {
             _state.value = _state.value.copy(detail = "could not ask for the drive list")
+            return
+        }
+        if (asked) {
+            // Said on the card, not in [detail]: an open card asks every few seconds, and the
+            // detail line is where a fault or a transfer belongs, not where a repeat belongs.
+            _state.value = _state.value.copy(peerListAsked = true)
         }
     }
 
