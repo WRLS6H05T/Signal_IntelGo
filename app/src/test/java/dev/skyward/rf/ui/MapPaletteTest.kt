@@ -1,7 +1,9 @@
 package dev.skyward.rf.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -64,17 +66,55 @@ class MapPaletteTest {
     }
 
     @Test
-    fun `label text is black, so a street name reads over the grey road`() {
-        // Carto's street names, route shields and exit numbers are all #333; some names are #666.
-        // Both have to come out as ink rather than as a land tone, or the words disappear into
-        // the road they are written on.
-        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF333333.toInt())))
-        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF666666.toInt())))
-        assertEquals(rgb(Atlas.INK), rgb(atlasPixel(0xFF000000.toInt())))
-        // And the ink must not be within a hair of the road under it.
-        val ink = (Atlas.INK shr 16) and 0xFF
-        val road = (Atlas.ROAD shr 16) and 0xFF
-        assertNotEquals(ink, road)
+    fun `dark cartography is toned into the land, because colour cannot tell a word from a hatch`() {
+        // Carto's street names, route shields and exit numbers are #333; some names are #666.
+        // A railway's hatching and a boundary are those same neutrals, so the atlas tones every
+        // dark neutral into the land and the words are found by shape instead - see below.
+        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF333333.toInt())))
+        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF666666.toInt())))
+        assertEquals(rgb(Atlas.FAINT), rgb(atlasPixel(0xFF000000.toInt())))
+        // The grey the words are set in has to be well clear of the land and the road under them.
+        val label = (Atlas.LABEL shr 16) and 0xFF
+        assertTrue("the words are light", label > 180)
+        assertTrue("and far from the road grey", label - ((Atlas.ROAD shr 16) and 0xFF) > 60)
+    }
+
+    @Test
+    fun `a small dark mark is a word, a long dark line is cartography`() {
+        val w = 44
+        val px = IntArray(w) { 0xFFF2EFE9.toInt() } // bare land
+        for (x in 4..6) px[x] = 0xFF333333.toInt() // a letter
+        for (x in 8..10) px[x] = 0xFF333333.toInt() // and the letter beside it: a word
+        px[3] = 0xFF8A8A8A.toInt() // its anti-aliased edge, half way to the land
+        for (x in 16..43) px[x] = 0xFF333333.toInt() // hatching, longer than any letter
+
+        val words = textMask(px, w, 1)
+
+        assertTrue("the letters are a word", words[5])
+        assertTrue("and their anti-aliased edge is taken with them", words[3])
+        assertFalse("the hatch is cartography", words[30])
+        // A lone mark is not a word: a hatch dash or a symbol stands by itself.
+        val lone = IntArray(12) { if (it == 5) 0xFF333333.toInt() else 0xFFF2EFE9.toInt() }
+        assertFalse("a mark on its own stays cartography", textMask(lone, 12, 1)[5])
+        // Land is never painted as a word, even beside one.
+        assertFalse(words[0])
+    }
+
+    @Test
+    fun `the dark basemap keeps its scrim, but not over the words`() {
+        val w = 12
+        val px = IntArray(w) { 0xFFF2EFE9.toInt() } // bare land
+        for (x in 2..3) px[x] = 0xFF666666.toInt() // a street name's first letter
+        for (x in 6..7) px[x] = 0xFF666666.toInt() // and the next one
+
+        val out = nightPixels(px, w, 1)
+
+        val ground = (out[0] shr 16) and 0xFF
+        assertTrue("the land is dimmed the way the scrim dimmed it", ground < 0x80)
+        assertEquals(rgb(NightInk.LETTER), rgb(out[6]))
+        assertTrue("the word stands well clear of the ground", ((out[6] shr 16) and 0xFF) - ground > 60)
+        // The scrim is baked into a copy: the caller's tile is not edited under it.
+        assertEquals(0xFFF2EFE9.toInt(), px[0])
     }
 
     @Test

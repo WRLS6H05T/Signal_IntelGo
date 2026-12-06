@@ -60,6 +60,15 @@ object TileSources {
 object MapPalettes {
     const val GREY = "grey"
     const val COLOUR = "colour"
+
+    /**
+     * The dark basemap, re-inked.
+     *
+     * The DARK theme draws the same OSM tiles with a 58% scrim over them, which dims Carto's own
+     * street names into the ground they sit on. This palette bakes that scrim into the pixels and
+     * re-sets the words light grey on a dark plate, so a label survives the dark map.
+     */
+    const val NIGHT = "night"
 }
 
 /**
@@ -95,12 +104,14 @@ internal object Atlas {
     /**
      * The words and numbers on the basemap: street names, route shields, exit numbers.
      *
-     * Black, because they are the one thing on the tile that has to be read rather than seen as
-     * a tone. Toning them into the land like the rest of the cartography left a street name and a
-     * route number within a few percent of the road grey underneath, which is unreadable on a
-     * phone in daylight.
+     * Grey rather than white, because the brightest thing on a dark map should still be a live
+     * layer rather than a street name. Carto inks a street name in #333, which came out black on
+     * the atlas and sat within a couple of percent of the road grey it was written on - only the
+     * larger, bolder city names still read. Re-inking the words instead of toning them with the
+     * rest of the cartography is what makes a street name legible over green land and a grey road
+     * alike.
      */
-    const val INK = 0xFF000000.toInt()
+    const val LABEL = 0xFFC8D1DA.toInt()
 }
 
 /**
@@ -133,10 +144,10 @@ internal fun atlasPixel(colour: Int): Int {
         sat <= 12 && lum >= 245 -> Atlas.ROAD
         sat <= 12 && lum >= 225 -> Atlas.LAND
         sat <= 12 && lum >= 150 -> Atlas.BUILT
-        // Label ink (#333 in Carto, #666 for some names) is the darkest neutral on the tile by a
-        // wide margin - railway dashes sit at #707070 and above - so luminance is what separates
-        // words from cartography here.
-        sat <= 12 && lum <= 105 -> Atlas.INK
+        // The darkest neutrals are the cartography's own ink - a railway's hatching, a boundary,
+        // the casing of a street, and the words. Which of those is a word is a question of shape,
+        // not colour, so every one of them is toned into the land here and the words are re-inked
+        // by [textMask] afterwards.
         sat <= 12 -> Atlas.FAINT
         // Yellow secondaries: red and green level, blue well below both.
         abs(r - g) <= 10 && b + 30 <= minOf(r, g) -> Atlas.ROAD
@@ -155,10 +166,207 @@ internal fun atlasTone(source: Bitmap): ImageBitmap {
     val h = source.height
     val px = IntArray(w * h)
     source.getPixels(px, 0, w, 0, 0, w, h)
-    for (i in px.indices) px[i] = atlasPixel(px[i])
+    // The words are found first, while the ink is still darker than every tone the recolour
+    // would put it among.
+    val words = textMask(px, w, h)
+    for (i in px.indices) px[i] = if (words[i]) Atlas.LABEL else atlasPixel(px[i])
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     out.setPixels(px, 0, w, 0, 0, w, h)
     return out.asImageBitmap()
+}
+
+/**
+ * The colours the dark basemap's cartography is re-inked in.
+ *
+ * The letters are grey rather than white: on a map that is already dark the brightest thing
+ * should still be a live layer, not a street name.
+ */
+internal object NightInk {
+    /** The words. Grey, but well clear of the ground the scrim leaves behind. */
+    const val LETTER = 0xFFC8D1DA.toInt()
+    /** The dark theme's scrim, mixed into the tile rather than drawn over the finished map. */
+    const val VEIL = 0xFF050B13.toInt()
+    const val VEIL_ALPHA = 0.58f
+}
+
+/**
+ * The dark basemap: the scrim mixed in, and the labels readable again.
+ *
+ * The scrim used to be drawn over the finished map, and it took Carto's own halo with it: the
+ * white ring behind every street name went as dark as the name, so a small name disappeared while
+ * a large city name - bolder, and set in the darkest ink - still read. Mixing the scrim in here
+ * instead lets the words be set again after it, in grey on a map that is now dark enough for them.
+ *
+ * Pure, so a JVM test can drive it without a Bitmap. [src] is not modified.
+ */
+internal fun nightPixels(src: IntArray, width: Int, height: Int): IntArray {
+    val words = textMask(src, width, height)
+    val out = src.copyOf()
+    for (i in out.indices) {
+        if (((out[i] ushr 24) and 0xFF) >= 8) out[i] = mix(out[i], NightInk.VEIL, NightInk.VEIL_ALPHA)
+        if (words[i]) out[i] = (out[i] and 0xFF000000.toInt()) or (NightInk.LETTER and 0x00FFFFFF)
+    }
+    return out
+}
+
+/** [nightPixels] for a decoded tile. */
+internal fun nightTone(source: Bitmap): ImageBitmap {
+    val w = source.width
+    val h = source.height
+    val px = IntArray(w * h)
+    source.getPixels(px, 0, w, 0, 0, w, h)
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    out.setPixels(nightPixels(px, w, h), 0, w, 0, 0, w, h)
+    return out.asImageBitmap()
+}
+
+/**
+ * The largest a mark can be and still be a letter.
+ *
+ * Carto's own labels stay inside this at every zoom: the small `size` classes sit around 8 px and
+ * the largest city name around 20. A boundary's dash-dot and a station's platform lines run far
+ * past it, which is one of the two things that let shape tell the words from the cartography.
+ */
+private const val WORDS_BOX = 20
+
+/**
+ * Which pixels are the cartography's words, found by shape rather than by colour.
+ *
+ * Carto inks a street name in #333 and some names in #666, on a white halo. The halo is the only
+ * thing that separates a name from the road under it, and both the atlas and the dark theme's
+ * scrim take it away - so the words have to be set again, which means finding them first. Colour
+ * alone cannot: a railway's hatching, a boundary's dash-dot, a station's platform ticks and a
+ * street's casing are the same neutral darks. Shape can - a letter is a small mark and a hatch is
+ * a line - so dark neutral pixels are grouped into marks and only the small ones are words.
+ *
+ * Their anti-aliased edges are taken with them. Without that a one-pixel street name comes out as
+ * a row of bright specks instead of a word, because only the darkest pixels of a thin stroke are
+ * dark enough to have been picked up at all.
+ */
+internal fun textMask(pixels: IntArray, width: Int, height: Int): BooleanArray {
+    val out = BooleanArray(pixels.size)
+    if (width <= 0 || height <= 0 || pixels.size < width * height) return out
+    val dark = BooleanArray(width * height) { isDarkInk(pixels[it]) }
+    val seen = BooleanArray(width * height)
+    val queue = IntArray(width * height)
+    val marks = ArrayList<Mark>()
+    for (start in 0 until width * height) {
+        if (!dark[start] || seen[start]) continue
+        var head = 0
+        var tail = 0
+        queue[tail++] = start
+        seen[start] = true
+        var x0 = start % width
+        var x1 = x0
+        var y0 = start / width
+        var y1 = y0
+        while (head < tail) {
+            val i = queue[head++]
+            val x = i % width
+            val y = i / width
+            if (x < x0) x0 = x
+            if (x > x1) x1 = x
+            if (y < y0) y0 = y
+            if (y > y1) y1 = y
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny < 0 || ny >= height) continue
+                for (dx in -1..1) {
+                    val nx = x + dx
+                    if (nx < 0 || nx >= width) continue
+                    val j = ny * width + nx
+                    if (dark[j] && !seen[j]) {
+                        seen[j] = true
+                        queue[tail++] = j
+                    }
+                }
+            }
+        }
+        if (tail < 2) continue
+        if (x1 - x0 + 1 > WORDS_BOX || y1 - y0 + 1 > WORDS_BOX) continue
+        marks.add(Mark(x0, y0, x1, y1, queue.copyOf(tail)))
+    }
+    // A letter belongs to a word. A hatch dash, a transit symbol or a lone tick stands by itself,
+    // and lifting it would scatter bright specks over a map that has more important things on it.
+    for (a in marks.indices) {
+        val mark = marks[a]
+        var grouped = false
+        for (b in marks.indices) {
+            if (b == a) continue
+            val other = marks[b]
+            val dx = maxOf(0, maxOf(mark.x0 - other.x1, other.x0 - mark.x1))
+            val dy = maxOf(0, maxOf(mark.y0 - other.y1, other.y0 - mark.y1))
+            if (maxOf(dx, dy) <= 3) {
+                grouped = true
+                break
+            }
+        }
+        if (grouped) for (i in mark.pixels) out[i] = true
+    }
+    // The anti-aliased edge belongs to the word: without it a thin name is a row of specks. Only
+    // one step out, and only the half-tones - the halo is as pale as the land and is left alone.
+    val words = out.copyOf()
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            val i = y * width + x
+            if (words[i]) continue
+            var near = false
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny < 0 || ny >= height) continue
+                for (dx in -1..1) {
+                    val nx = x + dx
+                    if (nx < 0 || nx >= width) continue
+                    if (words[ny * width + nx]) {
+                        near = true
+                        break
+                    }
+                }
+                if (near) break
+            }
+            if (near) out[i] = isEdgeInk(pixels[i])
+        }
+    }
+    return out
+}
+
+/** One dark mark on the tile: its bounds, and the pixels it is made of. */
+private class Mark(val x0: Int, val y0: Int, val x1: Int, val y1: Int, val pixels: IntArray)
+
+/** The core of a glyph: neutral and dark, the way Carto inks a name. */
+private fun isDarkInk(colour: Int): Boolean = isNeutral(colour) && luminance(colour) <= 105
+
+/**
+ * The anti-aliased edge of one: neutral, and no brighter than a halo over land still is.
+ *
+ * The halo itself is left out on purpose. It is the same near-white as the land on a light tile,
+ * so lifting it would paint a bright ring around every name instead of a name.
+ */
+private fun isEdgeInk(colour: Int): Boolean = isNeutral(colour) && luminance(colour) <= 150
+
+/** True when a pixel is opaque and carries no hue. */
+private fun isNeutral(colour: Int): Boolean {
+    if (((colour ushr 24) and 0xFF) < 8) return false
+    val r = (colour shr 16) and 0xFF
+    val g = (colour shr 8) and 0xFF
+    val b = colour and 0xFF
+    val hi = maxOf(r, g, b)
+    val lo = minOf(r, g, b)
+    return if (hi == 0) true else (hi - lo) * 100 / hi <= 12
+}
+
+/** Rec. 601 luminance, the same weighting the atlas classifies with. */
+private fun luminance(colour: Int): Int =
+    (((colour shr 16) and 0xFF) * 299 + ((colour shr 8) and 0xFF) * 587 +
+        (colour and 0xFF) * 114) / 1000
+
+/** [from] moved [amount] of the way toward [to]; the alpha of [from] is kept. */
+internal fun mix(from: Int, to: Int, amount: Float): Int {
+    val a = amount.coerceIn(0f, 1f)
+    val r = (((from shr 16) and 0xFF) * (1 - a) + ((to shr 16) and 0xFF) * a).toInt()
+    val g = (((from shr 8) and 0xFF) * (1 - a) + ((to shr 8) and 0xFF) * a).toInt()
+    val b = ((from and 0xFF) * (1 - a) + (to and 0xFF) * a).toInt()
+    return (((from ushr 24) and 0xFF) shl 24) or (r shl 16) or (g shl 8) or b
 }
 
 /** Disk + memory cached raster tiles, loaded off the main thread. */
@@ -191,6 +399,26 @@ class TileStore(
     // switching palette twice must not pay for the pixels twice.
     private val atlas = object : LruCache<Long, ImageBitmap>(96) {
         override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
+    }
+
+    // The dark basemap: the same tiles with the scrim mixed in and the labels re-inked. A
+    // per-pixel pass inside a draw call is a stutter on every pan, so it is built once here.
+    private val night = object : LruCache<Long, ImageBitmap>(96) {
+        override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
+    }
+
+    /** Where a palette's images live: the plain tiles, the atlas, or the night ink. */
+    private fun cacheFor(palette: String): LruCache<Long, ImageBitmap> = when (palette) {
+        MapPalettes.COLOUR -> atlas
+        MapPalettes.NIGHT -> night
+        else -> images
+    }
+
+    /** One tile in [palette]. */
+    private fun toned(palette: String, bmp: Bitmap): ImageBitmap = when (palette) {
+        MapPalettes.COLOUR -> atlasTone(bmp)
+        MapPalettes.NIGHT -> nightTone(bmp)
+        else -> bmp.asImageBitmap()
     }
 
     private fun key(z: Int, x: Int, y: Int): Long =
@@ -233,27 +461,18 @@ class TileStore(
     /** A tile ready for `drawImage`: [cached], with its image wrapper made once per palette. */
     fun cachedImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): ImageBitmap? {
         val k = key(z, x, y)
-        if (palette == MapPalettes.COLOUR) {
-            atlas.get(k)?.let { return it }
-            val bmp = cached(z, x, y) ?: return null
-            return atlasTone(bmp).also { atlas.put(k, it) }
-        }
-        images.get(k)?.let { return it }
+        val cache = cacheFor(palette)
+        cache.get(k)?.let { return it }
         val bmp = cached(z, x, y) ?: return null
-        val image = bmp.asImageBitmap()
-        images.put(k, image)
-        return image
+        return toned(palette, bmp).also { cache.put(k, it) }
     }
 
     /** [ancestor], with the parent's image wrapper reused rather than rebuilt. */
     fun ancestorImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): TileImage? {
         val fb = ancestor(z, x, y) ?: return null
         val pk = key(fb.z, fb.x, fb.y)
-        val image = if (palette == MapPalettes.COLOUR) {
-            atlas.get(pk) ?: atlasTone(fb.bitmap).also { atlas.put(pk, it) }
-        } else {
-            images.get(pk) ?: fb.bitmap.asImageBitmap().also { images.put(pk, it) }
-        }
+        val cache = cacheFor(palette)
+        val image = cache.get(pk) ?: toned(palette, fb.bitmap).also { cache.put(pk, it) }
         return TileImage(image, fb.srcX, fb.srcY, fb.srcSize)
     }
 
@@ -286,8 +505,11 @@ class TileStore(
                         val bytes = resp.body?.bytes() ?: return@use false
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use false
                         memory.put(k, bmp)
-                        if (palette == MapPalettes.COLOUR && atlas.get(k) == null) {
-                            atlas.put(k, atlasTone(bmp))
+                        // A toned palette is built here, on the download's own thread, instead of
+                        // inside the frame that first draws the tile.
+                        if (palette != MapPalettes.GREY) {
+                            val cache = cacheFor(palette)
+                            if (cache.get(k) == null) cache.put(k, toned(palette, bmp))
                         }
                         runCatching {
                             val f = fileFor(z, x, y)
@@ -388,6 +610,7 @@ class TileStore(
         memory.evictAll()
         images.evictAll()
         atlas.evictAll()
+        night.evictAll()
         runCatching { dir.deleteRecursively() }
         dir.mkdirs()
     }

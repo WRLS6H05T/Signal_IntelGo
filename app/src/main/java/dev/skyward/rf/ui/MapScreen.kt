@@ -2393,7 +2393,18 @@ private fun TacticalMap(
         // was computed at. Loading still happens outside the draw.
         val tileWindow = remember { TileWindow() }
 
-        LaunchedEffect(tileSource, mapPalette, offline, showTiles, w, h) {
+        // The dark theme used to lay a scrim over the finished map, which dimmed Carto's own
+        // street names along with everything else: a city name still read, a street name did not.
+        // Those tiles are re-inked instead - the scrim is mixed into the pixels and the words are
+        // set again in grey after it - so the scrim must not be drawn a second time.
+        val nightMap = mapPalette != MapPalettes.COLOUR && tileSource == TileSources.DARK
+        val tilePalette = when {
+            mapPalette == MapPalettes.COLOUR -> MapPalettes.COLOUR
+            nightMap -> MapPalettes.NIGHT
+            else -> MapPalettes.GREY
+        }
+
+        LaunchedEffect(tileSource, tilePalette, offline, showTiles, w, h) {
             // Offline: the tiles already on the phone are drawn, and nothing is asked for.
             if (offline || !showTiles) return@LaunchedEffect
             // A pan moves the camera on every touch event, and a load pass per event used to
@@ -2407,12 +2418,12 @@ private fun TacticalMap(
                     )
                     var loaded = false
                     for (t in list) {
-                        if (tileStore.load(tileSource, t.z, t.x, t.y, mapPalette)) loaded = true
+                        if (tileStore.load(tileSource, t.z, t.x, t.y, tilePalette)) loaded = true
                     }
                     // Pull one level out as well, so the next zoom step already has pixels.
                     for (t in list) {
                         if (t.z > 2) {
-                            tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1, mapPalette)
+                            tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1, tilePalette)
                         }
                     }
                     if (loaded) tileVersion++
@@ -2558,7 +2569,7 @@ private fun TacticalMap(
                         if (px <= 0) continue
                         val dst = IntOffset(sx.roundToInt(), sy.roundToInt())
                         val dstSize = IntSize(px + 1, px + 1)
-                        val exact = tileStore.cachedImage(t.z, t.x, t.y, mapPalette)
+                        val exact = tileStore.cachedImage(t.z, t.x, t.y, tilePalette)
                         if (exact != null) {
                             drawImage(
                                 image = exact,
@@ -2572,7 +2583,7 @@ private fun TacticalMap(
                         } else {
                             // Not downloaded yet for this zoom: stretch the nearest cached parent
                             // over the same ground, so zooming never leaves the map blank.
-                            val parent = tileStore.ancestorImage(t.z, t.x, t.y, mapPalette) ?: continue
+                            val parent = tileStore.ancestorImage(t.z, t.x, t.y, tilePalette) ?: continue
                             drawImage(
                                 image = parent.image,
                                 srcOffset = IntOffset(parent.srcX, parent.srcY),
@@ -2585,7 +2596,9 @@ private fun TacticalMap(
                         }
                     }
             // Dark mode is a scrim over the keyless OSM tiles, not a separate paid tile source.
-            if (tileSource == TileSources.DARK && showTiles && !colourMap) {
+            // On the grey palette that scrim is already in the pixels, with the labels re-inked
+            // over it, so a second pass would put the street names back where they were.
+            if (tileSource == TileSources.DARK && showTiles && !colourMap && !nightMap) {
                 drawRect(color = Color(0xFF050B13).copy(alpha = 0.58f))
             }
             if (globeMode) {
