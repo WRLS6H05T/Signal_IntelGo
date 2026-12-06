@@ -961,7 +961,7 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Share scans, intel and drives over BLE", color = Sky.text, fontSize = 13.sp)
+                                    Text("Share scans and intel over BLE", color = Sky.text, fontSize = 13.sp)
                                     Text(
                                         "Two of your own devices, or a friend's, peer to peer: each keeps " +
                                             "wardriving on its own and both end up with the other's findings.",
@@ -974,6 +974,28 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                     onCheckedChange = { on ->
                                         c.settingsStore.update { it.copy(peerEnabled = on) }
                                         if (on) c.peer.start() else c.peer.stop()
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Recorded drives over the USB cable", color = Sky.text, fontSize = 13.sp)
+                                    Text(
+                                        "Writes every drive to the folder a cable can read, and takes a " +
+                                            "drive left in the incoming folder. Works with the link off.",
+                                        color = Sky.textDim,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.usbShareEnabled,
+                                    onCheckedChange = { on ->
+                                        c.settingsStore.update { it.copy(usbShareEnabled = on) }
+                                        // Switched on writes what is already recorded, rather than
+                                        // waiting for the next drive to close. Switched off stops
+                                        // the writes at once and leaves the files that are there.
+                                        if (on) c.usbExport.export()
                                     },
                                 )
                             }

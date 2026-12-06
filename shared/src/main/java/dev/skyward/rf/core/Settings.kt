@@ -170,6 +170,16 @@ data class Settings(
      */
     val tomtomKey: String = "",
     /**
+     * Whether recorded drives go over the cable.
+     *
+     * One switch for both directions: writing every drive into the folder a cable can reach, and
+     * taking a drive a host left in the incoming folder into this phone's list. On by default,
+     * because it is how a drive gets to the desk or another handset without the radio link. Off
+     * stops both - nothing is written and nothing is imported - and the files already there are
+     * left alone rather than deleted: a file on the card was put there by the user or the desk.
+     */
+    val usbShareEnabled: Boolean = true,
+    /**
      * Whether the device switches have already been put back to off once for this install.
      *
      * A file written before the quiet start still says `on` for the aircraft feed, the boards and

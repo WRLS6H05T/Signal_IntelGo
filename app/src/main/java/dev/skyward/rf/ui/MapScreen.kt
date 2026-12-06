@@ -2423,6 +2423,11 @@ private fun TacticalMap(
             android.graphics.Paint().apply {
                 isAntiAlias = true
                 typeface = android.graphics.Typeface.MONOSPACE
+                // A label sits on whatever tile happens to be under it, and a road tag in sand
+                // over a pale street was the one thing on the map that could not be read. The
+                // halo is thin enough to stay out of the way of the text and dark enough to
+                // separate it from the map.
+                setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
             }
         }
 
@@ -2848,7 +2853,10 @@ private fun TacticalMap(
                 }
                 if (labels && a > 0.6f) {
                     labelPaint.color = color.toArgb()
-                    labelPaint.textSize = 9.5f * density
+                    // A road report is read at a glance while moving, so its tag is set larger
+                    // than a satellite's and carries the halo above.
+                    val road = m.layer == Layer.TRAFFIC || m.layer == Layer.WRECK || m.layer == Layer.MEDIC
+                    labelPaint.textSize = (if (road) 11.5f else 9.5f) * density
                     drawContext.canvas.nativeCanvas.drawText(m.short, p.x + iconR * 2.2f, p.y - iconR, labelPaint)
                 }
             }

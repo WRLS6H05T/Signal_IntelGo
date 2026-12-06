@@ -1,0 +1,74 @@
+# The recipe for the official F-Droid catalogue (f-droid.org), not for this repository's own
+# F-Droid repo. The repo this repository publishes is described by fdroid/config.yml beside this
+# directory and built by .github/workflows/fdroid.yml: it serves the APK CI built. f-droid.org
+# builds the app itself, from source, on its own builders, and signs it with its own key.
+#
+# To list the app there, this file is submitted as metadata/dev.skyward.rf.yml in a merge request
+# against https://gitlab.com/fdroid/fdroiddata. Nothing in this repository can open that request:
+# it needs an account there, and a reviewer reads the build before it is accepted.
+#
+# Three values must be current when the request is opened, all read from the commit being listed:
+#
+#   versionName = "1.1.<commit count>"   git rev-list --count HEAD
+#   versionCode = 1 + <commit count>     (see app/build.gradle.kts)
+#   commit      = git rev-parse HEAD
+#
+# Every later release needs a new Builds entry, because the version is the commit count rather
+# than a tag; there is no tag for fdroiddata's checkupdates to follow, which is why both update
+# modes below are None.
+
+License: MIT
+AuthorName: WRLS6H05T
+WebSite: https://github.com/WRLS6H05T/Signal_IntelGo
+SourceCode: https://github.com/WRLS6H05T/Signal_IntelGo
+IssueTracker: https://github.com/WRLS6H05T/Signal_IntelGo/issues
+Changelog: https://github.com/WRLS6H05T/Signal_IntelGo/releases
+
+Summary: Live airspace and RF awareness with a Wi-Fi and BLE wardriving recorder
+Description: |
+  One screen for what is in the air and what is in the airwaves.
+
+  Satellites are propagated on the device from CelesTrak element sets, aircraft come from a
+  community ADS-B feed, drones are decoded from ASTM F3411 Remote ID advertisements, and mesh
+  nodes arrive from the Meshtastic and MeshCore MQTT bridges. Zoomed out the flat map curls into a
+  lit globe and every marker rides it at its own altitude.
+
+  The recorder logs Wi-Fi and BLE while you drive and paints the path on a five-bin red to green
+  scale by signal strength. Mapped CCTV and ALPR cameras are read from OpenStreetMap, and public
+  KiwiSDR receivers are listed without an account.
+
+  Nothing is uploaded anywhere on its own: scans, drives and the entity registry are plain files
+  in the app's data folder, and the exports (CSV, GeoJSON, WiGLE KML) are handed to whatever app
+  the user picks. A traffic layer is available to anyone who types their own free TomTom key.
+
+Categories:
+  - Navigation
+  - Security
+
+RepoType: git
+Repo: https://github.com/WRLS6H05T/Signal_IntelGo.git
+
+Builds:
+  - versionName: 1.1.237
+    versionCode: 238
+    commit: a302ae845cb1882d912f629e52fdf5ec4fe23ddb
+    gradle:
+      - assembleRelease
+
+UpdateCheckMode: None
+CurrentVersion: 1.1.237
+CurrentVersionCode: 238
+
+# For the reviewer, and for whoever submits this:
+#
+#  - Every dependency is free: AndroidX, Compose, kotlinx-serialization, OkHttp, Orekit and the
+#    Paho MQTT client. There is no Google Play service, no Firebase and no proprietary SDK.
+#  - The app needs no account. The one optional key (TomTom traffic) is the user's own, typed into
+#    Setup, and only ever sent to TomTom.
+#  - `keystore/`, `keystore.properties` and `fdroid/repo-key.jks` are committed so the GitHub
+#    release and this repository's own F-Droid index are signed without a human present. That build
+#    does not need them - F-Droid signs the official APK with its own key - but they are in the
+#    checkout and a scanner will flag them. Rotating them before submitting is the cleaner route,
+#    at the cost of one reinstall for anyone on the current release.
+#  - The `debug` build type is what the GitHub release and the repository index carry; this recipe
+#    builds `release`, which is the same code with the same settings (`isMinifyEnabled = false`).

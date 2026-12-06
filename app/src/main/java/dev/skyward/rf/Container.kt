@@ -126,10 +126,18 @@ class Container(context: Context) {
         appContext.getExternalFilesDir(null)?.let { File(it, CableInbox.FOLDER) }
 
     init {
-        scope.launch { wardrive.sessions.collect { usbExport.export() } }
+        // Both halves of the cable sit behind one switch. Writing the drive library into shared
+        // storage is a choice, and so is taking files back out of it, so neither runs while the
+        // switch is off - checked on every drive rather than once, so turning it off stops the
+        // writes immediately instead of at the next launch.
+        scope.launch {
+            wardrive.sessions.collect {
+                if (settingsStore.current.usbShareEnabled) usbExport.export()
+            }
+        }
         // A drive the cable left before this launch is taken now, not on the first visit to
         // the card: the app is starting anyway, and a file read here is not worth a press.
-        scope.launch { cableInbox.import(cableFolder()) }
+        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableFolder()) }
     }
 
     val rf = RfScanner(appContext)

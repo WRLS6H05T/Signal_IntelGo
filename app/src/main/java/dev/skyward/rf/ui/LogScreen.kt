@@ -286,8 +286,12 @@ private fun SessionRow(
 @Composable
 private fun UsbShareCard(c: Container) {
     val sessions by c.wardrive.sessions.collectAsState()
+    val settings by c.settingsStore.state.collectAsState()
     var result by remember { mutableStateOf<String?>(null) }
-    SectionCard(title = "USB share", trailing = "${sessions.size} drives") {
+    SectionCard(
+        title = "USB share",
+        trailing = if (settings.usbShareEnabled) "${sessions.size} drives" else "off",
+    ) {
         Text(
             "Recorded drives travel by cable, not by the radio link: every drive recorded here " +
                 "is written to the folder below as it closes, and a drive left in the other " +
@@ -298,20 +302,32 @@ private fun UsbShareCard(c: Container) {
         Spacer(Modifier.height(8.dp))
         Text(c.usbExport.folder(), color = Sky.textDim, fontSize = 9.sp)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("WRITE FILES NOW", Sky.cyan) {
-                val n = c.usbExport.export()
-                result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
-            }
-            SmallAction("TAKE FROM CABLE", Sky.mesh) {
-                val taken = c.cableInbox.import(c.cableFolder())
-                result = when {
-                    !taken.folder -> "This handset has no folder a cable can reach."
-                    taken.imported > 0 -> "${taken.imported} drive(s) taken from the cable"
-                    taken.seen > 0 -> "No new drives in the cable folder."
-                    else -> "Nothing waiting in the cable folder."
+        // One switch in Setup covers both directions, so the buttons are only offered while it is
+        // on. The card stays drawn either way: a card that vanished would leave no line saying
+        // the feature exists and where to turn it on.
+        if (settings.usbShareEnabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("WRITE FILES NOW", Sky.cyan) {
+                    val n = c.usbExport.export()
+                    result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
+                }
+                SmallAction("TAKE FROM CABLE", Sky.mesh) {
+                    val taken = c.cableInbox.import(c.cableFolder())
+                    result = when {
+                        !taken.folder -> "This handset has no folder a cable can reach."
+                        taken.imported > 0 -> "${taken.imported} drive(s) taken from the cable"
+                        taken.seen > 0 -> "No new drives in the cable folder."
+                        else -> "Nothing waiting in the cable folder."
+                    }
                 }
             }
+        } else {
+            Text(
+                "Off. Turn on Recorded drives over the USB cable in Setup, under Two devices, to " +
+                    "write drives here and take the ones a host leaves.",
+                color = Sky.textDim,
+                fontSize = 10.sp,
+            )
         }
         result?.let {
             Spacer(Modifier.height(8.dp))
