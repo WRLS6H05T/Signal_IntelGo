@@ -30,6 +30,21 @@ object PeerPace {
     /** How long a drive that was asked for may stay quiet before the request is called dead. */
     const val FETCH_QUIET_MS = 20_000L
 
+    /** How long a request for a drive waits for an answer before it is asked again. */
+    const val REASK_MS = 4_000L
+
+    /**
+     * Whether the request for a drive should be asked again.
+     *
+     * A request is one message, and one message on this link can be lost: a queue cleared after a
+     * run of refused writes, a frame that never completed, a holder whose own send loop had
+     * stopped. Asked once, a fetch had no second chance - it spent the rest of its twenty seconds
+     * on a question the other device may never have heard, and the card blamed that device for not
+     * answering. Asking again is the cheapest way to tell the two apart.
+     */
+    fun reaskDue(now: Long, lastAskedAt: Long, gapMs: Long = REASK_MS): Boolean =
+        lastAskedAt > 0L && now - lastAskedAt >= gapMs
+
     /**
      * Whether a drive that was asked for has gone quiet.
      *

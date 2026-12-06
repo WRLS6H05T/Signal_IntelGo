@@ -50,6 +50,25 @@ class PeerPaceTest {
         assertFalse("nothing was asked for, so nothing is overdue", PeerPace.fetchQuiet(now = 100_000, lastHeardAt = 0))
     }
 
+    /**
+     * A request that was lost on the way.
+     *
+     * The question is one message. A queue cleared after refused writes, a frame that never
+     * completed or a holder whose own loop had stopped all lose it, and a fetch asked once had no
+     * second chance: it sat out its twenty seconds and blamed the other device for not answering
+     * a question it never heard. The twenty-second clock is not pushed back by a repeat.
+     */
+    @Test
+    fun `a request nothing answers is asked again, and one that just left is left alone`() {
+        assertFalse("asked a second ago", PeerPace.reaskDue(now = 100_000, lastAskedAt = 99_000))
+        assertTrue("four seconds of nothing is a lost request", PeerPace.reaskDue(now = 104_000, lastAskedAt = 100_000))
+        assertFalse("nothing was asked for", PeerPace.reaskDue(now = 100_000, lastAskedAt = 0))
+        assertTrue(
+            "repeats never stretch the fetch past its own twenty seconds",
+            PeerPace.fetchQuiet(now = 120_000, lastHeardAt = 100_000),
+        )
+    }
+
     @Test
     fun `a finished transfer queues nothing more`() {
         assertFalse(

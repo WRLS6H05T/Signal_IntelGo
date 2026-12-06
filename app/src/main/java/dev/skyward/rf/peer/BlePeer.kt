@@ -246,6 +246,10 @@ class BlePeer(private val context: Context) {
     @Volatile
     private var awaitingSince = 0L
 
+    /** When the request for [awaiting] last went out, so a lost one is asked again. */
+    @Volatile
+    private var awaitingAskedAt = 0L
+
     /**
      * Reassembly for a frame whose link is not known - a write from an address that has already
      * gone. Every open link keeps its own ([PeerLink.assembler]); one for the whole phone mixed
@@ -313,7 +317,23 @@ class BlePeer(private val context: Context) {
         ticker = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "ble-peer").apply { isDaemon = true }
         }
-        ticker?.scheduleWithFixedDelay({ tick() }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
+        ticker?.scheduleWithFixedDelay(
+            {
+                // Every link's frames are drained from this one task, so a throw here ended the
+                // schedule for good: both cards still said "linked", nothing was written in
+                // either direction, and a drive that was asked for was neither sent nor refused.
+                // Caught, the next tick carries on and the card says the loop tripped.
+                runCatching { tick() }.onFailure { failure ->
+                    _state.value = _state.value.copy(
+                        detail = "the link loop tripped: " +
+                            (failure.message ?: failure::class.simpleName),
+                    )
+                }
+            },
+            TICK_MS,
+            TICK_MS,
+            TimeUnit.MILLISECONDS,
+        )
     }
 
     fun stop() {
@@ -744,6 +764,7 @@ class BlePeer(private val context: Context) {
      */
     private fun tick() {
         if (!running) return
+        reaskIfDue()
         giveUpOnFetchIfSilent()
         val now = System.currentTimeMillis()
         for (link in links) {
@@ -917,7 +938,36 @@ class BlePeer(private val context: Context) {
         }
         awaiting = logId
         awaitingSince = System.currentTimeMillis()
+        awaitingAskedAt = awaitingSince
         _state.value = _state.value.copy(detail = "fetching a drive from ${_state.value.peerName}")
+    }
+
+    /**
+     * Asks again for a drive that has not answered, on the link that offered it.
+     *
+     * One request is one message, and a message can be lost on this link - a queue cleared after
+     * refused writes, a frame that never completed, a holder whose send loop had stopped. Asked
+     * once, the fetch had no second chance, and the card blamed the other device for a question
+     * it may never have heard. The twenty-second clock is not pushed back by these repeats, so a
+     * dead fetch still ends; they only give a lost request another go. See [PeerPace.reaskDue].
+     */
+    private fun reaskIfDue() {
+        val wanted = awaiting
+        if (wanted.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (!PeerPace.reaskDue(now, awaitingAskedAt)) return
+        awaitingAskedAt = now
+        val link = offers.sourceOf(wanted)?.let { linkFor(it) } ?: primary() ?: return
+        link.offer(
+            PeerProtocol.Message(
+                kind = PeerProtocol.KIND_LOGS,
+                id = id,
+                name = deviceName,
+                at = now,
+                share = myShare(),
+                want = wanted,
+            ),
+        )
     }
 
     /** Packs the requested drive and queues it a slice at a time, on the link that asked. */

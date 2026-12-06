@@ -843,8 +843,9 @@ it looked exactly like a phone that refused to send.
 
 A phone that has the drive and will not send it now says why, on the card that asked: a library
 kept on your own devices, or a session file that has gone, reads as one of those two sentences
-instead of twenty seconds of silence. Silence from that point on means the request was lost on the
-way, not refused.
+instead of twenty seconds of silence. A request that gets no answer at all is asked again every
+four seconds until the twenty-second clock runs out, so one message lost on the link no longer
+costs the fetch. Silence from that point on means the asking phone was never heard, not refused.
 
 ### What a shown drive looks like
 
