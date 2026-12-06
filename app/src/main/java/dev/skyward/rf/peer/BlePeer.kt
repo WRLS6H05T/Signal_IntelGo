@@ -237,6 +237,9 @@ class BlePeer(private val context: Context) {
 
     private val inTotals = HashMap<String, Int>()
 
+    /** Which link offered each recorded drive, so a fetch is asked where the file is. */
+    private val offers = PeerOffers()
+
     /** The drive this phone asked for, and when: a request nothing answers gets said, not hung. */
     @Volatile
     private var awaiting = ""
@@ -453,6 +456,7 @@ class BlePeer(private val context: Context) {
                     links.remove(link)
                     peripherals.remove(address)
                 }
+                offers.dropped(address)
                 // Only this link's queues. Clearing every queue here cancelled a drive transfer
                 // that was still running on the other link, which then waited for slices that
                 // would never arrive.
@@ -575,6 +579,7 @@ class BlePeer(private val context: Context) {
                     links.remove(link)
                     link.clear()
                 }
+                address?.let { offers.dropped(it) }
                 if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
                 adapter()?.let { startScanning(it) }
             }
@@ -626,7 +631,8 @@ class BlePeer(private val context: Context) {
      * The link the cards and the drive list are about.
      *
      * The UI still describes one other device; with two links it describes the one this phone
-     * dialled, or the first that connected. Sending a request asks that one.
+     * dialled, or the first that connected. A fetch does not ask it: it asks the link that
+     * offered the drive ([PeerOffers]), because the two are not always the same device.
      */
     private fun primary(): PeerLink? = links.firstOrNull { it.central } ?: links.firstOrNull()
 
@@ -692,7 +698,12 @@ class BlePeer(private val context: Context) {
         )
         // Per link, so a phone on two of them compares each one's choice on its own.
         if (decoded.share.isNotBlank()) link?.share = decoded.share
-        if (decoded.logs.isNotEmpty()) onPeerLogs?.invoke(decoded.logs)
+        if (decoded.logs.isNotEmpty()) {
+            // Remembered per drive, not per phone: the list on screen is whichever device
+            // offered last, and a fetch has to be asked on the link that actually has the file.
+            link?.let { offers.offered(it.address, decoded.logs.map { info -> info.id }) }
+            onPeerLogs?.invoke(decoded.logs)
+        }
         if (decoded.boardWifi.isNotEmpty() || decoded.boardBle.isNotEmpty()) {
             onPeerBoard?.invoke(decoded.boardWifi, decoded.boardBle)
         }
@@ -826,9 +837,14 @@ class BlePeer(private val context: Context) {
         link.offerSweep(message)
     }
 
-    /** Offers this phone's recorded drives. Small: twelve names and their counts. */
+    /**
+     * Offers this phone's recorded drives to every linked device. Small: twelve names and counts.
+     *
+     * Every link, not [primary]: a phone serving a tablet and a desk offered its list to whichever
+     * came up first, so the other one had nothing to fetch from.
+     */
     fun sendLogList() {
-        primary()?.let { sendLogList(it) }
+        links.forEach { sendLogList(it) }
     }
 
     private fun sendLogList(link: PeerLink) {
@@ -863,11 +879,18 @@ class BlePeer(private val context: Context) {
         }
     }
 
-    /** Asks for one drive by id; it arrives as a run of parts. */
+    /**
+     * Asks for one drive by id, on the link that offered it; it arrives as a run of parts.
+     *
+     * On the offering link, not on [primary]: with three devices the middle one shows the phone's
+     * list while its first link is the desk, and the desk offers no drives and answers no request.
+     * The fetch was written to a device that never had the file, and twenty seconds later this
+     * card reported the other phone's silence.
+     */
     fun requestLog(logId: String) {
-        val link = primary() ?: return
         if (logId.isBlank()) return
-        link.offer(
+        val link = offers.sourceOf(logId)?.let { linkFor(it) } ?: primary() ?: return
+        val asked = link.offer(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_LOGS,
                 id = id,
@@ -877,6 +900,13 @@ class BlePeer(private val context: Context) {
                 want = logId,
             ),
         )
+        if (!asked) {
+            // The link refused the message, so nothing left. Arming the quiet clock would report
+            // the other device's silence for a question it was never asked.
+            awaiting = ""
+            _state.value = _state.value.copy(detail = "could not ask for that drive")
+            return
+        }
         awaiting = logId
         awaitingSince = System.currentTimeMillis()
         _state.value = _state.value.copy(detail = "fetching a drive from ${_state.value.peerName}")

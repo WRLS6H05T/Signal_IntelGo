@@ -837,6 +837,10 @@ A drive fetched from the list ends in `saved <name> · N fixes · X km`, or in
 `the phone stopped sending that drive` after twenty seconds of silence - `that drive did not unpack`
 and `that drive did not parse` mean every part arrived and the contents are what is wrong.
 
+On the phones, FETCH asks the device that offered the drive rather than whichever link came up
+first: with the tablet in the middle, the desk offers no drives and answers no request, so asking
+it looked exactly like a phone that refused to send.
+
 ### What a shown drive looks like
 
 `SHOW ON MAP`, in the Log tab or in Setup's drives list, switches to the map, fits the camera to
