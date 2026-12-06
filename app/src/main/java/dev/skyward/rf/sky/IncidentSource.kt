@@ -137,10 +137,19 @@ class IncidentSource(
          */
         const val NATIONAL_ENDPOINT = "https://api.tomtom.com/traffic/services/5/incidentDetails"
 
-        /** Only the fields this reads, so the answer stays small on a phone connection. */
+        /**
+         * Only the fields this reads, so the answer stays small on a phone connection.
+         *
+         * The cost of the incident is in here as well as its place: `delay` in seconds, `length`
+         * in metres, `magnitudeOfDelay` as the provider's own severity bucket, `numberOfReports`
+         * for reports it merged, and `endTime` for when it expects the road open again. They
+         * were asked for and dropped before; a key buys them, and they are what tells a crash
+         * costing ten minutes from one costing an hour.
+         */
         private const val NATIONAL_FIELDS =
             "{incidents{type,geometry{type,coordinates},properties{id,iconCategory," +
-                "events{description},from,to,roadNumbers,startTime,length}}}"
+                "events{description},from,to,roadNumbers,startTime,endTime,length,delay," +
+                "magnitudeOfDelay,numberOfReports}}}"
 
         /** Accident. The one category of theirs that is a wreck: a jam or roadworks is not. */
         private const val NATIONAL_ACCIDENT = 1
@@ -702,6 +711,12 @@ class IncidentSource(
                     medical = false,
                     source = "TomTom",
                     distanceKm = km,
+                    delayS = props.int("delay") ?: 0,
+                    lengthM = props.int("length") ?: 0,
+                    severity = props.int("magnitudeOfDelay") ?: 0,
+                    reports = props.int("numberOfReports") ?: 0,
+                    clearsAt = nationalTime(props.str("endTime").orEmpty()),
+                    roads = roads.joinToString(", "),
                 ),
             )
         }

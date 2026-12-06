@@ -201,6 +201,23 @@ data class IncidentView(
     /** Which feed this came from, so the card never leaves the source to be guessed. */
     val source: String = "",
     val distanceKm: Double = 0.0,
+    /**
+     * What the provider says it is costing the road, when it says anything at all.
+     *
+     * A dispatch centre's log has none of this - it has units and an ambulance - so these are
+     * zero or blank on every row that did not come from a traffic provider, and the card prints
+     * only the ones that were published. See [IncidentFacts] for the wording.
+     */
+    val delayS: Int = 0,
+    val lengthM: Int = 0,
+    /** The provider's own severity bucket: 0 unknown, 1 minor, 2 moderate, 3 major, 4 undefined. */
+    val severity: Int = 0,
+    /** How many separate reports the provider merged into this one. */
+    val reports: Int = 0,
+    /** When the provider expects it to clear, or 0 when it gives no time. */
+    val clearsAt: Long = 0L,
+    /** The road numbers the provider names, comma-joined; blank when it names none. */
+    val roads: String = "",
 )
 
 data class SatView(

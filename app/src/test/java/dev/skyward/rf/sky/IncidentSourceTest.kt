@@ -270,6 +270,69 @@ class IncidentSourceTest {
         assertTrue(line.detail.contains("One lane closed"))
     }
 
+    /**
+     * The cost of the incident, not only its place.
+     *
+     * A key buys a national picture of the road, and the answer says what each report is doing to
+     * it: the delay in seconds, the road it covers, the provider's own severity, the reports it
+     * merged and when it expects the road open again. Those were asked for in `fields` and then
+     * dropped by the reader, so the card showed a crash and nothing about the drive it was
+     * costing.
+     */
+    @Test
+    fun `the provider's cost of an incident is read, not dropped`() {
+        val body = """
+            {"incidents":[
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"tt1","iconCategory":1,
+                             "events":[{"description":"Accident"}],
+                             "from":"I-235 N","to":"University Ave",
+                             "roadNumbers":["I-235","US-6"],
+                             "startTime":"2026-12-04T17:01:00Z",
+                             "endTime":"2026-12-04T19:30:00Z",
+                             "delay":840,"length":1250,
+                             "magnitudeOfDelay":3,"numberOfReports":4}}
+            ]}
+        """.trimIndent()
+
+        val row = source.parseNational(body, LatLon(41.5868, -93.6091)).single()
+
+        assertEquals(840, row.delayS)
+        assertEquals(1_250, row.lengthM)
+        assertEquals(3, row.severity)
+        assertEquals(4, row.reports)
+        assertEquals("I-235, US-6", row.roads)
+        // The instant is UTC, as the provider writes it.
+        val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        assertEquals(utc.parse("2026-12-04T19:30:00Z")!!.time, row.clearsAt)
+        assertTrue("a live report keeps its opening time too", row.at > 0L)
+    }
+
+    @Test
+    fun `an answer that publishes no cost leaves the card with no rows to print`() {
+        val body = """
+            {"incidents":[
+              {"type":"Feature",
+               "geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"tt1","iconCategory":6,
+                             "events":[{"description":"Jam"}],
+                             "startTime":"2026-12-04T17:01:00Z"}}
+            ]}
+        """.trimIndent()
+
+        val row = source.parseNational(body, LatLon(41.5868, -93.6091)).single()
+
+        assertEquals(0, row.delayS)
+        assertEquals(0, row.lengthM)
+        assertEquals(0, row.severity)
+        assertEquals(0, row.reports)
+        assertEquals(0L, row.clearsAt)
+        assertEquals("", row.roads)
+    }
+
     @Test
     fun `a national answer with no incidents is empty, not an error`() {
         assertTrue(source.parseNational("{}", austin).isEmpty())

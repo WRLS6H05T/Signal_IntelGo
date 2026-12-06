@@ -79,6 +79,7 @@ import dev.skyward.rf.core.CellView
 import dev.skyward.rf.core.CrashLog
 import dev.skyward.rf.core.KiwiSdrView
 import dev.skyward.rf.core.IncidentKind
+import dev.skyward.rf.core.IncidentFacts
 import dev.skyward.rf.core.IncidentView
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.DroneView
@@ -921,6 +922,20 @@ fun buildMarkers(
                     add("Location" to i.place.ifBlank { "\u2014" })
                     add("Agency" to i.agency.ifBlank { "\u2014" })
                     add("Opened" to opened)
+                    // What the traffic provider says it costs, when it says: a dispatch centre's
+                    // log has none of this, so these rows appear only where they were published.
+                    IncidentFacts.severity(i.severity).takeIf { it.isNotBlank() }
+                        ?.let { add("Severity" to it) }
+                    IncidentFacts.delay(i.delayS).takeIf { it.isNotBlank() }
+                        ?.let { add("Delay" to it) }
+                    if (i.lengthM > 0) {
+                        add("Length" to Units.distance(i.lengthM / 1000.0, distanceUnit, 1))
+                    }
+                    IncidentFacts.clears(i.clearsAt, System.currentTimeMillis())
+                        .takeIf { it.isNotBlank() }
+                        ?.let { add("Expected to clear" to it) }
+                    if (i.reports > 1) add("Reports" to i.reports.toString())
+                    if (i.roads.isNotBlank()) add("Road" to i.roads)
                     // Units and the ambulance line are dispatch facts. A road report has neither,
                     // and a "Units 0 / Ambulance: not on the log" pair on a jam is the card
                     // pretending to know something about a call nobody made.
