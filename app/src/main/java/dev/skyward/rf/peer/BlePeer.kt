@@ -91,8 +91,8 @@ class BlePeer(private val context: Context) {
         /** How long one drive part may wait before the next is queued, so a sweep gets a turn. */
         private const val PART_GAP_MS = 150L
 
-        /** How many drives are offered at once; more would not fit one message. */
-        private const val MAX_OFFERS = 12
+        /** How often the far end's service table is re-read before the link is called one-way. */
+        private const val DISCOVER_TRIES = 3
 
         /** How long a requested drive may stay silent before the fetch is called off. */
         private const val FETCH_GAP_MS = 20_000L
@@ -243,8 +243,17 @@ class BlePeer(private val context: Context) {
     /** The drive this phone asked for, and when: a request nothing answers gets said, not hung. */
     @Volatile
     private var awaiting = ""
+
+    /**
+     * When this drive last made progress: the request going out, or a slice arriving.
+     *
+     * The clock a fetch dies on. It used to be the moment the request was made, so a transfer
+     * that stopped halfway was the one thing this phone had no sentence for: the first slice
+     * ended the wait, the slices after it stopped, and the card said "fetching" for as long as
+     * the link held.
+     */
     @Volatile
-    private var awaitingSince = 0L
+    private var awaitingHeardAt = 0L
 
     /** When the request for [awaiting] last went out, so a lost one is asked again. */
     @Volatile
@@ -267,6 +276,9 @@ class BlePeer(private val context: Context) {
 
     @Volatile
     private var gatt: BluetoothGatt? = null
+
+    /** Service-table reads per link address, so a table read too early is read again. */
+    private val discoverTries = ConcurrentHashMap<String, Int>()
 
     @Volatile
     private var peerAddress: String? = null
@@ -477,6 +489,7 @@ class BlePeer(private val context: Context) {
                     peripherals.remove(address)
                 }
                 offers.dropped(address)
+                discoverTries.remove(address)
                 // Only this link's queues. Clearing every queue here cancelled a drive transfer
                 // that was still running on the other link, which then waited for slices that
                 // would never arrive.
@@ -600,13 +613,38 @@ class BlePeer(private val context: Context) {
                     link.clear()
                 }
                 address?.let { offers.dropped(it) }
+                address?.let { discoverTries.remove(it) }
                 if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
                 adapter()?.let { startScanning(it) }
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt?, status: Int) {
-            val characteristic = g?.getService(SERVICE)?.getCharacteristic(UP) ?: return
+            val address = runCatching { g?.device?.address }.getOrNull()
+            val characteristic = g?.getService(SERVICE)?.getCharacteristic(UP)
+            if (characteristic == null) {
+                // The table was read before the other device had published the link service, so
+                // there is no UP to subscribe to. Returning here left the link one-way for the
+                // life of the connection - this side's writes crossed and the other side's
+                // messages never did - while both cards said "linked". A drive asked for on that
+                // link was never heard, and OFFER MINE on it never arrived: both read as a peer
+                // that would not send. Read the table again, then say the link is one-way.
+                val tries = address?.let { discoverTries[it] } ?: 0
+                if (g != null && tries < DISCOVER_TRIES) {
+                    address?.let { discoverTries[it] = tries + 1 }
+                    ticker?.schedule(
+                        { runCatching { g.discoverServices() } },
+                        1_500,
+                        TimeUnit.MILLISECONDS,
+                    )
+                } else {
+                    _state.value = _state.value.copy(
+                        detail = "the other device has not published the link service",
+                    )
+                }
+                return
+            }
+            address?.let { discoverTries.remove(it) }
             runCatching { g.setCharacteristicNotification(characteristic, true) }
             val descriptor = characteristic.getDescriptor(CCCD) ?: return
             if (Build.VERSION.SDK_INT >= 33) {
@@ -737,10 +775,20 @@ class BlePeer(private val context: Context) {
             val wanted = decoded.want
             val target = link ?: primary()
             val worker = ticker
+            val send = {
+                if (target != null) {
+                    startSending(wanted, target)
+                } else {
+                    // The request came in on a link that is already gone, so there is nothing to
+                    // answer on. Nothing is said to a link that is not there; the next request
+                    // comes down the next link, and the asking card asks again on its own clock.
+                    Unit
+                }
+            }
             if (worker != null) {
-                worker.execute { runCatching { if (target != null) startSending(wanted, target) } }
-            } else if (target != null) {
-                startSending(wanted, target)
+                worker.execute { send() }
+            } else {
+                send()
             }
         }
         decoded.part?.let { takePart(it) }
@@ -814,9 +862,24 @@ class BlePeer(private val context: Context) {
      */
     private fun giveUpOnFetchIfSilent() {
         if (awaiting.isEmpty()) return
-        if (System.currentTimeMillis() - awaitingSince < FETCH_GAP_MS) return
+        if (!PeerPace.fetchQuiet(System.currentTimeMillis(), awaitingHeardAt, FETCH_GAP_MS)) return
+        val stopped = awaiting
         awaiting = ""
-        _state.value = _state.value.copy(detail = "the other device did not send that drive")
+        // How far it got, so a transfer that stopped halfway is not the same sentence as one that
+        // never began: the first is a link that dropped mid-file, the second a request nobody
+        // answered. The slices of the half drive are dropped rather than left to be spliced into
+        // the next attempt.
+        val heard = synchronized(lock) {
+            val slices = inParts.remove(stopped)?.size ?: 0
+            val total = inTotals.remove(stopped) ?: 0
+            slices to total
+        }
+        val detail = if (heard.first > 0) {
+            "the drive stopped after ${heard.first} of ${heard.second} slices"
+        } else {
+            "the other device did not send that drive"
+        }
+        _state.value = _state.value.copy(detail = detail)
     }
 
     /** This phone's sharing choice, as every message it sends carries it. */
@@ -878,24 +941,33 @@ class BlePeer(private val context: Context) {
 
     private fun sendLogList(link: PeerLink) {
         if (links.isEmpty()) return
-        val logs = logProvider?.invoke()?.take(MAX_OFFERS)?.map { it.copy(name = it.name.take(40)) }
-            ?: return
-        link.offer(
-            PeerProtocol.Message(
-                kind = PeerProtocol.KIND_LOGS,
-                id = id,
-                name = deviceName,
-                at = System.currentTimeMillis(),
-                share = myShare(),
-                logs = logs,
-            ),
+        val logs = runCatching { logProvider?.invoke() }.getOrNull() ?: return
+        // Trimmed to this link's budget by the rule in :shared, and the message built there: a
+        // twelve-drive list is about 1.9 kB, which the 800-byte budget of a link at the default
+        // MTU refuses whole. OFFER MINE then did nothing at all, on either phone, with no line
+        // anywhere saying the list had not fitted.
+        val message = PeerLogList.fit(
+            cap = link.cap,
+            id = id,
+            name = deviceName,
+            share = myShare(),
+            logs = logs,
+            at = System.currentTimeMillis(),
         )
+        if (message == null) {
+            _state.value = _state.value.copy(detail = "the drive list will not fit this link")
+            return
+        }
+        if (!link.offer(message)) {
+            _state.value = _state.value.copy(detail = "the drive list will not fit this link")
+        }
     }
 
     /** Asks the other devices to send their lists again. */
     fun requestLogList() {
+        var asked = false
         links.forEach { link ->
-            link.offer(
+            val queued = link.offer(
                 PeerProtocol.Message(
                     kind = PeerProtocol.KIND_LOGS,
                     id = id,
@@ -905,6 +977,10 @@ class BlePeer(private val context: Context) {
                     wantList = true,
                 ),
             )
+            asked = asked || queued
+        }
+        if (links.isNotEmpty() && !asked) {
+            _state.value = _state.value.copy(detail = "could not ask for the drive list")
         }
     }
 
@@ -937,8 +1013,8 @@ class BlePeer(private val context: Context) {
             return
         }
         awaiting = logId
-        awaitingSince = System.currentTimeMillis()
-        awaitingAskedAt = awaitingSince
+        awaitingHeardAt = System.currentTimeMillis()
+        awaitingAskedAt = awaitingHeardAt
         _state.value = _state.value.copy(detail = "fetching a drive from ${_state.value.peerName}")
     }
 
@@ -955,7 +1031,7 @@ class BlePeer(private val context: Context) {
         val wanted = awaiting
         if (wanted.isEmpty()) return
         val now = System.currentTimeMillis()
-        if (!PeerPace.reaskDue(now, awaitingAskedAt)) return
+        if (!PeerPace.shouldReask(now, awaitingAskedAt, awaitingHeardAt)) return
         awaitingAskedAt = now
         val link = offers.sourceOf(wanted)?.let { linkFor(it) } ?: primary() ?: return
         link.offer(
@@ -970,34 +1046,30 @@ class BlePeer(private val context: Context) {
         )
     }
 
-    /** Packs the requested drive and queues it a slice at a time, on the link that asked. */
+    /**
+     * Packs the requested drive and queues it a slice at a time, on the link that asked.
+     *
+     * Every ending is a refusal with words: reading a session off disk can throw, a drive can be
+     * too large for one transfer, and the link can be too narrow to frame a slice. None of those
+     * used to reach the asking phone - the throw went into a bare `runCatching` - so its card
+     * blamed the other device for twenty seconds of silence it had never been offered a reason
+     * for. See [PeerSend].
+     */
     private fun startSending(logId: String, link: PeerLink) {
-        val json = logSource?.invoke(logId)
-        if (json.isNullOrBlank()) {
-            // Two things stop a drive before a slice is cut, and the asking phone could tell
-            // neither from silence: the library is kept on your own devices, or the file has gone.
-            refuseDrive(logId, PeerRefusal.libraryWhy(myShare()), link)
+        val read = runCatching { logSource?.invoke(logId) }
+        if (read.isFailure) {
+            refuseDrive(logId, "it could not read that drive to send", link)
             return
         }
-        // Cut to this link's budget rather than to a constant: a 1 200-character slice is larger
-        // than the whole cap on a link at the default MTU, so the first one was refused and the
-        // transfer gave up before a byte of the drive crossed.
-        val parts = PeerLogs.pack(json, PeerLogs.chars(link.cap))
-        if (parts.isEmpty()) {
-            refuseDrive(logId, "the drive it offered is empty", link)
-            return
+        when (val plan = PeerSend.plan(read.getOrNull(), link.cap, myShare(), logId)) {
+            is PeerSend.Plan.Refused -> refuseDrive(logId, plan.why, link)
+            is PeerSend.Plan.Slices -> {
+                link.startTransfer(plan.parts)
+                _state.value = _state.value.copy(
+                    detail = "sending a drive to ${_state.value.peerName}",
+                )
+            }
         }
-        if (parts.size > PeerLogs.MAX_PARTS) {
-            // Honest refusal: half a drive would look like a complete one on the other side.
-            refuseDrive(logId, "the drive is too large to send over the link", link)
-            return
-        }
-        link.startTransfer(
-            parts.mapIndexed { idx, data ->
-                PeerProtocol.LogPart(id = logId, idx = idx, total = parts.size, data = data)
-            },
-        )
-        _state.value = _state.value.copy(detail = "sending a drive to ${_state.value.peerName}")
     }
 
     /**
@@ -1057,8 +1129,10 @@ class BlePeer(private val context: Context) {
     /** Keeps the slices of a drive until the last one lands, then hands the JSON over. */
     private fun takePart(part: PeerProtocol.LogPart) {
         if (part.id.isBlank() || part.data.isEmpty()) return
-        // Slices are arriving, so the request is being answered however long it takes.
-        awaiting = ""
+        // Slices are arriving, so the request is being answered however long it takes: the clock
+        // moves on, and the fetch stays open until the last slice lands. Ending the wait on the
+        // first slice is what let a transfer stop halfway with the card still saying "fetching".
+        if (PeerRefusal.answers(awaiting, part.id)) awaitingHeardAt = System.currentTimeMillis()
         if (part.total <= 0 || part.total > PeerLogs.MAX_PARTS || part.idx !in 0 until part.total) return
         val complete = synchronized(lock) {
             val total = inTotals[part.id]
@@ -1076,6 +1150,8 @@ class BlePeer(private val context: Context) {
             inTotals.remove(part.id)
             ordered
         } ?: return
+        // The drive is whole, so this fetch is over whatever can be made of the bytes.
+        if (PeerRefusal.answers(awaiting, part.id)) awaiting = ""
         val json = PeerLogs.unpack(complete) ?: run {
             _state.value = _state.value.copy(detail = "a drive arrived damaged")
             return

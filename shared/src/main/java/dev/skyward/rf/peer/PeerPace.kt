@@ -41,9 +41,14 @@ object PeerPace {
      * stopped. Asked once, a fetch had no second chance - it spent the rest of its twenty seconds
      * on a question the other device may never have heard, and the card blamed that device for not
      * answering. Asking again is the cheapest way to tell the two apart.
+     *
+     * Only while nothing has come back: the holder starts the transfer over when it is asked
+     * again, so repeating a request that is already being answered throws away the slices it has
+     * sent and takes longer than asking once did. [lastHeardAt] moves on the first slice, which is
+     * what ends the repeats.
      */
-    fun reaskDue(now: Long, lastAskedAt: Long, gapMs: Long = REASK_MS): Boolean =
-        lastAskedAt > 0L && now - lastAskedAt >= gapMs
+    fun shouldReask(now: Long, lastAskedAt: Long, lastHeardAt: Long, gapMs: Long = REASK_MS): Boolean =
+        lastAskedAt > 0L && now - lastAskedAt >= gapMs && lastHeardAt <= lastAskedAt
 
     /**
      * Whether a drive that was asked for has gone quiet.

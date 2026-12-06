@@ -51,18 +51,32 @@ class PeerPaceTest {
     }
 
     /**
-     * A request that was lost on the way.
+     * A request that was lost on the way, and one that is already being answered.
      *
      * The question is one message. A queue cleared after refused writes, a frame that never
      * completed or a holder whose own loop had stopped all lose it, and a fetch asked once had no
      * second chance: it sat out its twenty seconds and blamed the other device for not answering
      * a question it never heard. The twenty-second clock is not pushed back by a repeat.
+     *
+     * A repeat is not free either: the holder starts the transfer over when asked again, so
+     * asking while slices are arriving throws away the ones it has sent. The first slice is what
+     * ends the repeats.
      */
     @Test
-    fun `a request nothing answers is asked again, and one that just left is left alone`() {
-        assertFalse("asked a second ago", PeerPace.reaskDue(now = 100_000, lastAskedAt = 99_000))
-        assertTrue("four seconds of nothing is a lost request", PeerPace.reaskDue(now = 104_000, lastAskedAt = 100_000))
-        assertFalse("nothing was asked for", PeerPace.reaskDue(now = 100_000, lastAskedAt = 0))
+    fun `a request nothing answers is asked again, and one being answered is left alone`() {
+        assertFalse(
+            "asked a second ago",
+            PeerPace.shouldReask(now = 100_000, lastAskedAt = 99_000, lastHeardAt = 99_000),
+        )
+        assertTrue(
+            "four seconds of nothing is a lost request",
+            PeerPace.shouldReask(now = 104_000, lastAskedAt = 100_000, lastHeardAt = 100_000),
+        )
+        assertFalse(
+            "a slice arrived since the last ask, so it is being answered",
+            PeerPace.shouldReask(now = 104_000, lastAskedAt = 100_000, lastHeardAt = 102_000),
+        )
+        assertFalse("nothing was asked for", PeerPace.shouldReask(now = 100_000, lastAskedAt = 0, lastHeardAt = 0))
         assertTrue(
             "repeats never stretch the fetch past its own twenty seconds",
             PeerPace.fetchQuiet(now = 120_000, lastHeardAt = 100_000),

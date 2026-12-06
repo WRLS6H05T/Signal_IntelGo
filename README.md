@@ -846,6 +846,19 @@ kept on your own devices, or a session file that has gone, reads as one of those
 instead of twenty seconds of silence. A request that gets no answer at all is asked again every
 four seconds until the twenty-second clock runs out, so one message lost on the link no longer
 costs the fetch. Silence from that point on means the asking phone was never heard, not refused.
+The repeats stop at the first slice, because a holder asked again starts the transfer over; from
+there the twenty seconds are measured from the last slice to arrive, so a drive that stops halfway
+reads as `the drive stopped after N of M slices` instead of a card that says `fetching` for as long
+as the link holds.
+
+OFFER MINE puts this phone's drive list on every link, trimmed to what that link can carry: newest
+first, up to twelve names, measured against the link's own budget rather than assembled at full
+size, which is what made the button appear to do nothing on a link still at the default MTU. A
+list that cannot fit even one drive says `the drive list will not fit this link` on the card that
+offered it. If the other device's service table was read before it had published the link service,
+it is read again up to three times and the link is then called what it is -
+`the other device has not published the link service` - rather than reported as linked while only
+one direction works.
 
 ### What a shown drive looks like
 
