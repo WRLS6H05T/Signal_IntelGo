@@ -8,11 +8,16 @@ import java.io.File
  * The peer link carries live sweeps and logged intel. A recorded drive is a file, and the only USB
  * path a handset has is a folder a host can reach, so a drive moves the way the desk already moves
  * one: [UsbExport] writes this phone's into `SignalIntelGo/wardrives` for the desk to pull, and this
- * reads `SignalIntelGo/incoming`, where a drive for this phone is put - by the desk pushing one it
- * holds, or by a person copying a file off the other handset.
+ * reads a drive for this phone out of either folder a cable can fill:
  *
- * A file is dealt with once: the drive is imported and the file renamed, so a later pass does not
- * read it again. A drive that is already here is not replaced - its id is its recording - which is
+ * - `SignalIntelGo/incoming`, where the desk pushes one it holds;
+ * - `SignalIntelGo/wardrives`, the mirror beside it, which is where a person copying a drive off the
+ *   other handset puts it - it is the folder the app names and the one the desk pulls, so a copy
+ *   lands beside the drives already there.
+ *
+ * A file in the delivery folder is dealt with once: the drive is imported and the file renamed, so a
+ * later pass does not read it again. The mirror is read without renaming anything - the app rewrites
+ * its own files there on every export - and a drive this phone already holds is skipped, which is
  * also what keeps a handset's own drive from coming back up the cable wearing someone else's name.
  *
  * Free of Android types on purpose: a JVM test drives it with a temp folder.
@@ -23,7 +28,7 @@ class CableInbox(private val wardrive: WardriveEngine) {
     data class Result(val folder: Boolean, val seen: Int = 0, val imported: Int = 0)
 
     /**
-     * Takes whatever [dir] holds.
+     * Takes whatever [dir], and the mirror beside it, hold.
      *
      * A missing folder is made, not reported as out of reach: `incoming` is written by a host, so
      * on a handset that has never been given a drive it does not exist yet, and reading that as
@@ -37,18 +42,34 @@ class CableInbox(private val wardrive: WardriveEngine) {
             runCatching { dir.mkdirs() }
             if (!dir.isDirectory) return Result(folder = false)
         }
-        val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
-            ?.sortedBy { it.name }
-            .orEmpty()
         var imported = 0
-        for (file in files) {
+        val delivered = jsonFiles(dir)
+        for (file in delivered) {
             val text = runCatching { file.readText() }.getOrNull() ?: continue
             if (wardrive.importSession(text, from = FROM)) imported++
             // Renamed whatever happened: a drive already held has been dealt with, and a file
             // still named as a drive would be read again on every pass for ever.
             runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ".imported")) }
         }
-        return Result(folder = true, seen = files.size, imported = imported)
+        // The mirror is read in place: it is this phone's own export, rewritten every time a drive
+        // closes, so nothing here is renamed or deleted. A drive already held costs one parse.
+        for (file in jsonFiles(mirrorOf(dir))) {
+            val text = runCatching { file.readText() }.getOrNull() ?: continue
+            if (wardrive.importSession(text, from = FROM)) imported++
+        }
+        return Result(folder = true, seen = delivered.size, imported = imported)
+    }
+
+    /** The drive files in a folder, in a stable order; a folder that is not there holds none. */
+    private fun jsonFiles(dir: File): List<File> =
+        dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+    /** `SignalIntelGo/wardrives`, the mirror that sits beside the inbox at [inbox]. */
+    private fun mirrorOf(inbox: File): File {
+        val parent = inbox.parentFile ?: return File(inbox, MIRROR_NAME)
+        return File(parent, MIRROR_NAME)
     }
 
     companion object {
@@ -57,5 +78,11 @@ class CableInbox(private val wardrive: WardriveEngine) {
 
         /** Where a drive for this phone is left, relative to the app's external files folder. */
         const val FOLDER = "SignalIntelGo/incoming"
+
+        /** Where this phone's drives are mirrored, beside [FOLDER], and read as a drop folder. */
+        const val MIRROR = "SignalIntelGo/wardrives"
+
+        /** The last segment of [MIRROR]: the folder that sits beside [FOLDER]. */
+        private const val MIRROR_NAME = "wardrives"
     }
 }

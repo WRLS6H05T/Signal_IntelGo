@@ -836,12 +836,17 @@ Both halves are one switch: Setup -> **Two devices** -> **Recorded drives over t
 is the default; off writes nothing into shared storage and imports nothing out of it, and leaves
 the files already there alone.
 
-**Into the phone.** `Android/data/dev.skyward.rf/files/SignalIntelGo/incoming` is read for drives
+**Into the phone.** `Android/data/dev.skyward.rf/files/SignalIntelGo/incoming`, and the
+`SignalIntelGo/wardrives` mirror beside it, are read for drives
 when the app starts, and by **TAKE FROM CABLE** on the same card. Each file is imported once and
 renamed `<name>.imported`, so a later pass does not read it again. A drive this handset already
 holds is left exactly as it is, which is also what keeps a phone's own drive from coming back up
 the cable wearing somebody else's name. A drive taken in joins the list under the card, tagged
 with where it came from, and is shown on the map or exported like any other.
+
+A drive dropped beside the exported ones instead of into `incoming` is taken as well, and the file
+is left where the copy put it: `wardrives` is this phone's own export, rewritten whenever a drive
+closes, so nothing there is renamed or deleted.
 
 **The desk in between.** Setup -> **USB FILE SHARING** finds a handset with `adb` (the SDK's own,
 or whatever is on `PATH`), pulls the two folders above into `~/.signal-intelgo/usb-pull` and
@@ -853,7 +858,7 @@ does not come home as a second copy, because the id is the same.
 
 `adb` is the one USB path a JVM can read on Windows - MTP is a shell namespace, not a drive letter
 - so without the SDK the pane says so, and a folder copied by hand still works by dropping its
-session files into `incoming` on the phone.
+session files into either folder on the phone.
 
 The link keeps its wire for the live sweeps: nothing here needs Bluetooth, nothing here needs both
 apps open, and the files survive the phone being switched off afterwards. The peer protocol is

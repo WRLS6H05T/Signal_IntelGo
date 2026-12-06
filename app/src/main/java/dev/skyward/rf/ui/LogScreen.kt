@@ -206,7 +206,12 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
                         shareExport(context, "signal_intelgo_${s.id}.csv", "text/csv", c.wardrive.exportCsv(full))
                     }
                 },
-                onDelete = { c.wardrive.deleteSession(s.id) },
+                onDelete = {
+                    c.wardrive.deleteSession(s.id)
+                    // The exported copy goes with it: the mirror is read back as a drop folder,
+                    // so a drive deleted here must not come back off its own file on the next pass.
+                    c.usbExport.forget(s.id)
+                },
             )
         }
 
@@ -294,13 +299,14 @@ private fun UsbShareCard(c: Container) {
     ) {
         Text(
             "Recorded drives travel by cable, not by the radio link: every drive recorded here " +
-                "is written to the folder below as it closes, and a drive left in the other " +
-                "folder is taken into this phone's list.",
+                    "is written to the folder below as it closes, and a drive left in the incoming " +
+                    "folder, or dropped beside the drives, is taken into this phone's list.",
             color = Sky.textDim,
             fontSize = 11.sp,
         )
         Spacer(Modifier.height(8.dp))
-        Text(c.usbExport.folder(), color = Sky.textDim, fontSize = 9.sp)
+        Text("out · " + c.usbExport.folder(), color = Sky.textDim, fontSize = 9.sp)
+        Text("in  · " + c.usbExport.inbox(), color = Sky.textDim, fontSize = 9.sp)
         Spacer(Modifier.height(8.dp))
         // One switch in Setup covers both directions, so the buttons are only offered while it is
         // on. The card stays drawn either way: a card that vanished would leave no line saying

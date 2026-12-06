@@ -87,6 +87,39 @@ class CableInboxTest {
     }
 
     @Test
+    fun `a drive dropped beside the exported ones is taken, and the file is left there`() {
+        val (engine, root) = engine()
+        val mirror = File(root, CableInbox.MIRROR).apply { mkdirs() }
+        File(mirror, "session_other_phone.json").writeText(drive("other"))
+
+        // The inbox is what a host writes; the mirror is what a person copying a drive across
+        // actually fills, because it is the folder the app names and the desk pulls.
+        val result = CableInbox(engine).import(File(root, CableInbox.FOLDER))
+
+        assertEquals(1, result.imported)
+        assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
+        assertTrue(
+            "the copy is left where it was put: the app rewrites this folder itself",
+            File(mirror, "session_other_phone.json").isFile,
+        )
+    }
+
+    @Test
+    fun `the mirror is read again without taking the phone's own drive twice`() {
+        val (engine, root) = engine()
+        val own = drive("own")
+        assertTrue(engine.importSession(own, from = ""))
+        val mirror = File(root, CableInbox.MIRROR).apply { mkdirs() }
+        File(mirror, "session_own.json").writeText(own)
+
+        val again = CableInbox(engine).import(File(root, CableInbox.FOLDER))
+
+        assertEquals("already here, so nothing new", 0, again.imported)
+        assertEquals(1, engine.sessions.value.size)
+        assertTrue(File(mirror, "session_own.json").isFile)
+    }
+
+    @Test
     fun `a drive already here keeps its own name`() {
         val (engine, root) = engine()
         val own = drive("own")

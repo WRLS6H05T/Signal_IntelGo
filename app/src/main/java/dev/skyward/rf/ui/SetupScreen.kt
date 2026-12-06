@@ -983,7 +983,8 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                     Text("Recorded drives over the USB cable", color = Sky.text, fontSize = 13.sp)
                                     Text(
                                         "Writes every drive to the folder a cable can read, and takes a " +
-                                            "drive left in the incoming folder. Works with the link off.",
+                                            "drive left in the incoming folder or dropped beside the drives. " +
+                                            "Works with the link off.",
                                         color = Sky.textDim,
                                         fontSize = 10.sp,
                                     )
