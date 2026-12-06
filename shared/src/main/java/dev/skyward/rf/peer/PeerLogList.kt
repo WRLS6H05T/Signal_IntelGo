@@ -67,5 +67,9 @@ object PeerLogList {
         at = at,
         share = share,
         logs = logs,
+        // Marked as the list itself, so a device with no drives still answers: without this the
+        // other card could not tell an empty library from a phone that never said anything, and
+        // showed "Nothing offered yet" for both.
+        offers = true,
     )
 }

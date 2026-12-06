@@ -114,6 +114,17 @@ object PeerProtocol {
         val ble: List<Device> = emptyList(),
         /** The drives this phone has recorded and is willing to hand over. */
         val logs: List<LogInfo> = emptyList(),
+        /**
+         * Whether this message *is* the drive list, including a list with nothing in it.
+         *
+         * An empty list used to be indistinguishable from no answer at all: the receiving card
+         * said "Nothing offered yet" whether the other phone had no drives or had never spoken,
+         * and the drives it used to offer were never forgotten. One device showed FETCH and the
+         * other showed nothing, with no line on either card to say why. The flag is what lets an
+         * empty list be an answer, and it is additive - a build that does not set it still reads
+         * the drives that are there.
+         */
+        val offers: Boolean = false,
         /** Asks the other phone to push its list of drives. */
         val wantList: Boolean = false,
         /** The id of a drive to fetch; it answers with a run of [part] messages. */

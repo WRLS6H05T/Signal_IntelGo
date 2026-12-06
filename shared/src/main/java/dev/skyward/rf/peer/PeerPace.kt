@@ -33,6 +33,24 @@ object PeerPace {
     /** How long a request for a drive waits for an answer before it is asked again. */
     const val REASK_MS = 4_000L
 
+    /** How long a queued message may wait before the link is called unable to carry it. */
+    const val STUCK_MS = 6_000L
+
+    /** How long a link may carry nothing back before it is called one-way. */
+    const val ONE_WAY_MS = 30_000L
+
+    /**
+     * Whether something that was put on the link [sinceAt] has waited long enough to be a fault.
+     *
+     * A message sits in its link's queue until a tick drains it, and a link only drains when the
+     * far end has subscribed. With no subscription the queue simply never moves: the drive list
+     * and every request in it are written into a buffer that is never read, and both cards keep
+     * saying "linked". The age of the oldest queued message is the one fact that separates a slow
+     * link from one that cannot carry anything at all.
+     */
+    fun stalled(now: Long, sinceAt: Long, gapMs: Long): Boolean =
+        sinceAt > 0L && now - sinceAt >= gapMs
+
     /**
      * Whether the request for a drive should be asked again.
      *

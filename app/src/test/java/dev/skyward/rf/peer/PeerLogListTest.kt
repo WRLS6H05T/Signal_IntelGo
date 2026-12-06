@@ -47,6 +47,7 @@ class PeerLogListTest {
         assertTrue("a list that will not fit must still carry what does", message != null)
         val kept = message!!.logs
         assertTrue("kept ${kept.size} of 12", kept.isNotEmpty() && kept.size < 12)
+        assertTrue("a trimmed list is still the list", message.offers)
         assertTrue("sent ${size(message)} bytes against a cap of 800", size(message) <= 800)
         assertEquals("the newest drive is the one most likely wanted", logs.last().id, kept.first().id)
         assertEquals("nothing is reordered behind the newest", kept.map { it.id }, logs.reversed().take(kept.size).map { it.id })
@@ -65,6 +66,23 @@ class PeerLogListTest {
         val message = PeerLogList.fit(800, "abcdef", "Pixel 8 Pro", PeerProtocol.SHARE_OWN, emptyList(), 1_759_660_000_000L)
         assertTrue("an empty offer tells the other phone there is nothing to fetch", message != null)
         assertTrue(message!!.logs.isEmpty())
+        assertTrue("the empty list is marked as the list it is", message.offers)
+    }
+
+    /**
+     * An empty answer has to survive the wire as an answer.
+     *
+     * The receiving card could not tell a phone with no drives from a phone that had never said
+     * anything: both read "Nothing offered yet", and the drives it used to offer were never
+     * forgotten. The flag is additive, so a build that does not set it is still read for whatever
+     * drives it carries.
+     */
+    @Test
+    fun `an empty answer keeps its flag over the wire`() {
+        val message = PeerLogList.fit(800, "abcdef", "Pixel 8 Pro", PeerProtocol.SHARE_OWN, emptyList(), 1_759_660_000_000L)
+        val back = PeerProtocol.decode(PeerProtocol.encode(message!!))
+        assertEquals("an empty answer survives as an answer", true, back?.offers)
+        assertTrue(back!!.logs.isEmpty())
     }
 
     @Test

@@ -197,6 +197,27 @@ class PeerLinkTest {
         assertEquals("Desk11", names["desk"])
     }
 
+    /**
+     * What a link that cannot carry says about itself.
+     *
+     * A queued message used to be indistinguishable from a sent one: the queue could wait for a
+     * subscription that never came, and nothing on the card moved. The queue's age is what the
+     * card's warning is measured from, and a link that has heard something is not one-way.
+     */
+    @Test
+    fun `a queued message dates the link, and hearing one clears the warning`() {
+        val link = PeerLink("desk", central = false)
+        assertEquals("nothing queued yet", 0L, link.queuedAt)
+        assertTrue(link.offer(sweep()))
+        assertTrue("queuing is what the warning is measured from", link.queuedAt > 0L)
+        assertEquals("nothing has arrived from the far end", 0, link.heard)
+
+        link.toldStuck = true
+        link.noteHeard()
+        assertEquals(1, link.heard)
+        assertFalse("a link that answers is not stuck", link.toldStuck)
+    }
+
     @Test
     fun `the two ends of a chain negotiate different MTUs`() {
         val phone = PeerLink("phone", central = true)

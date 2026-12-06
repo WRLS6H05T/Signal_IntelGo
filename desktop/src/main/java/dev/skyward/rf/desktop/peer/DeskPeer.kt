@@ -440,7 +440,10 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
     /** The phone's answer to a list request, and the slices of a drive being pulled. */
     private fun takeLogs(message: PeerProtocol.Message) {
-        if (message.logs.isNotEmpty()) {
+        if (message.offers || message.logs.isNotEmpty()) {
+            // An empty list is the phone's answer that it has no drives, so the desk clears its
+            // list instead of keeping names it can no longer fetch. A build that does not set
+            // the flag is still read for the drives it carries.
             _state.value = _state.value.copy(offered = message.logs)
         }
         if (message.refuse.isNotBlank()) {

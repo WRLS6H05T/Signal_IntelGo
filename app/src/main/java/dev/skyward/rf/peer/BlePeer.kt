@@ -94,6 +94,9 @@ class BlePeer(private val context: Context) {
         /** How often the far end's service table is re-read before the link is called one-way. */
         private const val DISCOVER_TRIES = 3
 
+        /** How often the drive list is offered again, so a lost one heals by itself. */
+        private const val LIST_MS = 15_000L
+
         /** How long a requested drive may stay silent before the fetch is called off. */
         private const val FETCH_GAP_MS = 20_000L
 
@@ -139,6 +142,13 @@ class BlePeer(private val context: Context) {
         val peerCell: Boolean = false,
         /** Whose device the other end says it is; blank for a device with no choice to announce. */
         val peerShare: String = "",
+        /**
+         * Whether the other device has said what drives it has, even when that is none of them.
+         *
+         * A card that cannot tell an empty list from no answer shows "Nothing offered yet" for
+         * both, so a peer with nothing to fetch reads as a peer whose button did not work.
+         */
+        val peerDrivesKnown: Boolean = false,
         val detail: String = "off",
         val sent: Int = 0,
         val received: Int = 0,
@@ -279,6 +289,9 @@ class BlePeer(private val context: Context) {
 
     /** Service-table reads per link address, so a table read too early is read again. */
     private val discoverTries = ConcurrentHashMap<String, Int>()
+
+    /** When each link last had this phone's drive list offered on it. */
+    private val lastListAt = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var peerAddress: String? = null
@@ -645,18 +658,61 @@ class BlePeer(private val context: Context) {
                 return
             }
             address?.let { discoverTries.remove(it) }
-            runCatching { g.setCharacteristicNotification(characteristic, true) }
+            subscribe(g)
+        }
+
+        /**
+         * Asks the far end for its notifications: the half of the link this phone cannot open for
+         * itself.
+         *
+         * A subscription the far end refuses leaves this phone deaf - every message it is sent is
+         * a notification it never hears - while the link still reports "linked" and this phone's
+         * own writes keep crossing. That card shows FETCH for the peer's drives while the peer's
+         * card offers nothing back: one direction of the link exists and the other never does.
+         */
+        private fun subscribe(g: BluetoothGatt?) {
+            val link = g ?: return
+            val characteristic = link.getService(SERVICE)?.getCharacteristic(UP) ?: return
+            runCatching { link.setCharacteristicNotification(characteristic, true) }
             val descriptor = characteristic.getDescriptor(CCCD) ?: return
             if (Build.VERSION.SDK_INT >= 33) {
                 runCatching {
-                    g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    link.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                 }
             } else {
                 @Suppress("DEPRECATION")
                 runCatching {
                     descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    g.writeDescriptor(descriptor)
+                    link.writeDescriptor(descriptor)
                 }
+            }
+        }
+
+        /**
+         * Whether the far end took the subscription.
+         *
+         * This callback did not exist here, so a refused descriptor write was completely silent:
+         * the link went on saying "linked" while the phone could not hear a single message on it.
+         * Retried a few times, then said, because a deaf link is not a working one.
+         */
+        override fun onDescriptorWrite(
+            g: BluetoothGatt?,
+            descriptor: BluetoothGattDescriptor?,
+            status: Int,
+        ) {
+            val address = runCatching { g?.device?.address }.getOrNull()
+            if (address != null && status == BluetoothGatt.GATT_SUCCESS) {
+                discoverTries.remove(address)
+                return
+            }
+            val tries = address?.let { discoverTries[it] } ?: 0
+            if (address != null && tries < DISCOVER_TRIES) {
+                discoverTries[address] = tries + 1
+                ticker?.schedule({ runCatching { subscribe(g) } }, 1_500, TimeUnit.MILLISECONDS)
+            } else {
+                _state.value = _state.value.copy(
+                    detail = "the other device refused the notification subscription",
+                )
             }
         }
 
@@ -711,6 +767,7 @@ class BlePeer(private val context: Context) {
             peerGps = false,
             peerCell = false,
             peerShare = "",
+            peerDrivesKnown = false,
             peerBoardWifi = 0,
             peerBoardBle = 0,
             peerRecording = false,
@@ -728,6 +785,9 @@ class BlePeer(private val context: Context) {
         val message = (link?.assembler ?: orphanFrames).add(bytes) ?: return
         val decoded = PeerProtocol.decode(String(message, Charsets.UTF_8)) ?: return
         received++
+        // A whole message from the far end, so this link carries both ways. A link that has never
+        // seen one while it has been writing is the one-way link the card now names.
+        link?.noteHeard()
         // Local copies: the message type is compiled in :shared now, and a smart cast does not
         // cross a module boundary, so the null check has to be on the same values it guards.
         val fixLat = decoded.lat
@@ -756,10 +816,15 @@ class BlePeer(private val context: Context) {
         )
         // Per link, so a phone on two of them compares each one's choice on its own.
         if (decoded.share.isNotBlank()) link?.share = decoded.share
-        if (decoded.logs.isNotEmpty()) {
+        if (decoded.offers || decoded.logs.isNotEmpty()) {
             // Remembered per drive, not per phone: the list on screen is whichever device
             // offered last, and a fetch has to be asked on the link that actually has the file.
+            // An empty list is an answer and is handled as one: it clears the drives that device
+            // no longer has, and lets the card say the peer has nothing rather than that it has
+            // said nothing. Skipping it is why a phone set to share with a friend looked like a
+            // peer that would not answer.
             link?.let { offers.offered(it.address, decoded.logs.map { info -> info.id }) }
+            _state.value = _state.value.copy(peerDrivesKnown = true)
             onPeerLogs?.invoke(decoded.logs)
         }
         if (decoded.boardWifi.isNotEmpty() || decoded.boardBle.isNotEmpty()) {
@@ -816,14 +881,52 @@ class BlePeer(private val context: Context) {
         giveUpOnFetchIfSilent()
         val now = System.currentTimeMillis()
         for (link in links) {
-            if (!link.subscribed) continue
+            if (!link.subscribed) {
+                // Nothing drains here: the far end never asked for notifications, so every
+                // message put on this link sits in a queue no tick reads. Both cards said
+                // "linked" while the link only went one way - one phone showed FETCH because
+                // the other's writes crossed, and OFFER MINE on this one did nothing at all.
+                if (!link.isEmpty() && PeerPace.stalled(now, link.queuedAt, PeerPace.STUCK_MS)) {
+                    warnOnce(link, "the other device is not taking the link's messages")
+                }
+                continue
+            }
             if (link.idle() && now - link.lastQueuedAt >= SEND_MS) {
                 link.lastQueuedAt = now
                 queueSnapshot(link)
             }
+            offerListIfDue(link, now)
             pushPartIfDue(link)
             drain(link)
+            // The other half of the same fault: a link that has never carried anything back
+            // while this phone has been writing into it. That is the phone showing FETCH while
+            // the peer shows nothing, and no card said so.
+            if (link.heard == 0 && PeerPace.stalled(now, link.queuedAt, PeerPace.ONE_WAY_MS)) {
+                warnOnce(link, "the other device has not sent anything back")
+            }
         }
+    }
+
+    /** Says a link's fault once, rather than on every tick. */
+    private fun warnOnce(link: PeerLink, detail: String) {
+        if (link.toldStuck) return
+        link.toldStuck = true
+        _state.value = _state.value.copy(detail = detail)
+    }
+
+    /**
+     * Offers this phone's drive list again every so often, on an idle wire.
+     *
+     * The list used to go out once, when the link came up. A list lost with a queue cleared after
+     * refused writes - or offered before the far end had subscribed - was gone until one of the
+     * phones reconnected, so the other side had no drives to fetch and no button to press. Offered
+     * again on the sweeps' own pause, a lost list heals within a few seconds by itself.
+     */
+    private fun offerListIfDue(link: PeerLink, now: Long) {
+        if (!link.idle()) return
+        val last = lastListAt[link.address] ?: 0L
+        if (last > 0L && now - last < LIST_MS) return
+        sendLogList(link)
     }
 
     private fun drain(link: PeerLink) {
@@ -936,10 +1039,18 @@ class BlePeer(private val context: Context) {
      * came up first, so the other one had nothing to fetch from.
      */
     fun sendLogList() {
-        links.forEach { sendLogList(it) }
+        // The button's own call: the card says what went, so pressing it is never a no-op on the
+        // phone it was pressed on - the list may still be refused by the other end, and that has
+        // its own sentence.
+        val about = primary()
+        if (links.isEmpty()) {
+            _state.value = _state.value.copy(detail = "no other device is linked")
+            return
+        }
+        links.forEach { sendLogList(it, announce = it === about) }
     }
 
-    private fun sendLogList(link: PeerLink) {
+    private fun sendLogList(link: PeerLink, announce: Boolean = false) {
         if (links.isEmpty()) return
         val logs = runCatching { logProvider?.invoke() }.getOrNull() ?: return
         // Trimmed to this link's budget by the rule in :shared, and the message built there: a
@@ -954,12 +1065,24 @@ class BlePeer(private val context: Context) {
             logs = logs,
             at = System.currentTimeMillis(),
         )
+        lastListAt[link.address] = System.currentTimeMillis()
         if (message == null) {
             _state.value = _state.value.copy(detail = "the drive list will not fit this link")
             return
         }
         if (!link.offer(message)) {
             _state.value = _state.value.copy(detail = "the drive list will not fit this link")
+            return
+        }
+        if (announce) {
+            val n = message.logs.size
+            _state.value = _state.value.copy(
+                detail = if (n == 0) {
+                    "this phone has no drives to offer"
+                } else {
+                    "offering $n drive${if (n == 1) "" else "s"} to the other device"
+                },
+            )
         }
     }
 

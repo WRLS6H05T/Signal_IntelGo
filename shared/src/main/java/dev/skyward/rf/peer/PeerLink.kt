@@ -54,6 +54,24 @@ class PeerLink(val address: String, val central: Boolean) {
     @Volatile
     var lastQueuedAt: Long = 0L
 
+    /**
+     * When something was last put in this link's queue.
+     *
+     * A message queued on a link the far end has not subscribed to can never leave, and nothing
+     * said so: OFFER MINE looked like a button that did nothing while its list sat in a queue no
+     * tick would drain. The age of this is what turns that silence into a sentence.
+     */
+    @Volatile
+    var queuedAt: Long = 0L
+
+    /** Messages that have arrived from the far end; zero on a link that only goes one way. */
+    @Volatile
+    var heard: Int = 0
+
+    /** Set once the card has said this link cannot carry what is queued, so it is said once. */
+    @Volatile
+    var toldStuck: Boolean = false
+
     /** Messages that have fully left this link. */
     @Volatile
     var sent: Int = 0
@@ -99,7 +117,14 @@ class PeerLink(val address: String, val central: Boolean) {
         val split = PeerFrames.split(bytes, payload, frames.incrementAndGet() and 0xFF)
         if (split.isEmpty()) return false
         synchronized(lock) { queue.addAll(split) }
+        queuedAt = System.currentTimeMillis()
         return true
+    }
+
+    /** Counts a message that arrived whole from the far end. */
+    fun noteHeard() {
+        heard++
+        toldStuck = false
     }
 
     /** Offers a sweep only into an empty queue: a sweep replaces a sweep, never a request. */

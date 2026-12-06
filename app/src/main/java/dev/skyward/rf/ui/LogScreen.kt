@@ -307,7 +307,18 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
         }
         if (offered.isEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text("Nothing offered yet.", color = Sky.textDim, fontSize = 10.sp)
+            Text(
+                // An empty answer and no answer are different things: one means the other phone
+                // has nothing to fetch, the other that it has not said. This card showed the
+                // same line for both, so a peer with no drives read as a broken button.
+                if (peer.peerDrivesKnown) {
+                    "The other phone is offering no drives."
+                } else {
+                    "Nothing offered yet - press REFRESH LIST."
+                },
+                color = Sky.textDim,
+                fontSize = 10.sp,
+            )
         }
         offered.forEach { info ->
             Spacer(Modifier.height(8.dp))

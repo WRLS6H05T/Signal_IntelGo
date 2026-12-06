@@ -26,6 +26,22 @@ class PeerOffersTest {
         assertNull("the desk never offered a drive", offers.sourceOf("desk"))
     }
 
+    /**
+     * An offer with nothing in it is an answer, and it has to clear what the device used to hold.
+     *
+     * A phone set to share with a friend offers no drives, and its list used to be dropped on
+     * arrival rather than recorded: the other card kept names it could no longer fetch and said
+     * nothing had been offered at all, which read as a button that did not work.
+     */
+    @Test
+    fun `a device that now offers nothing keeps nothing`() {
+        val offers = PeerOffers()
+        offers.offered("phone", listOf("a", "b"))
+        offers.offered("phone", emptyList())
+        assertNull("an empty offer is still an answer", offers.sourceOf("a"))
+        assertNull(offers.sourceOf("b"))
+    }
+
     @Test
     fun `a drive the link no longer lists is not asked for there`() {
         val offers = PeerOffers()

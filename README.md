@@ -825,6 +825,9 @@ The link line is `not linked · <note>` when there is no link and `<note> · <na
 | `receiving snapshots` | the link carries and decodes; from here on a wrong number is intel, not transport |
 | `linked · write refused · <reason>` | the desk's own requests are not being accepted |
 | `not linked · link dropped · scanning` | the link died rather than stalled |
+| `the other device is not taking the link's messages` | the far end never subscribed, so nothing queued on it can leave |
+| `the other device has not sent anything back` | this side writes and hears nothing: half a link |
+| `the other device refused the notification subscription` | the descriptor write failed three times |
 
 Under it, `sats · wifi · ble · entities N kept of M`: `N` is what this desk holds, and it survives
 the link dropping and the desk restarting, while `M` is the far device's total. A snapshot carries
@@ -859,6 +862,16 @@ offered it. If the other device's service table was read before it had published
 it is read again up to three times and the link is then called what it is -
 `the other device has not published the link service` - rather than reported as linked while only
 one direction works.
+
+The list is offered again every fifteen seconds while the wire is idle, so one lost with a cleared
+queue or sent before the far end subscribed heals by itself instead of costing a reconnect, and
+pressing OFFER MINE says what it queued (`offering 3 drives to the other device`) or that it could
+not. An empty list is an answer rather than silence: a peer with no drives to fetch says so on the
+card, instead of leaving `Nothing offered yet` up for a phone that had answered. Half a link is
+named too - `the other device is not taking the link's messages` when a queue cannot drain because
+the far end never subscribed, and `the other device has not sent anything back` when this side has
+been writing for thirty seconds and heard nothing, which is the shape of one phone showing FETCH
+while the other offers nothing.
 
 ### What a shown drive looks like
 
