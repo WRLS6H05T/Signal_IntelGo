@@ -62,8 +62,28 @@ class CableInboxTest {
         assertEquals("nothing left to read", 0, again.seen)
         assertEquals(0, again.imported)
         assertEquals(1, engine.sessions.value.size)
-        assertFalse("no folder is said, not thrown", inbox.import(null).folder)
-        assertFalse(inbox.import(File(root, "nowhere")).folder)
+        assertFalse("no shared storage is said, not thrown", inbox.import(null).folder)
+    }
+
+    @Test
+    fun `a folder that does not exist yet is made, not called unreachable`() {
+        val (engine, root) = engine()
+        val inbox = CableInbox(engine)
+        val dir = File(root, CableInbox.FOLDER)
+        assertFalse("nothing has written the inbox yet", dir.exists())
+
+        val first = inbox.import(dir)
+
+        assertTrue(
+            "storage that no host has written to yet is still a folder a cable reaches",
+            first.folder,
+        )
+        assertEquals(0, first.seen)
+        assertTrue("and it is left there for the host to find", dir.isDirectory)
+        // A path that cannot be made at all - a file sits where the folder would go - is the
+        // handset that really has nowhere for a cable to put a drive.
+        File(root, "blocked").writeText("")
+        assertFalse(inbox.import(File(root, "blocked/incoming")).folder)
     }
 
     @Test

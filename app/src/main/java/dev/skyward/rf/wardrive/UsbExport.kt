@@ -26,6 +26,10 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
     fun export(): Int {
         val root = context.getExternalFilesDir(null) ?: return 0
         val out = File(root, "SignalIntelGo/wardrives").apply { mkdirs() }
+        // The inbox is made here too: a host pushes into a folder it creates, but an operator
+        // copying a drive by hand has to be able to see where it goes, and only an existing
+        // folder shows up on the cable.
+        runCatching { File(root, CableInbox.FOLDER).mkdirs() }
         var written = 0
         for (session in wardrive.sessions.value) {
             val json = wardrive.sessionJson(session.id) ?: continue

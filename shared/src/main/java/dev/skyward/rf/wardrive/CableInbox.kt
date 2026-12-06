@@ -23,11 +23,20 @@ class CableInbox(private val wardrive: WardriveEngine) {
     data class Result(val folder: Boolean, val seen: Int = 0, val imported: Int = 0)
 
     /**
-     * Takes whatever [dir] holds. A missing folder is an answer, not a fault: a handset with no
-     * external storage has nothing to read, and saying so is better than a crash on the way in.
+     * Takes whatever [dir] holds.
+     *
+     * A missing folder is made, not reported as out of reach: `incoming` is written by a host, so
+     * on a handset that has never been given a drive it does not exist yet, and reading that as
+     * "no folder a cable can reach" sent the operator to check a cable that was plugged in and
+     * working. Only no shared storage at all - a null folder, or a path that cannot be created -
+     * is an unreachable handset.
      */
     fun import(dir: File?): Result {
-        if (dir == null || !dir.isDirectory) return Result(folder = false)
+        if (dir == null) return Result(folder = false)
+        if (!dir.isDirectory) {
+            runCatching { dir.mkdirs() }
+            if (!dir.isDirectory) return Result(folder = false)
+        }
         val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?.sortedBy { it.name }
             .orEmpty()
