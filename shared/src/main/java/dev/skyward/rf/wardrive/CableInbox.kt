@@ -24,7 +24,11 @@ import java.io.File
  */
 class CableInbox(private val wardrive: WardriveEngine) {
 
-    /** What one pass found. [folder] is false when the phone has no shared storage at all. */
+    /**
+     * What one pass found. [folder] is false when the phone has no shared storage at all, [seen]
+     * is every drive file the pass read in either folder - so a pass over drives already here is
+     * "nothing new", not "nothing there" - and [imported] is the ones that were new.
+     */
     data class Result(val folder: Boolean, val seen: Int = 0, val imported: Int = 0)
 
     /**
@@ -53,11 +57,12 @@ class CableInbox(private val wardrive: WardriveEngine) {
         }
         // The mirror is read in place: it is this phone's own export, rewritten every time a drive
         // closes, so nothing here is renamed or deleted. A drive already held costs one parse.
-        for (file in jsonFiles(mirrorOf(dir))) {
+        val mirrored = jsonFiles(mirrorOf(dir))
+        for (file in mirrored) {
             val text = runCatching { file.readText() }.getOrNull() ?: continue
             if (wardrive.importSession(text, from = FROM)) imported++
         }
-        return Result(folder = true, seen = delivered.size, imported = imported)
+        return Result(folder = true, seen = delivered.size + mirrored.size, imported = imported)
     }
 
     /** The drive files in a folder, in a stable order; a folder that is not there holds none. */
@@ -68,21 +73,27 @@ class CableInbox(private val wardrive: WardriveEngine) {
 
     /** `SignalIntelGo/wardrives`, the mirror that sits beside the inbox at [inbox]. */
     private fun mirrorOf(inbox: File): File {
-        val parent = inbox.parentFile ?: return File(inbox, MIRROR_NAME)
-        return File(parent, MIRROR_NAME)
+        val parent = inbox.parentFile ?: return File(inbox, DRIVES)
+        return File(parent, DRIVES)
     }
 
     companion object {
         /** What a drive that carries no sender of its own is labelled with. */
         const val FROM = "cable"
 
-        /** Where a drive for this phone is left, relative to the app's external files folder. */
-        const val FOLDER = "SignalIntelGo/incoming"
+        /** The tree the folders live in, under the phone's documents or the app's own folder. */
+        const val TREE = "SignalIntelGo"
+
+        /** The folder inside [TREE] a drive for this phone is left in. */
+        const val INBOX = "incoming"
+
+        /** The folder inside [TREE] this phone's drives are mirrored into, beside [INBOX]. */
+        const val DRIVES = "wardrives"
+
+        /** Where a drive for this phone is left, relative to the tree in use. */
+        const val FOLDER = "$TREE/$INBOX"
 
         /** Where this phone's drives are mirrored, beside [FOLDER], and read as a drop folder. */
-        const val MIRROR = "SignalIntelGo/wardrives"
-
-        /** The last segment of [MIRROR]: the folder that sits beside [FOLDER]. */
-        private const val MIRROR_NAME = "wardrives"
+        const val MIRROR = "$TREE/$DRIVES"
     }
 }

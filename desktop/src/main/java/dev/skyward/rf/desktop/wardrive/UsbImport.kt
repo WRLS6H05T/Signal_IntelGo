@@ -8,10 +8,13 @@ import java.util.concurrent.TimeUnit
  * Drives pulled off a phone that is plugged in.
  *
  * The phone keeps its sessions in internal storage, which a cable cannot see, so it mirrors them to
- * its own external files folder - `Android/data/<package>/files/SignalIntelGo/wardrives`. On
- * Windows that folder is not a drive letter (MTP is a shell namespace, not a filesystem), so the
+ * a folder a cable can read: its public `Documents/SignalIntelGo/wardrives` once file access has
+ * been allowed on the handset, and its own `Android/data/<package>/files/SignalIntelGo/wardrives`
+ * before that. Both are pulled, because which one holds the drives depends on that grant.
+ *
+ * On Windows neither folder is a drive letter (MTP is a shell namespace, not a filesystem), so the
  * pull goes through `adb`, which is the one USB path a JVM can read. When the SDK is not installed
- * the same folder is still looked for on any mounted drive, which covers a phone left in USB
+ * the same folders are still looked for on any mounted drive, which covers a phone left in USB
  * storage mode and any card that was copied off one.
  *
  * The same cable carries the rest of what the phone keeps. Its signal log, the intel it has logged
@@ -39,7 +42,7 @@ class UsbImport(
     /** What the phone's files looked like last time, so an unchanged tree is not copied again. */
     private var lastPhonePrint = ""
 
-    /** Drives already pushed into each serial's cable inbox, so a poll pushes only new ones. */
+    /** Drives already handed to a serial's folder, so a poll pushes only new ones. */
     private val pushed = HashMap<String, MutableSet<String>>()
 
     /** What the Setup pane shows: whether a cable path exists, and what it last did. */
@@ -47,6 +50,8 @@ class UsbImport(
         val adb: String = "",
         val devices: Int = 0,
         val imported: Int = 0,
+        /** How many drives this pass handed to the phone's cable folders. */
+        val pushed: Int = 0,
         val note: String = "no phone attached",
         val at: Long = 0L,
         /** What the phone's own tree held, as of this pull. */
@@ -61,21 +66,30 @@ class UsbImport(
 
         /** The phone's external folder: `data/` is its own tree, `SignalIntelGo/` its mirror. */
         const val REMOTE = "/sdcard/Android/data/$PACKAGE/files"
+
+        /**
+         * The public tree the phone writes to once file access is allowed. Android 11 hides
+         * [REMOTE] from MTP and refuses a push into it on many handsets, so this is the folder a
+         * cable can always reach, and the one the phone reads back.
+         */
+        const val PUBLIC = "/sdcard/Documents/SignalIntelGo"
+
         const val TIMEOUT_S = 25L
 
         /**
-         * What a pull asks for, relative to [REMOTE].
+         * What a pull asks for, as remote path to the path it lands under in [scratch].
          *
          * Asked for one item at a time rather than pulling `files/` whole: the same tree holds
          * sub-GHz captures, KML exports and the SDR library, which are megabytes and belong to the
          * phone, not to a poll that runs every fifteen seconds while it is plugged in.
          */
         val WANTED = listOf(
-            "data/wardrives",
-            "data/signals",
-            "data/logged",
-            "data/settings_v1.json",
-            "SignalIntelGo/wardrives",
+            "$REMOTE/data/wardrives" to "data/wardrives",
+            "$REMOTE/data/signals" to "data/signals",
+            "$REMOTE/data/logged" to "data/logged",
+            "$REMOTE/data/settings_v1.json" to "data/settings_v1.json",
+            "$REMOTE/SignalIntelGo/wardrives" to "SignalIntelGo/wardrives",
+            "$PUBLIC/wardrives" to "Documents/SignalIntelGo/wardrives",
         )
 
         /** The states `adb devices` prints after the serial; anything else is a notice line. */
@@ -164,6 +178,7 @@ class UsbImport(
         val before = drives.list().map { it.id }.toSet()
         var complaint = ""
         var arrived = 0
+        var pushedToPhone = 0
         var pulledPhone: PhoneData.Summary? = null
         for (serial in serials) {
             // Every pull starts from an empty scrape folder. A file left by the last attempt
@@ -173,22 +188,23 @@ class UsbImport(
             scratch.mkdirs()
             // Each item lands under the same relative path it has on the phone, so the pulled
             // folder is a small `data` tree the shared readers can open as-is.
-            for (item in WANTED) {
-                val into = File(scratch, item.substringBeforeLast('/')).apply { mkdirs() }
-                val out = run(adb, "-s", serial, "pull", "$REMOTE/$item", into.path)
+            for ((remote, local) in WANTED) {
+                val into = File(scratch, local.substringBeforeLast('/')).apply { mkdirs() }
+                val out = run(adb, "-s", serial, "pull", remote, into.path)
                 when {
-                    File(scratch, item).exists() -> arrived++
+                    File(scratch, local).exists() -> arrived++
                     out == null -> if (complaint.isBlank()) complaint = "adb did not answer · replug the phone"
                     // A folder the phone has not written yet is normal; adb's words are kept in
                     // case nothing at all arrives, which is the case that needs explaining.
                     complaint.isBlank() -> complaint = complaintOf(out)
                 }
             }
-            // The sessions: the phone's own tree first, then the mirror an older build wrote, so
-            // either layout imports.
+            // The sessions: the public tree the phone writes once file access is allowed, then its
+            // own tree, then the mirror an older build wrote, so every layout imports.
+            importFolder(File(scratch, "Documents/SignalIntelGo/wardrives"))
             importFolder(File(scratch, "data/wardrives"))
             importFolder(File(scratch, "SignalIntelGo/wardrives"))
-            pushDrives(adb, serial)
+            pushedToPhone += pushDrives(adb, serial)
             // Everything else it keeps: its signal log, its logged intel and its settings.
             // Only when it has actually changed - this poll runs every fifteen seconds, and
             // deleting and re-copying the whole tree each pass is disk churn for nothing.
@@ -210,23 +226,25 @@ class UsbImport(
         } else {
             ""
         }
+        val pushedNote = if (pushedToPhone > 0) " · pushed $pushedToPhone drive(s) to the phone" else ""
         return State(
             adb = adb.path,
             devices = serials.size,
             imported = added,
+            pushed = pushedToPhone,
             phone = phones,
             note = when {
                 arrived == 0 && complaint.isNotBlank() -> complaint
-                added > 0 -> "imported $added new drive(s) · ${after.size} on the desk$phoneNote"
-                phones.any -> "${after.size} drive(s) · phone data up to date$phoneNote"
-                else -> "${after.size} drive(s) on the desk · nothing new"
+                added > 0 -> "imported $added new drive(s) · ${after.size} on the desk$phoneNote$pushedNote"
+                phones.any -> "${after.size} drive(s) · phone data up to date$phoneNote$pushedNote"
+                else -> "${after.size} drive(s) on the desk · nothing new$pushedNote"
             },
             at = System.currentTimeMillis(),
         )
     }
 
     /**
-     * Puts every drive this desk holds into [serial]'s cable inbox.
+     * Puts every drive this desk holds into [serial]'s cable folders.
      *
      * This is the other direction of the same cable, and the whole of file sharing between two
      * handset: there is no link a phone can hold to another phone, but both can be plugged into
@@ -234,24 +252,42 @@ class UsbImport(
      * pushed into the next one's inbox, where that handset imports it on its next launch or on
      * TAKE FROM CABLE.
      *
-     * Only drives this serial has not already been given are pushed: the poll runs every
-     * fifteen seconds, and re-sending the whole library each pass is a file rewritten on the
-     * phone for nothing. A handset keeps the drives it already has, so a phone's own drive
-     * coming back to it costs a copy.It is renamed there and never imported twice.
+     * Two folders are filled, and the count of what went in is returned so the pane can say it:
+     * the public `Documents/SignalIntelGo/incoming` below the phone's documents, which adb can
+     * always write and the phone reads once file access is allowed, and the app's own inbox, which
+     * is the fallback for a handset that has not been granted it.
+     *
+     * Only drives a folder has not already been given are pushed: the poll runs every fifteen
+     * seconds, and re-sending the whole library each pass is a file rewritten on the phone for
+     * nothing. A handset keeps the drives it already has, so a phone's own drive coming back to it
+     * costs a copy. It is renamed there and never imported twice.
      */
-    private fun pushDrives(adb: File, serial: String) {
-        val done = pushed.getOrPut(serial) { HashSet() }
-        val fresh = drives.list().filter { it.id !in done }
-        if (fresh.isEmpty()) return
-        val folder = "$REMOTE/SignalIntelGo/incoming"
-        if (run(adb, "-s", serial, "shell", "mkdir", "-p", folder) == null) return
-        for (row in fresh) {
-            val file = drives.pathOf(row.id) ?: continue
-            val out = run(adb, "-s", serial, "push", file.path, "$folder/desk_${row.id}.json")
-            // adb answers a failed push with its reason on stdout, so the words are what
-            // decides: marking a refusal as done would leave the drive never sent.
-            if (out != null && !out.contains("error")) done.add(row.id)
+    private fun pushDrives(adb: File, serial: String): Int {
+        var sent = 0
+        for (folder in listOf("$PUBLIC/incoming", "$REMOTE/SignalIntelGo/incoming")) {
+            val done = pushed.getOrPut("$serial|$folder") { HashSet() }
+            val fresh = drives.list().filter { it.id !in done }
+            if (fresh.isEmpty()) continue
+            // adb prints a refused mkdir as a line of its own and still exits zero, so the words
+            // are what says the folder is really there rather than the process succeeding.
+            val made = run(adb, "-s", serial, "shell", "mkdir", "-p", folder)
+            if (made == null || made.contains("denied", ignoreCase = true) ||
+                made.contains("error", ignoreCase = true)
+            ) {
+                continue
+            }
+            for (row in fresh) {
+                val file = drives.pathOf(row.id) ?: continue
+                val out = run(adb, "-s", serial, "push", file.path, "$folder/desk_${row.id}.json")
+                // adb answers a failed push with its reason on stdout, so the words are what
+                // decides: marking a refusal as done would leave the drive never sent.
+                if (out != null && !out.contains("error", ignoreCase = true)) {
+                    done.add(row.id)
+                    if (folder.startsWith(PUBLIC)) sent++
+                }
+            }
         }
+        return sent
     }
 
     /**

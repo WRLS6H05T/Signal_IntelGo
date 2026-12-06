@@ -982,9 +982,10 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                 Column(Modifier.weight(1f)) {
                                     Text("Recorded drives over the USB cable", color = Sky.text, fontSize = 13.sp)
                                     Text(
-                                        "Writes every drive to the folder a cable can read, and takes a " +
-                                            "drive left in the incoming folder or dropped beside the drives. " +
-                                            "Works with the link off.",
+                                        "Writes every drive to Documents/SignalIntelGo, which a PC and a " +
+                                            "file manager can both open, and takes a drive left in its " +
+                                            "incoming folder or dropped beside the drives. Allow file access " +
+                                            "on the Log tab's USB card once. Works with the link off.",
                                         color = Sky.textDim,
                                         fontSize = 10.sp,
                                     )

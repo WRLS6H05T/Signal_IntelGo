@@ -37,6 +37,7 @@ import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.wardrive.LoggedRegistry
 import dev.skyward.rf.wardrive.SignalLog
 import dev.skyward.rf.wardrive.CableInbox
+import dev.skyward.rf.wardrive.CableStorage
 import dev.skyward.rf.wardrive.UsbExport
 import dev.skyward.rf.wardrive.WardriveEngine
 import kotlinx.coroutines.CoroutineScope
@@ -121,9 +122,12 @@ class Container(context: Context) {
     /** Drives a cable left for this phone, taken into the list beside this one. */
     val cableInbox = CableInbox(wardrive)
 
-    /** Where a host drops a drive for this handset; null when there is no shared storage. */
+    /**
+     * Where a host drops a drive for this handset: the public tree once file access is allowed,
+     * otherwise the app's own folder. Null only when there is no shared storage at all.
+     */
     fun cableFolder(): File? =
-        appContext.getExternalFilesDir(null)?.let { File(it, CableInbox.FOLDER) }
+        CableStorage.root(appContext)?.let { CableStorage.inbox(it) }
 
     init {
         // Both halves of the cable sit behind one switch. Writing the drive library into shared

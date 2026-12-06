@@ -48,6 +48,16 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.skyward.rf.wardrive.CableStorage
 
 @Composable
 fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Unit) {
@@ -293,6 +303,21 @@ private fun UsbShareCard(c: Container) {
     val sessions by c.wardrive.sessions.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
     var result by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    // The grant is given in Android's own settings, so the card re-reads it when the app comes
+    // back instead of keeping the answer it took when it was first drawn.
+    var allowed by remember { mutableStateOf(CableStorage.allowed(context)) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) allowed = CableStorage.allowed(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val legacy = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> allowed = granted }
     SectionCard(
         title = "USB share",
         trailing = if (settings.usbShareEnabled) "${sessions.size} drives" else "off",
@@ -307,6 +332,36 @@ private fun UsbShareCard(c: Container) {
         Spacer(Modifier.height(8.dp))
         Text("out · " + c.usbExport.folder(), color = Sky.textDim, fontSize = 9.sp)
         Text("in  · " + c.usbExport.inbox(), color = Sky.textDim, fontSize = 9.sp)
+        if (!allowed) {
+            Spacer(Modifier.height(8.dp))
+            // Said plainly, because this is the whole failure: the drives are written where the
+            // other device cannot see them, so its cable folder reads empty however carefully
+            // the copy is made.
+            Text(
+                "Android hides that folder from a cable and from every file manager until this " +
+                    "app may read shared storage. Allow it, write the drives again, then copy them " +
+                    "into the other device's incoming folder.",
+                color = Sky.watchFlock,
+                fontSize = 10.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            SmallAction("ALLOW FILE ACCESS", Sky.cyan) {
+                val permission = CableStorage.legacyPermission()
+                if (permission != null) {
+                    legacy.launch(permission)
+                } else {
+                    runCatching { context.startActivity(CableStorage.grantIntent(context)) }
+                        .onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                )
+                            }
+                        }
+                    result = "Turn on All files access for Signal IntelGo, then come back."
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         // One switch in Setup covers both directions, so the buttons are only offered while it is
         // on. The card stays drawn either way: a card that vanished would leave no line saying

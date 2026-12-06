@@ -115,6 +115,7 @@ class CableInboxTest {
         val again = CableInbox(engine).import(File(root, CableInbox.FOLDER))
 
         assertEquals("already here, so nothing new", 0, again.imported)
+        assertEquals("but the file was read, so the card says nothing new, not nothing there", 1, again.seen)
         assertEquals(1, engine.sessions.value.size)
         assertTrue(File(mirror, "session_own.json").isFile)
     }

@@ -828,16 +828,25 @@ machine: the desk, or any computer a handset is plugged into. What moves between
 folder.
 
 **Out of the phone.** Every drive is mirrored into
-`Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives/session_<id>.json` as it closes, and
-once when the app starts. The Log tab's **USB share** card shows that path and how many drives are
-in it; **WRITE FILES NOW** rewrites them.
+`Documents/SignalIntelGo/wardrives/session_<id>.json` as it closes, and once when the app starts.
+The Log tab's **USB share** card shows that path and how many drives are in it; **WRITE FILES NOW**
+rewrites them. `Documents` is public storage: a computer in **File transfer** mode shows the folder,
+one handset browsing the other over MTP shows it, and `adb pull /sdcard/Documents/SignalIntelGo`
+always works. Until the grant below is given the app uses its own
+`Android/data/dev.skyward.rf/files/SignalIntelGo` instead, which Android 11 hides from MTP and from
+file managers - the reason a drive written there reached nothing.
+
+**One grant.** Reading a drive back needs it, because the system does not let an app read files
+another device put in shared storage without one: **ALLOW FILE ACCESS** on the USB card opens
+Android's *All files access* screen on Android 11 and newer, or asks for the storage permission
+below that. Without it the card says so, and a drive copied into `Documents` cannot be read.
 
 Both halves are one switch: Setup -> **Two devices** -> **Recorded drives over the USB cable**. On
 is the default; off writes nothing into shared storage and imports nothing out of it, and leaves
 the files already there alone.
 
-**Into the phone.** `Android/data/dev.skyward.rf/files/SignalIntelGo/incoming`, and the
-`SignalIntelGo/wardrives` mirror beside it, are read for drives
+**Into the phone.** `Documents/SignalIntelGo/incoming`, and the
+`wardrives` mirror beside it, are read for drives
 when the app starts, and by **TAKE FROM CABLE** on the same card. Each file is imported once and
 renamed `<name>.imported`, so a later pass does not read it again. A drive this handset already
 holds is left exactly as it is, which is also what keeps a phone's own drive from coming back up
@@ -851,14 +860,17 @@ closes, so nothing there is renamed or deleted.
 **The desk in between.** Setup -> **USB FILE SHARING** finds a handset with `adb` (the SDK's own,
 or whatever is on `PATH`), pulls the two folders above into `~/.signal-intelgo/usb-pull` and
 imports what it finds, re-reading a phone that stays plugged in every fifteen seconds; `PULL NOW`
-forces a pass. It then pushes every drive it holds into each plugged handset's `incoming` folder,
-skipping a phone that has been given that drive already. Two phones plugged into the desk therefore
-end up with each other's drives without the link at all, and a drive the desk got from one of them
-does not come home as a second copy, because the id is the same.
+forces a pass. It then pushes every drive it holds into each plugged handset's
+`Documents/SignalIntelGo/incoming`, and into the app's own folder as a fallback, skipping a phone
+that has been given that drive already; how many it sent is in the pane's line, so a push the phone
+refused is visible rather than silent. Two phones plugged into the desk therefore end up with each
+other's drives without the link at all, and a drive the desk got from one of them does not come home
+as a second copy, because the id is the same.
 
 `adb` is the one USB path a JVM can read on Windows - MTP is a shell namespace, not a drive letter
-- so without the SDK the pane says so, and a folder copied by hand still works by dropping its
-session files into either folder on the phone.
+- so without the SDK the pane says so, and a folder copied by hand still works: drop the session
+files into `Documents/SignalIntelGo/incoming` on the phone, or beside the drives in
+`Documents/SignalIntelGo/wardrives`.
 
 The link keeps its wire for the live sweeps: nothing here needs Bluetooth, nothing here needs both
 apps open, and the files survive the phone being switched off afterwards. The peer protocol is
