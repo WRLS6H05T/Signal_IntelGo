@@ -870,9 +870,11 @@ it is read again up to three times and the link is then called what it is -
 `the other device has not published the link service` - rather than reported as linked while only
 one direction works.
 
-The list is offered again while the wire is idle - every five seconds until the other device has
-said what it has, then every fifteen - so one lost with a cleared queue or sent before the far end
-subscribed heals by itself instead of costing a reconnect. On a link this phone dialled the list is
+The list is offered again while the wire is idle - four times on the five-second clock until the
+other device has said what it has, then every fifteen - so one lost with a cleared queue or sent
+before the far end subscribed heals by itself instead of costing a reconnect. The fast repeat is
+bounded because not every device answers: a desk has no drive list of its own to offer, so waiting
+for one would keep a narrow link's idle wire busy with a list nobody replies to. On a link this phone dialled the list is
 not queued until the far end has taken the notification subscription, because before that the
 service table has not been read and not one frame of it can be written: it used to be queued and
 then cleared by the refusal streak a second later, with `offering 3 drives to the other device`

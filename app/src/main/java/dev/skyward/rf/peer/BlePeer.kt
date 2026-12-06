@@ -512,6 +512,7 @@ class BlePeer(private val context: Context) {
                 }
                 offers.dropped(address)
                 discoverTries.remove(address)
+                listTries.remove(address)
                 // Only this link's queues. Clearing every queue here cancelled a drive transfer
                 // that was still running on the other link, which then waited for slices that
                 // would never arrive.
@@ -640,6 +641,7 @@ class BlePeer(private val context: Context) {
                 }
                 address?.let { offers.dropped(it) }
                 address?.let { discoverTries.remove(it) }
+                address?.let { listTries.remove(it) }
                 if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
                 adapter()?.let { startScanning(it) }
             }
@@ -794,6 +796,7 @@ class BlePeer(private val context: Context) {
         )
         onPeerLogs?.invoke(emptyList())
         awaiting = ""
+        listTries.clear()
     }
 
     // ---------------- data ----------------
@@ -955,14 +958,27 @@ class BlePeer(private val context: Context) {
      * phones reconnected, so the other side had no drives to fetch and no button to press. Offered
      * again on the sweeps' own pause, a lost list heals within a few seconds by itself.
      */
+    /**
+     * How many times this phone has put its list on each link on the fast clock.
+     *
+     * Bounded, because "until the other device answers" is not something every device does: a
+     * desk has no drive list of its own to offer, so it never answers. A repeat that waited for
+     * that would spend the idle wire of a narrow link on a list nobody will ever reply to.
+     */
+    private val listTries = HashMap<String, Int>()
+
     private fun offerListIfDue(link: PeerLink, now: Long) {
         if (!link.idle()) return
         val last = lastListAt[link.address] ?: 0L
         // Faster until the other device has said what it has. A list is one message in a run of
         // frames and this link has no retransmit: one lost frame in a fifty-frame list leaves the
-        // other card empty, and a quarter of a minute of that is a button that looks dead.
-        val gap = PeerAsk.offerGap(answered = _state.value.peerDrivesKnown, idleMs = LIST_MS)
+        // other card empty, and a quarter of a minute of that is a button that looks dead. A few
+        // goes on that clock, then the ordinary refresh - see [PeerAsk.OFFER_TRIES].
+        val answered = _state.value.peerDrivesKnown
+        val tries = listTries[link.address] ?: 0
+        val gap = PeerAsk.offerGap(answered = answered, tries = tries, idleMs = LIST_MS)
         if (last > 0L && now - last < gap) return
+        if (!answered && tries < PeerAsk.OFFER_TRIES) listTries[link.address] = tries + 1
         sendLogList(link)
     }
 

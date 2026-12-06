@@ -42,17 +42,25 @@ class PeerAskTest {
      * link already uses for a repeat.
      */
     @Test
-    fun `a list goes out on the ask clock until the other side has answered`() {
+    fun `a list repeats on the ask clock, for a few tries and no more`() {
         assertEquals(
             "before an answer the list repeats on the ask clock",
             PeerAsk.ASK_MS,
-            PeerAsk.offerGap(answered = false, idleMs = 15_000L),
+            PeerAsk.offerGap(answered = false, tries = 0, idleMs = 15_000L),
         )
         assertEquals(
-            "after one, a list is only a refresh",
+            "a peer that answers is on the refresh clock",
             15_000L,
-            PeerAsk.offerGap(answered = true, idleMs = 15_000L),
+            PeerAsk.offerGap(answered = true, tries = 0, idleMs = 15_000L),
         )
+        // The desk is the case this is for: it has no list of its own, so it never answers, and
+        // an unbounded repeat would keep a narrow link's idle wire busy for ever.
+        assertEquals(
+            "a peer that never answers is left on the refresh clock",
+            15_000L,
+            PeerAsk.offerGap(answered = false, tries = PeerAsk.OFFER_TRIES, idleMs = 15_000L),
+        )
+        assertTrue("a few tries, not a clock that never stops", PeerAsk.OFFER_TRIES in 1..6)
     }
 
     @Test

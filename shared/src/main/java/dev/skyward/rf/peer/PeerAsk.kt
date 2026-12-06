@@ -30,14 +30,22 @@ object PeerAsk {
      */
     fun wanted(linked: Boolean, answered: Boolean): Boolean = linked && !answered
 
+    /** How many times a list is repeated on the ask clock before it settles to the refresh. */
+    const val OFFER_TRIES = 4
+
     /**
      * How long to wait before putting this phone's own list on the link again.
      *
-     * [idleMs] once the other device has said what it has: past that a list is a refresh, not a
-     * question, and it can wait. Before any answer it goes out on the ask clock instead, because a
-     * list is a single message in a run of frames and this link has no retransmit - one lost frame
-     * in a fifty-frame list leaves the other card empty, and a card that stays empty for a quarter
-     * of a minute reads as a button that did nothing.
+     * [idleMs] once the other device has said what it has, or once [tries] have been spent: past
+     * either a list is a refresh, not a question, and it can wait. Before both it goes out on the
+     * ask clock, because a list is a single message in a run of frames and this link has no
+     * retransmit - one lost frame in a fifty-frame list leaves the other card empty, and a card
+     * that stays empty for a quarter of a minute reads as a button that did nothing.
+     *
+     * The tries are bounded because waiting for an answer is not something every device does: a
+     * desk has no drive list of its own to offer, so it never answers, and a repeat that waited
+     * for one would sit on a narrow link's idle wire for ever with a message nobody will reply to.
      */
-    fun offerGap(answered: Boolean, idleMs: Long): Long = if (answered) idleMs else ASK_MS
+    fun offerGap(answered: Boolean, tries: Int, idleMs: Long): Long =
+        if (answered || tries >= OFFER_TRIES) idleMs else ASK_MS
 }
