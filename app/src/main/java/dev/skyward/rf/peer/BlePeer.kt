@@ -625,7 +625,11 @@ class BlePeer(private val context: Context) {
                     peerName = linkName(),
                     detail = "linked",
                 )
-                sendLogList(link)
+                // The list is not offered from here. A central has not read the service table
+                // yet, so every frame of it would be a write this phone cannot even issue: the
+                // queue was emptied by the refusal streak a second later, after the card had
+                // already said "offering 3 drives to the other device". It goes out when the far
+                // end takes the subscription, which is the first moment it can actually leave.
             } else {
                 runCatching { g?.close() }
                 gatt = null
@@ -712,6 +716,11 @@ class BlePeer(private val context: Context) {
             val address = runCatching { g?.device?.address }.getOrNull()
             if (address != null && status == BluetoothGatt.GATT_SUCCESS) {
                 discoverTries.remove(address)
+                // The far end took the subscription, which it can only do on a service table it
+                // has published: the link carries both ways now, so this is where this phone's
+                // drive list belongs. Offered before this point it was queued into a link no
+                // tick could write to, and dropped before it ever left.
+                linkFor(address)?.let { sendLogList(it) }
                 return
             }
             val tries = address?.let { discoverTries[it] } ?: 0
@@ -949,7 +958,11 @@ class BlePeer(private val context: Context) {
     private fun offerListIfDue(link: PeerLink, now: Long) {
         if (!link.idle()) return
         val last = lastListAt[link.address] ?: 0L
-        if (last > 0L && now - last < LIST_MS) return
+        // Faster until the other device has said what it has. A list is one message in a run of
+        // frames and this link has no retransmit: one lost frame in a fifty-frame list leaves the
+        // other card empty, and a quarter of a minute of that is a button that looks dead.
+        val gap = PeerAsk.offerGap(answered = _state.value.peerDrivesKnown, idleMs = LIST_MS)
+        if (last > 0L && now - last < gap) return
         sendLogList(link)
     }
 
@@ -1112,6 +1125,12 @@ class BlePeer(private val context: Context) {
 
     /** Asks the other devices to send their lists again. */
     fun requestLogList() {
+        if (links.isEmpty()) {
+            // The button is on the card whether or not a link holds, so it has to answer for
+            // itself instead of being a tap that does nothing at all.
+            _state.value = _state.value.copy(detail = "no other device is linked")
+            return
+        }
         var asked = false
         links.forEach { link ->
             val queued = link.offer(

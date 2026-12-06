@@ -870,16 +870,23 @@ it is read again up to three times and the link is then called what it is -
 `the other device has not published the link service` - rather than reported as linked while only
 one direction works.
 
-The list is offered again every fifteen seconds while the wire is idle, so one lost with a cleared
-queue or sent before the far end subscribed heals by itself instead of costing a reconnect, and
-pressing OFFER MINE says what it queued (`offering 3 drives to the other device`) or that it could
+The list is offered again while the wire is idle - every five seconds until the other device has
+said what it has, then every fifteen - so one lost with a cleared queue or sent before the far end
+subscribed heals by itself instead of costing a reconnect. On a link this phone dialled the list is
+not queued until the far end has taken the notification subscription, because before that the
+service table has not been read and not one frame of it can be written: it used to be queued and
+then cleared by the refusal streak a second later, with `offering 3 drives to the other device`
+already on the card. Pressing OFFER MINE says what it queued (`offering 3 drives to the other device`) or that it could
 not. An empty list is an answer rather than silence: a peer with no drives to fetch says so on the
 card, instead of leaving `Nothing offered yet` up for a phone that had answered. An open PEER
 card asks for the list by itself - every five seconds while a link is up and no answer has come -
 and says so (`Asked the other phone for its list - waiting for an answer`), so the side that can
 offer nothing does not have to be found by pressing REFRESH LIST. Asking stops at the answer, not
 at the first drive: a phone with an empty library has answered, and its card reads `The other phone
-is offering no drives` rather than asking forever. Half a link is
+is offering no drives` rather than asking forever, and pressed with no link up it says
+`no other device is linked`. The card is drawn whether or not a link holds: with the link off, or
+with none yet, it says which and how many drives this handset has to offer, instead of taking the
+buttons away in exactly the state that needs them found. Half a link is
 named too - `the other device is not taking the link's messages` when a queue cannot drain because
 the far end never subscribed, and `the other device has not sent anything back` when this side has
 been writing for thirty seconds and heard nothing, which is the shape of one phone showing FETCH

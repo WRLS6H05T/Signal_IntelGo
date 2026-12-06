@@ -288,7 +288,7 @@ private fun SessionRow(
 private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
     val peer by c.peer.state.collectAsState()
     val offered by c.peerLogs.collectAsState()
-    if (!peer.connected) return
+    val sessions by c.wardrive.sessions.collectAsState()
 
     // This card is where the peer's drives are shown, so it is where they are asked for. It used
     // to wait to be told: a link up, nothing on the card, and the other phone's list only crossing
@@ -305,7 +305,18 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
         }
     }
 
-    SectionCard(title = "Peer drives", trailing = peer.peerName.ifBlank { "linked" }) {
+    // Drawn in every state. It used to be hidden unless a link held, and a phone with the link off
+    // - which is how a phone sits most of the time - had no drive sharing on it at all: no button
+    // to press, and nothing saying the buttons existed anywhere. The link is the one thing this
+    // card needs, so it says which part is missing instead of disappearing.
+    SectionCard(
+        title = "Peer drives",
+        trailing = when {
+            peer.connected -> peer.peerName.ifBlank { "linked" }
+            peer.running -> "no link"
+            else -> "link off"
+        },
+    ) {
         Text(
             "Recorded on the other phone. FETCH copies a drive here, where it joins the list " +
                 "below and can be shown on the map or exported.",
@@ -317,13 +328,23 @@ private fun PeerLogsCard(c: Container, df: SimpleDateFormat) {
             SmallAction("REFRESH LIST", Sky.cyan) { c.peer.requestLogList() }
             SmallAction("OFFER MINE", Sky.mesh) { c.peer.sendLogList() }
         }
+        if (!peer.connected) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                (if (peer.running) "No other device linked yet. " else "The link is off. ") +
+                    "Turn it on in Setup, under Two devices. This handset has ${sessions.size} " +
+                    "drive${if (sessions.size == 1) "" else "s"} to offer.",
+                color = Sky.textDim,
+                fontSize = 10.sp,
+            )
+        }
         // What the link is doing, next to the button that asked: fetching, received, or the
         // other phone never sending it. It used to be written on Setup, a tab away from FETCH.
-        if (peer.detail.isNotBlank()) {
+        if (peer.connected && peer.detail.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(peer.detail, color = Sky.cyan, fontSize = 9.sp)
         }
-        if (offered.isEmpty()) {
+        if (peer.connected && offered.isEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text(
                 // An empty answer and no answer are different things: one means the other phone

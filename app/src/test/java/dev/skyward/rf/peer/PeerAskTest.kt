@@ -1,5 +1,6 @@
 package dev.skyward.rf.peer
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +30,28 @@ class PeerAskTest {
         assertFalse(
             "a phone with an empty library has answered; asking again would never stop",
             PeerAsk.wanted(linked = true, answered = true),
+        )
+    }
+
+    /**
+     * A list that never arrived has to go again, not be waited on.
+     *
+     * A list is one message in a run of frames and the link has no retransmit, so a single lost
+     * frame leaves the other card empty with nothing to press. Sent on the refresh clock that was
+     * up to fifteen seconds of a button that looked dead; the ask clock is the shortest gap the
+     * link already uses for a repeat.
+     */
+    @Test
+    fun `a list goes out on the ask clock until the other side has answered`() {
+        assertEquals(
+            "before an answer the list repeats on the ask clock",
+            PeerAsk.ASK_MS,
+            PeerAsk.offerGap(answered = false, idleMs = 15_000L),
+        )
+        assertEquals(
+            "after one, a list is only a refresh",
+            15_000L,
+            PeerAsk.offerGap(answered = true, idleMs = 15_000L),
         )
     }
 

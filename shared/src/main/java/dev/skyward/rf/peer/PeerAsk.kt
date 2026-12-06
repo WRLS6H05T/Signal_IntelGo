@@ -29,4 +29,15 @@ object PeerAsk {
      * @param answered the other device has said what drives it has, even when that is none.
      */
     fun wanted(linked: Boolean, answered: Boolean): Boolean = linked && !answered
+
+    /**
+     * How long to wait before putting this phone's own list on the link again.
+     *
+     * [idleMs] once the other device has said what it has: past that a list is a refresh, not a
+     * question, and it can wait. Before any answer it goes out on the ask clock instead, because a
+     * list is a single message in a run of frames and this link has no retransmit - one lost frame
+     * in a fifty-frame list leaves the other card empty, and a card that stays empty for a quarter
+     * of a minute reads as a button that did nothing.
+     */
+    fun offerGap(answered: Boolean, idleMs: Long): Long = if (answered) idleMs else ASK_MS
 }
