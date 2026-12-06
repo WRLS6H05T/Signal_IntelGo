@@ -724,6 +724,14 @@ class BlePeer(private val context: Context) {
             }
         }
         decoded.part?.let { takePart(it) }
+        if (decoded.refuse.isNotBlank()) {
+            // Why that drive is not coming, in the words both cards show. Without this the asking
+            // phone waited out its twenty seconds and reported silence for an answer it had.
+            if (PeerRefusal.answers(awaiting, decoded.refuse)) awaiting = ""
+            if (decoded.refuseWhy.isNotBlank()) {
+                _state.value = _state.value.copy(detail = decoded.refuseWhy)
+            }
+        }
         if (decoded.wifi.isNotEmpty() || decoded.ble.isNotEmpty() || fix != null) {
             onRemote?.invoke(decoded.wifi, decoded.ble, fix)
         }
@@ -914,15 +922,24 @@ class BlePeer(private val context: Context) {
 
     /** Packs the requested drive and queues it a slice at a time, on the link that asked. */
     private fun startSending(logId: String, link: PeerLink) {
-        val json = logSource?.invoke(logId) ?: return
+        val json = logSource?.invoke(logId)
+        if (json.isNullOrBlank()) {
+            // Two things stop a drive before a slice is cut, and the asking phone could tell
+            // neither from silence: the library is kept on your own devices, or the file has gone.
+            refuseDrive(logId, PeerRefusal.libraryWhy(myShare()), link)
+            return
+        }
         // Cut to this link's budget rather than to a constant: a 1 200-character slice is larger
         // than the whole cap on a link at the default MTU, so the first one was refused and the
         // transfer gave up before a byte of the drive crossed.
         val parts = PeerLogs.pack(json, PeerLogs.chars(link.cap))
-        if (parts.isEmpty()) return
+        if (parts.isEmpty()) {
+            refuseDrive(logId, "the drive it offered is empty", link)
+            return
+        }
         if (parts.size > PeerLogs.MAX_PARTS) {
             // Honest refusal: half a drive would look like a complete one on the other side.
-            _state.value = _state.value.copy(detail = "that drive is too large to send")
+            refuseDrive(logId, "the drive is too large to send over the link", link)
             return
         }
         link.startTransfer(
@@ -931,6 +948,27 @@ class BlePeer(private val context: Context) {
             },
         )
         _state.value = _state.value.copy(detail = "sending a drive to ${_state.value.peerName}")
+    }
+
+    /**
+     * Tells the link that asked why a drive is not coming, and says the same on this card.
+     *
+     * The refusal is a message like any other, so it costs a few frames rather than a silence the
+     * other end has to interpret.
+     */
+    private fun refuseDrive(logId: String, why: String, link: PeerLink) {
+        link.offer(
+            PeerProtocol.Message(
+                kind = PeerProtocol.KIND_LOGS,
+                id = id,
+                name = deviceName,
+                at = System.currentTimeMillis(),
+                share = myShare(),
+                refuse = logId,
+                refuseWhy = why,
+            ),
+        )
+        _state.value = _state.value.copy(detail = why)
     }
 
     private fun pushPartIfDue(link: PeerLink) {
@@ -959,8 +997,10 @@ class BlePeer(private val context: Context) {
         if (queued) {
             link.dropPart()
         } else {
+            // A slice the link will not carry ends the transfer: say so, or the other end keeps
+            // waiting for a drive that has already stopped.
             link.giveUpTransfer()
-            _state.value = _state.value.copy(detail = "could not send the drive")
+            refuseDrive(next.id, "it could not send the drive over the link", link)
         }
     }
 

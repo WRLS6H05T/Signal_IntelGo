@@ -841,6 +841,11 @@ On the phones, FETCH asks the device that offered the drive rather than whicheve
 first: with the tablet in the middle, the desk offers no drives and answers no request, so asking
 it looked exactly like a phone that refused to send.
 
+A phone that has the drive and will not send it now says why, on the card that asked: a library
+kept on your own devices, or a session file that has gone, reads as one of those two sentences
+instead of twenty seconds of silence. Silence from that point on means the request was lost on the
+way, not refused.
+
 ### What a shown drive looks like
 
 `SHOW ON MAP`, in the Log tab or in Setup's drives list, switches to the map, fits the camera to

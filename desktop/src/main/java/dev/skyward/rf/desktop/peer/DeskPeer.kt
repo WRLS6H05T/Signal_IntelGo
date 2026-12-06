@@ -443,6 +443,16 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         if (message.logs.isNotEmpty()) {
             _state.value = _state.value.copy(offered = message.logs)
         }
+        if (message.refuse.isNotBlank()) {
+            // The phone says why the drive is not coming - a friend's library, a file that has
+            // gone, one too large for the link. Without this the desk waited out its quiet clock
+            // and said the phone had stopped sending, for an answer it had already been given.
+            fetchHeardAt = 0L
+            _state.value = _state.value.copy(
+                fetching = "",
+                lastSave = message.refuseWhy.ifBlank { "the phone will not send that drive" },
+            )
+        }
         val part = message.part ?: return
         if (part.id.isBlank() || part.data.isEmpty()) return
         // A slice is the drive still on its way, so the quiet clock starts again.

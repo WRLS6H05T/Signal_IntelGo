@@ -120,6 +120,17 @@ object PeerProtocol {
         val want: String = "",
         /** One slice of a drive on its way over. */
         val part: LogPart? = null,
+        /**
+         * The id of a drive this phone will not send, with [refuseWhy] in words the other end
+         * can show.
+         *
+         * A drive that could not leave used to be answered with nothing at all: the asking phone
+         * waited out its twenty seconds and reported the other device's silence, which is exactly
+         * what it reports for a request that was lost on the way. A statement about this phone's
+         * own library, like [recording], and no request of any kind. See [PeerRefusal].
+         */
+        val refuse: String = "",
+        val refuseWhy: String = "",
         /** Whether this phone is recording a drive right now, and what it called that drive. */
         val recording: Boolean = false,
         val recordName: String = "",
