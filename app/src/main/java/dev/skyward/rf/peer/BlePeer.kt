@@ -137,6 +137,8 @@ class BlePeer(private val context: Context) {
         /** The other device's own answer to whether it is using GPS and cellular. */
         val peerGps: Boolean = false,
         val peerCell: Boolean = false,
+        /** Whose device the other end says it is; blank for a device with no choice to announce. */
+        val peerShare: String = "",
         val detail: String = "off",
         val sent: Int = 0,
         val received: Int = 0,
@@ -196,6 +198,15 @@ class BlePeer(private val context: Context) {
     /** The other device's logged entities, as they arrive. */
     @Volatile
     var onPeerEntities: ((List<PeerProtocol.Entity>) -> Unit)? = null
+
+    /**
+     * This phone's sharing choice: [PeerProtocol.SHARE_OWN] or [PeerProtocol.SHARE_FRIEND].
+     *
+     * Sent with every message this phone puts on a link, so each end can compare it with its own
+     * before offering its logged entities. See [PeerShare].
+     */
+    @Volatile
+    var shareProvider: (() -> String)? = null
 
     @Volatile
     private var running = false
@@ -635,6 +646,7 @@ class BlePeer(private val context: Context) {
             peerBleTotal = 0,
             peerGps = false,
             peerCell = false,
+            peerShare = "",
             peerBoardWifi = 0,
             peerBoardBle = 0,
             peerRecording = false,
@@ -672,10 +684,14 @@ class BlePeer(private val context: Context) {
             peerBleTotal = if (decoded.bleTotal > 0) decoded.bleTotal else decoded.ble.size,
             peerGps = decoded.gpsUsed,
             peerCell = decoded.cellUsed,
+            // Blank is a device with no choice to announce; the one already known stands.
+            peerShare = decoded.share.ifBlank { _state.value.peerShare },
             peerBoardWifi = if (decoded.boardWifiTotal > 0) decoded.boardWifiTotal else decoded.boardWifi.size,
             peerBoardBle = if (decoded.boardBleTotal > 0) decoded.boardBleTotal else decoded.boardBle.size,
             peerRecording = decoded.recording,
         )
+        // Per link, so a phone on two of them compares each one's choice on its own.
+        if (decoded.share.isNotBlank()) link?.share = decoded.share
         if (decoded.logs.isNotEmpty()) onPeerLogs?.invoke(decoded.logs)
         if (decoded.boardWifi.isNotEmpty() || decoded.boardBle.isNotEmpty()) {
             onPeerBoard?.invoke(decoded.boardWifi, decoded.boardBle)
@@ -763,13 +779,24 @@ class BlePeer(private val context: Context) {
         _state.value = _state.value.copy(detail = "the other device did not send that drive")
     }
 
+    /** This phone's sharing choice, as every message it sends carries it. */
+    private fun myShare(): String = shareProvider?.invoke().orEmpty()
+
     private fun queueSnapshot(link: PeerLink) {
         // A drive owns the link until its last slice is out: replacing the queue mid-file would
         // leave the other device holding a transfer that can never complete.
         if (link.partsPending()) return
         val snapshot = snapshotProvider?.invoke() ?: return
         val drive = recordingProvider?.invoke()
-        val intel = entityProvider?.invoke().orEmpty()
+        val mine = myShare()
+        // The table goes only to a device that made the same choice. A phone set to a friend and
+        // one set to your own devices used to exchange their whole tables the moment they linked,
+        // whatever either card said, because nothing compared the two settings.
+        val intel = if (PeerShare.matches(mine, link.share)) {
+            entityProvider?.invoke().orEmpty()
+        } else {
+            emptyList()
+        }
         // Trimmed to what this link can carry rather than assembled at full size and dropped
         // whole when it does not fit: a busy street is about five and a half kilobytes against
         // a 4 800-byte cap, so the fix, the sweep and the intel all went missing together.
@@ -794,6 +821,7 @@ class BlePeer(private val context: Context) {
             recordName = drive?.second.orEmpty(),
             entities = intel.take(ENTITY_ITEMS),
             entityTotal = intel.size,
+            share = mine,
         ) ?: return
         link.offerSweep(message)
     }
@@ -813,6 +841,7 @@ class BlePeer(private val context: Context) {
                 id = id,
                 name = deviceName,
                 at = System.currentTimeMillis(),
+                share = myShare(),
                 logs = logs,
             ),
         )
@@ -827,6 +856,7 @@ class BlePeer(private val context: Context) {
                     id = id,
                     name = deviceName,
                     at = System.currentTimeMillis(),
+                    share = myShare(),
                     wantList = true,
                 ),
             )
@@ -843,6 +873,7 @@ class BlePeer(private val context: Context) {
                 id = id,
                 name = deviceName,
                 at = System.currentTimeMillis(),
+                share = myShare(),
                 want = logId,
             ),
         )
@@ -891,6 +922,7 @@ class BlePeer(private val context: Context) {
                 id = id,
                 name = deviceName,
                 at = now,
+                share = myShare(),
                 part = next,
             ),
         )

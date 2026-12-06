@@ -1274,6 +1274,20 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                         fontSize = 9.sp,
                         maxLines = 1,
                     )
+                    // Two ends on different choices used to trade tables anyway while this card
+                    // said "intel only". The table now follows a matched setting, so name the
+                    // mismatch rather than leave the other phone's intel looking stuck.
+                    if (peer.connected && peer.peerShare.isNotBlank() &&
+                        peer.peerShare != settings.peerShareMode
+                    ) {
+                        Text(
+                            "the other device is on " +
+                                (if (peer.peerShare == PeerProtocol.SHARE_FRIEND) "a friend" else "own devices"),
+                            color = Sky.warn,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 

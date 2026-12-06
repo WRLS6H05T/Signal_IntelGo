@@ -447,6 +447,10 @@ class Container(context: Context) {
         }
         peer.logSource = { id -> if (sharingWithFriend()) null else wardrive.sessionJson(id) }
 
+        // The choice is announced with everything this phone sends, so a device on the other end
+        // can tell whose phone it is holding before either side offers its entity table.
+        peer.shareProvider = { settingsStore.current.peerShareMode }
+
         // The intel itself, not just the live sweep: what this phone has caught goes over the
         // link, so a friend's drive fills in a sky this one could not hear. Newest first, and
         // only what has a real position - an entity with no fix is not intel.

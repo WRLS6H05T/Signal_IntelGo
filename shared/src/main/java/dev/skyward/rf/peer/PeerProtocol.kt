@@ -90,6 +90,14 @@ object PeerProtocol {
     data class Message(
         val v: Int = VERSION,
         val kind: String = KIND_SKY,
+        /**
+         * Which choice this phone has made: [SHARE_OWN] or [SHARE_FRIEND].
+         *
+         * It travels so the other end can compare instead of assuming. Blank when the sender has
+         * no choice to announce - the desk only listens, and a build older than this field says
+         * nothing - and a blank one is taken as agreeing. See [PeerShare].
+         */
+        val share: String = "",
         val id: String = "",
         val name: String = "",
         val lat: Double? = null,

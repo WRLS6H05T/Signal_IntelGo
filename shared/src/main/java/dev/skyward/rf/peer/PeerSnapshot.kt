@@ -52,6 +52,7 @@ object PeerSnapshot {
         recordName: String = "",
         entities: List<PeerProtocol.Entity> = emptyList(),
         entityTotal: Int = 0,
+        share: String = "",
     ): PeerProtocol.Message? {
         var boards = trimAps(boardWifi.take(BOARD_ITEMS))
         var boardsBle = trimDevices(boardBle.take(BOARD_ITEMS))
@@ -84,6 +85,9 @@ object PeerSnapshot {
                 boardBleTotal = if (boardBleTotal > 0) boardBleTotal else boardsBle.size,
                 entities = intel,
                 entityTotal = if (entityTotal > 0) entityTotal else intel.size,
+                // Carried even when this message ends up holding no intel: the other end compares
+                // choices before it decides whether to offer its own table.
+                share = share,
             )
             if (PeerProtocol.encode(message).toByteArray(Charsets.UTF_8).size <= cap) return message
             // Least telling first. The board's slice is already available to the other end over

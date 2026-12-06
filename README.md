@@ -737,6 +737,11 @@ the larger screen shows the globe and the smaller one the wardriving view.
 **A FRIEND** shares the radios, the fix, the board intel and the entity table both ways, and keeps
 the drive library, the shared drive recording and forwarded Watcher commands on your own devices.
 
+The choice is announced over the link with every message, and the entity table crosses only
+between two devices that made the same one. A phone set to a friend and one set to your own
+devices stay linked and still share the radios and the fix; each PEER card then says the other
+device is on a different setting, instead of the intel quietly stopping.
+
 Six things travel, the same way in both directions:
 
 | What | Why |

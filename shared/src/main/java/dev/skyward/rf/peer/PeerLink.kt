@@ -34,6 +34,16 @@ class PeerLink(val address: String, val central: Boolean) {
     @Volatile
     var subscribed: Boolean = false
 
+    /**
+     * Which choice the far end announced: [PeerProtocol.SHARE_OWN], [PeerProtocol.SHARE_FRIEND],
+     * or blank for a device that has no such choice (the desk, or an older build).
+     *
+     * Per link, like the MTU: with three devices the tablet may be talking to one phone set to a
+     * friend and to a desk that announces nothing at all.
+     */
+    @Volatile
+    var share: String = ""
+
     /** A write is in flight; BLE refuses a second one behind it. */
     @Volatile
     var busy: Boolean = false
