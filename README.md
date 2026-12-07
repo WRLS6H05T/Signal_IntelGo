@@ -335,6 +335,10 @@ flashes a board - that is still `esptool` and `firmware/build.sh`.
 
 - **Precise location** — GPS fixes, and Android only returns Wi-Fi/BLE scan results with it.
 - **Nearby Wi-Fi devices** (Android 13+) / **Bluetooth scan** (Android 12+).
+- **All files access** (Android 11+) or **Storage** (Android 10 and older) - only for the cable
+  folders: the grant that lets a drive another device put in `Documents/SignalIntelGo` be read
+  back. It is asked for from the Log tab's USB share card (**ALLOW FILE ACCESS**), not at launch,
+  and until it is given the app writes to and reads from its own folder instead.
 - Location services must be switched on system-wide for Wi-Fi scanning to return anything.
 
 ---
@@ -394,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **39 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **365 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
@@ -402,10 +406,16 @@ Basemap tiles are cached on disk, so a drive area works again offline.
   - Wired ESP32 boards: USB id/transport classification for GhostESP, ESP32 Marauder and Biscuit, and the
     console parser - NMEA GGA/RMC with hemisphere signs, labelled lat/lon/sats/HDOP/fix, sweep counts, a
     silent console staying unknown instead of zero, and merge across polls.
+  - The cable folders: a delivery file is taken once and renamed, the mirror beside it is read
+    without renaming anything, and a drive this phone already holds is skipped.
+- `./gradlew :desktop:test` → **40 tests, 0 failures**: the desk's identity, band and session
+  export, and the cable import - an export folder pulled twice without duplicating, a folder with
+  no sessions, and adb's own device states and failure line.
 - Live feeds reachable at build time: CelesTrak HTTP 200, `api.adsb.lol` HTTP 200.
 
 Not verified: on-device runtime behaviour (no emulator or phone attached to this machine).
-Scanning, map rendering and permissions must be exercised on a real device.
+Scanning, map rendering, the All-files grant and the public cable tree must be exercised on a real
+device.
 
 ---
 
@@ -829,12 +839,13 @@ folder.
 
 **Out of the phone.** Every drive is mirrored into
 `Documents/SignalIntelGo/wardrives/session_<id>.json` as it closes, and once when the app starts.
-The Log tab's **USB share** card shows that path and how many drives are in it; **WRITE FILES NOW**
-rewrites them. `Documents` is public storage: a computer in **File transfer** mode shows the folder,
-one handset browsing the other over MTP shows it, and `adb pull /sdcard/Documents/SignalIntelGo`
-always works. Until the grant below is given the app uses its own
-`Android/data/dev.skyward.rf/files/SignalIntelGo` instead, which Android 11 hides from MTP and from
-file managers - the reason a drive written there reached nothing.
+The Log tab's **USB share** card names both folders - `out · …/wardrives` for this phone's drives,
+`in · …/incoming` for the ones left for it - with how many drives this phone holds; **WRITE FILES
+NOW** rewrites them. `Documents` is public storage: a computer in **File transfer** mode shows the
+folder, one handset browsing the other over MTP shows it, and
+`adb pull /sdcard/Documents/SignalIntelGo` always works. Until the grant below is given the app
+uses its own `Android/data/dev.skyward.rf/files/SignalIntelGo` instead, which Android 11 hides from
+MTP and from file managers - the reason a drive written there reached nothing.
 
 **One grant.** Reading a drive back needs it, because the system does not let an app read files
 another device put in shared storage without one: **ALLOW FILE ACCESS** on the USB card opens
@@ -855,7 +866,8 @@ with where it came from, and is shown on the map or exported like any other.
 
 A drive dropped beside the exported ones instead of into `incoming` is taken as well, and the file
 is left where the copy put it: `wardrives` is this phone's own export, rewritten whenever a drive
-closes, so nothing there is renamed or deleted.
+closes, so nothing there is renamed or deleted. Deleting a drive in the app drops its file from the
+mirror too, so it does not come back off the cable on the next pass.
 
 **The desk in between.** Setup -> **USB FILE SHARING** finds a handset with `adb` (the SDK's own,
 or whatever is on `PATH`), pulls the two folders above into `~/.signal-intelgo/usb-pull` and
@@ -942,17 +954,20 @@ Internal storage/Android/data/dev.skyward.rf/files/data
 | `logged/` | the registry of what has already been captured |
 | `settings_v1.json` | the settings |
 
-Every drive is also mirrored, as it closes, into `Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives`
-- the same session JSON, in the one folder both a cable and the desk's `adb` pull can reach. It is
-a copy for sharing, not the recording: the `data` folder above stays the truth.
+Every drive is also mirrored, as it closes, into `Documents/SignalIntelGo/wardrives` - the same
+session JSON, in the folder a cable and the desk's `adb` pull can both reach - or, before the
+All-files grant, into the app's own `Android/data/dev.skyward.rf/files/SignalIntelGo/wardrives`,
+which no cable can see on Android 11 and newer. It is a copy for sharing, not the recording: the
+`data` folder above stays the truth.
 
-To move it: plug the phone into a PC, choose **File transfer** on the phone, open
-`Internal storage/Android/data/dev.skyward.rf/files`, and copy the `data` folder somewhere safe.
-On the new phone, install the app, open it once and close it (that creates the folder), then copy
-`data` back to the same path and open the app.
+To move it: the drives travel, and they are already written to `Documents/SignalIntelGo` - copy
+that folder off in **File transfer** mode or with `adb pull /sdcard/Documents/SignalIntelGo`, and
+drop the session files into the new phone's `incoming` folder, or beside its `wardrives`. The
+`data` folder is app-specific storage, which Android 11 and newer keep out of MTP and out of a
+plain `adb pull`, so it is not the folder to carry a drive in.
 
-Uninstalling deletes that folder along with the app, so copy it off before uninstalling. Setup ->
-**Data folder** shows the exact path on the phone in front of you.
+Uninstalling deletes that folder along with the app, so take the drives out before uninstalling.
+Setup -> **Data folder** shows the exact path on the phone in front of you.
 
 ---
 
