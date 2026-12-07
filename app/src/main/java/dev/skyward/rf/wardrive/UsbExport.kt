@@ -24,14 +24,15 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
         CableStorage.drives(context)?.path ?: "external storage unavailable"
 
     /**
-     * Where a drive for this phone is put, shown beside [folder] in the app.
+     * Every folder a drive for this phone can be left in, as the card names them.
      *
-     * The card named only the folder this phone writes, so a drive copied by hand off the other
-     * handset went into it - where nothing was read - and the other end said the cable folder was
-     * empty. Both paths are on the card now, and both folders are read.
+     * More than one, because a drive can be in either cable tree. The grant decides which tree this
+     * phone writes, but the other device fills both - the desk pushes into each - and a drive that
+     * arrived in the one this phone is not writing used to sit in a folder the card never named.
      */
-    fun inbox(): String =
-        CableStorage.inbox(context)?.path ?: "external storage unavailable"
+    fun inboxes(): List<String> =
+        CableStorage.inboxes(context).map { it.path }
+            .ifEmpty { listOf("external storage unavailable") }
 
     /**
      * Drops a drive's mirrored file.
@@ -40,8 +41,11 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
      * taken off the cable again on the next pass.
      */
     fun forget(id: String) {
-        val out = CableStorage.drives(context) ?: return
-        runCatching { File(out, "session_$id.json").delete() }
+        // Every tree, not only the one being written: each is read back, so a copy left in the
+        // other one would bring the deleted drive straight back on the next pass.
+        for (root in CableStorage.roots(context)) {
+            runCatching { File(CableInbox.drivesIn(root), "session_$id.json").delete() }
+        }
     }
 
     /** Writes every drive out; returns how many files were written. */

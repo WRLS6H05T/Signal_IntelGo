@@ -328,7 +328,12 @@ private fun UsbShareCard(c: Container) {
         )
         Spacer(Modifier.height(8.dp))
         Text("out · " + c.usbExport.folder(), color = Sky.textDim, fontSize = 9.sp)
-        Text("in  · " + c.usbExport.inbox(), color = Sky.textDim, fontSize = 9.sp)
+        // One line per folder the import reads, not only the tree this phone writes: the grant
+        // switches which tree is in use, and a drive left in the other one sat in a folder the card
+        // never named.
+        c.usbExport.inboxes().forEach {
+            Text("in  · $it", color = Sky.textDim, fontSize = 9.sp)
+        }
         if (!allowed) {
             Spacer(Modifier.height(8.dp))
             // Said plainly, because this is the whole failure: the drives are written where the
@@ -364,13 +369,12 @@ private fun UsbShareCard(c: Container) {
                     result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
                 }
                 SmallAction("TAKE FROM CABLE", Sky.mesh) {
-                    val taken = c.cableInbox.import(c.cableRoot())
+                    val taken = c.cableInbox.import(c.cableRoots())
                     // Each folder is read for what it is. The mirror beside the inbox is this
                     // phone's own export, so counting it as "drives already here" made an empty
                     // incoming read as "no new drives" - the card claiming the other device's
-                    // drives were all taken when none of them had arrived. And when All files
-                    // access is off, the folder the desk actually writes is not the one being
-                    // read, which is the other half of that same wrong answer.
+                    // drives were all taken when none of them had arrived. Every tree is read
+                    // now, so the folder the desk filled is looked at whatever the grant says.
                     val hint = if (allowed) "" else
                         " · All files access is off, so drives left in Documents/SignalIntelGo are not seen"
                     result = when {

@@ -27,10 +27,14 @@ import java.io.File
  * and newer, the plain storage permission below that. Until the grant is given the app keeps using
  * its own folder exactly as before, so a handset that has never shared anything is unaffected.
  *
- * [root] is the whole of that choice. Everything that touches the cable asks for the root, or for
- * one of the two folders inside it, and never decides for itself which tree is in use - the card,
- * the export, the import and the startup pass must all be looking at the same folder, or the card
- * names a path nothing writes to.
+ * [root] is the one tree this phone writes, and [roots] is every tree it reads. They are not the
+ * same list on purpose: the grant picks which tree is written and can be given at any time, and the
+ * drives that arrived in the other one before it did are still sitting there. A reader that asked
+ * only for [root] therefore stopped looking at the folder the other device had filled - see
+ * [CableInbox.import], which takes them all.
+ *
+ * The card, the export, the import and the startup pass all get their folders from here, or they
+ * end up naming a path nothing writes to.
  */
 object CableStorage {
 
@@ -43,10 +47,30 @@ object CableStorage {
     fun root(context: Context): File? =
         if (allowed(context)) publicRoot() else privateRoot(context)
 
-    /** Where a drive for this phone is left, inside [root]. */
+    /**
+     * Every tree a cable can leave a drive in, the one being written first.
+     *
+     * The public tree and the app's own both appear, because a drive can be in either: the desk
+     * pushes into both, and which one the app reads used to follow the grant alone. Nothing here
+     * checks the grant: a tree this handset cannot reach is passed over by the reader, which is
+     * what makes the list safe to hand over before the grant has been given.
+     */
+    fun roots(context: Context): List<File> = buildList {
+        root(context)?.let { add(it) }
+        val public = publicRoot()
+        if (none { it.absolutePath == public.absolutePath }) add(public)
+        privateRoot(context)?.let { own ->
+            if (none { it.absolutePath == own.absolutePath }) add(own)
+        }
+    }
+
+    /** Every delivery folder the app reads, in the order it reads them. */
+    fun inboxes(context: Context): List<File> = roots(context).map { CableInbox.inboxIn(it) }
+
+    /** Where a drive for this phone is left, inside the tree being written. */
     fun inbox(context: Context): File? = root(context)?.let { CableInbox.inboxIn(it) }
 
-    /** Where this phone's drives are mirrored, inside [root]. */
+    /** Where this phone's drives are mirrored, inside the tree being written. */
     fun drives(context: Context): File? = root(context)?.let { CableInbox.drivesIn(it) }
 
     /** Whether the app may read and write the public tree. */

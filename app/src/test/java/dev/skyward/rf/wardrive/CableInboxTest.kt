@@ -195,4 +195,57 @@ class CableInboxTest {
         assertEquals(0, result.failed)
         assertEquals("and what was read is named as the phone's own", 1, result.mirrored)
     }
+
+    @Test
+    fun `a drive left in the other cable tree is taken`() {
+        val (engine, root) = engine()
+        // A handset writes its own folder until the grant is given and the public one after it. A
+        // drive that arrived before the switch is still sitting in the folder it was left in, and a
+        // pass over the tree of the moment reads only that one.
+        val public = File(root.parentFile, "Documents/SignalIntelGo").apply { mkdirs() }
+        val inbox = CableInbox.inboxIn(public).apply { mkdirs() }
+        File(inbox, "desk_other_phone.json").writeText(drive("abc"))
+
+        val result = CableInbox(engine).import(listOf(root, public))
+
+        assertEquals(1, result.taken)
+        assertEquals(1, engine.sessions.value.size)
+        assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
+        assertEquals("the file there was one delivery", 1, result.waiting)
+        assertFalse(File(inbox, "desk_other_phone.json").exists())
+        assertTrue(File(inbox, "desk_other_phone.imported").isFile)
+    }
+
+    @Test
+    fun `a drive dropped on the tree root, or carried in with a whole tree, is taken`() {
+        val (engine, root) = engine()
+        root.mkdirs()
+        // Onto the folder the card names rather than into a folder inside it...
+        File(root, "dropped.json").writeText(drive("onroot"))
+        // ...and the other handset's whole tree pasted in where the card sent the operator, which
+        // nests one SignalIntelGo inside this one.
+        val copied = CableInbox.drivesIn(File(root, CableInbox.TREE)).apply { mkdirs() }
+        File(copied, "session_peer.json").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals("the root and the copied tree both", 2, result.taken)
+        assertEquals("the dropped file is the only delivery", 1, result.waiting)
+        assertEquals(2, engine.sessions.value.size)
+        assertTrue("the copy is left where it was put", File(copied, "session_peer.json").isFile)
+        assertFalse("the dropped file is dealt with once", File(root, "dropped.json").exists())
+    }
+
+    @Test
+    fun `one file named by two roots is read once, and no root at all is said`() {
+        val (engine, root) = engine()
+        File(CableInbox.inboxIn(root).apply { mkdirs() }, "a.json").writeText(drive("abc"))
+        val inbox = CableInbox(engine)
+
+        val result = inbox.import(listOf(root, File(root.path)))
+
+        assertEquals("the same folder twice is still one drive", 1, result.taken)
+        assertEquals(1, engine.sessions.value.size)
+        assertFalse("no tree to read is answered, not thrown", inbox.import(emptyList<File>()).folder)
+    }
 }

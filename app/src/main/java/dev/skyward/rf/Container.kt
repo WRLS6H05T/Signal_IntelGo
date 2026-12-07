@@ -123,13 +123,13 @@ class Container(context: Context) {
     val cableInbox = CableInbox(wardrive)
 
     /**
-     * The root of the cable tree: public `Documents/SignalIntelGo` once file access is allowed,
-     * otherwise the app's own folder. Null only when there is no shared storage at all.
+     * Every cable tree a drive can be left in, the one being written first.
      *
-     * Handed over whole, so [CableInbox] reads the inbox and the mirror out of the same tree the
-     * card names and [UsbExport] writes to.
+     * Handed over whole rather than only the tree in use: the grant decides which one is written and
+     * can be given at any time, and a drive that arrived in the other one before it did is still
+     * sitting there. [CableInbox] reads each tree it can reach and passes over the rest.
      */
-    fun cableRoot(): File? = CableStorage.root(appContext)
+    fun cableRoots(): List<File> = CableStorage.roots(appContext)
 
     init {
         // Both halves of the cable sit behind one switch. Writing the drive library into shared
@@ -143,7 +143,7 @@ class Container(context: Context) {
         }
         // A drive the cable left before this launch is taken now, not on the first visit to
         // the card: the app is starting anyway, and a file read here is not worth a press.
-        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableRoot()) }
+        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableRoots()) }
     }
 
     val rf = RfScanner(appContext)
