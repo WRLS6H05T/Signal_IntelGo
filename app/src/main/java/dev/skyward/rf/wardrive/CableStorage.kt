@@ -57,11 +57,55 @@ object CableStorage {
      */
     fun roots(context: Context): List<File> = buildList {
         root(context)?.let { add(it) }
-        val public = publicRoot()
-        if (none { it.absolutePath == public.absolutePath }) add(public)
-        privateRoot(context)?.let { own ->
-            if (none { it.absolutePath == own.absolutePath }) add(own)
+        addAll(shared(context))
+        privateRoot(context)?.let { add(it) }
+    }.distinctBy { it.absolutePath }
+
+    /**
+     * Every tree a transfer can leave a drive in, over every volume the phone can see.
+     *
+     * [publicRoot] is the one the app names and the desk pushes into. The rest are where a copy
+     * actually lands: a person who drags the other handset's `SignalIntelGo` folder onto the phone
+     * drops it at the top of its storage - that is the folder a computer shows, not `Documents` -
+     * and a drive copied onto a card or a stick on the USB port is on that volume, not this one.
+     * Neither was read by anything, which is what "the cable never takes them" looked like from the
+     * card: every path it named was somewhere else.
+     *
+     * Only folders that are actually there are offered - nothing is made on a volume this phone
+     * does not own, and a folder no host has written to holds no drive - so a handset with no card
+     * and no stick names exactly the folders it always did.
+     */
+    private fun shared(context: Context): List<File> = buildList {
+        add(publicRoot())
+        for (volume in volumes(context)) {
+            for (tree in listOf(
+                File(volume, CableInbox.TREE),
+                File(File(volume, Environment.DIRECTORY_DOCUMENTS), CableInbox.TREE),
+                File(File(volume, Environment.DIRECTORY_DOWNLOADS), CableInbox.TREE),
+            )) {
+                if (tree.isDirectory) add(tree)
+            }
         }
+    }
+
+    /**
+     * The root of every volume this app can reach: internal storage, a card, a stick on the USB port.
+     *
+     * Read off the app's own folder on each volume rather than from a list of volume ids: those
+     * folders exist on exactly the volumes this app may read, which is the question being asked,
+     * and `files -> <package> -> data -> Android -> volume` is the path every one of them shares.
+     */
+    private fun volumes(context: Context): List<File> {
+        val out = LinkedHashSet<File>()
+        runCatching {
+            context.getExternalFilesDirs(null).filterNotNull().forEach { files ->
+                var at: File? = files
+                repeat(4) { at = at?.parentFile }
+                val volume = at ?: return@forEach
+                if (volume.isDirectory) out += volume
+            }
+        }
+        return out.toList()
     }
 
     /** Every delivery folder the app reads, in the order it reads them. */

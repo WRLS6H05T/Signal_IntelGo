@@ -133,18 +133,26 @@ class CableInbox(
         // as it lands, and that file is this phone's own from the moment it exists.
         val ours = wardrive.sessions.value.mapTo(HashSet()) { it.id }
         for (root in trees) {
+            // The tree is walked whether or not it has an inbox. A tree copied off another handset
+            // can arrive with nothing but `wardrives` in it, and a volume mounted read-only cannot
+            // be given an `incoming` at all - insisting on the folder first meant a tree the cable
+            // had already filled was passed over because it lacked the one folder the app names.
             val dir = inboxIn(root)
-            if (!dir.isDirectory) {
-                runCatching { dir.mkdirs() }
-                if (!dir.isDirectory) {
-                    looked += Looked(dir, files = 0, listed = false)
-                    continue
-                }
+            if (!dir.isDirectory) runCatching { dir.mkdirs() }
+            if (!root.isDirectory) {
+                looked += Looked(dir, files = 0, listed = false)
+                continue
             }
             reachable++
             val unlisted = ArrayList<File>()
+            val reachableFiles = walk(root, DEPTH, unlisted)
+            // The tree is there and cannot be opened at all, which is not "nothing waiting".
+            if (unlisted.any { it.absolutePath == root.absolutePath }) {
+                looked += Looked(dir, files = 0, listed = false)
+                continue
+            }
             var found = 0
-            for (file in walk(root, DEPTH, unlisted)) {
+            for (file in reachableFiles) {
                 if (!seen.add(key(file))) continue
                 val text = read(file)
                 val id = text?.let { wardrive.sessionIdIn(it) }
@@ -189,7 +197,11 @@ class CableInbox(
                 }
             }
             waiting += found
-            looked += Looked(dir, found, listed = unlisted.none { it.absolutePath == dir.absolutePath })
+            looked += Looked(
+                dir,
+                found,
+                listed = dir.isDirectory && unlisted.none { it.absolutePath == dir.absolutePath },
+            )
         }
         return Result(
             folder = reachable > 0,
@@ -243,7 +255,9 @@ class CableInbox(
         for (child in children.sortedBy { it.name }) {
             when {
                 child.isDirectory -> out += walk(child, depth - 1, unlisted)
-                child.isFile && child.name.endsWith(".json") -> out += child
+                // Any spelling of the extension: a copy through Windows or a file manager can
+                // arrive upper-cased, and the drive inside is the same drive.
+                child.isFile && child.name.endsWith(".json", ignoreCase = true) -> out += child
             }
         }
         return out

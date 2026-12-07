@@ -398,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **377 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **379 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
@@ -865,10 +865,14 @@ is the default; off writes nothing into shared storage and imports nothing out o
 the files already there alone.
 
 **Into the phone.** Every cable tree the handset can reach is read - `Documents/SignalIntelGo` once
-the grant is given, and the app's own folder either way - and inside each one the whole tree is
-walked three folders down, so a drive is found in `incoming`, in the tree's own root, in a whole tree
-copied in from the other handset (`SignalIntelGo/SignalIntelGo/...`), in a folder the copy arrived in
-(`incoming/<folder>/...`), and in `wardrives` beside the exported ones. Each is read when the app
+the grant is given, the same name at the top of every volume the phone can see
+(`/sdcard/SignalIntelGo`, where a folder dragged onto the phone actually lands, plus `Documents`
+and `Download` on a card or a stick on the USB port), and the app's own folder either way - and
+inside each one the whole tree is walked three folders down, so a drive is found in `incoming`, in the tree's own root, in a
+whole tree copied in from the other handset (`SignalIntelGo/SignalIntelGo/...`), in a folder the copy arrived in
+(`incoming/<folder>/...`), and in `wardrives` beside the exported ones. A tree is read even when
+it has no `incoming`: a tree copied off another handset can arrive with nothing but `wardrives`
+in it, and a volume mounted read-only cannot be given one at all. Each is read when the app
 starts, and by **TAKE FROM CABLE** on the same card. A file is dealt with once: its
 drive is imported and the file renamed `<name>.imported`, so a later pass does not read it again. A
 file whose drive this handset already holds is renamed the same way, with the drive left exactly as

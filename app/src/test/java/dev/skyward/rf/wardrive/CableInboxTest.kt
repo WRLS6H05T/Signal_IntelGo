@@ -381,4 +381,44 @@ class CableInboxTest {
         assertTrue("kept, under a name that says what happened", File(dir, "exported.aside").isFile)
         assertFalse("already aside, so there is nothing to move", inbox.aside(bad))
     }
+
+    @Test
+    fun `a tree is read even when its inbox cannot be made`() {
+        val (engine, root) = engine()
+        root.mkdirs()
+        // A tree pasted off another handset can arrive with nothing but `wardrives` in it, and a
+        // volume mounted read-only cannot be given an `incoming` at all. The folder was required
+        // before the tree was walked, so a drive left beside it was never looked at.
+        File(CableInbox.inboxIn(root).path).writeText("")
+        val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
+        File(mirror, "session_peer.json").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(root)
+
+        assertTrue("the tree is still a folder a cable reaches", result.folder)
+        assertEquals(1, result.taken)
+        assertEquals(1, result.waiting)
+        assertFalse(
+            "dealt with, so the tree is not read again",
+            File(mirror, "session_peer.json").exists(),
+        )
+        assertFalse(
+            "and the inbox that could not be made is not called empty",
+            result.looked.single().listed,
+        )
+    }
+
+    @Test
+    fun `a drive whose extension the copy upper-cased is still read`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        // A copy through Windows or a file manager can arrive as `SESSION_PEER.JSON`; the drive
+        // inside is the same drive.
+        File(dir, "SESSION_PEER.JSON").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals(1, result.taken)
+        assertEquals(1, engine.sessions.value.size)
+    }
 }
