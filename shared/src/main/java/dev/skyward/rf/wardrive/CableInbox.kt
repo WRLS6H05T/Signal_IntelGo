@@ -24,16 +24,34 @@ import java.io.File
  * its own files there on every export - and a drive this phone already holds is skipped, which is
  * also what keeps a handset's own drive from coming back up the cable wearing someone else's name.
  *
+ * The two folders are counted apart, and that is the point of [Result]: the mirror is full of this
+ * phone's own drives on any handset that has recorded one, so a single "seen" total made an empty
+ * `incoming` report as "no new drives" - the card saying the other device's drives were already
+ * here when not one of them had arrived. And a file that cannot be taken is left where it is rather
+ * than renamed away: a pass that cannot read a drive must not be the reason it is never read.
+ *
  * Free of Android types on purpose: a JVM test drives it with a temp folder.
  */
 class CableInbox(private val wardrive: WardriveEngine) {
 
     /**
-     * What one pass found. [folder] is false when the phone has no shared storage at all, [seen]
-     * is every drive file the pass read in either folder - so a pass over drives already here is
-     * "nothing new", not "nothing there" - and [imported] is the ones that were new.
+     * What one pass found, counted per folder because the two mean different things.
+     *
+     * [folder] is false when the phone has no shared storage at all. [waiting] is what the delivery
+     * folder held, [taken] the drives out of it this pass, [kept] the files there for a drive this
+     * phone already holds, and [failed] the files that were not taken and are still sitting there -
+     * an unreadable file, or a write the store refused. [mirrored] is the drive files read out of
+     * the mirror beside it, which is this phone's own export and which no caller may mistake for
+     * something the cable delivered.
      */
-    data class Result(val folder: Boolean, val seen: Int = 0, val imported: Int = 0)
+    data class Result(
+        val folder: Boolean,
+        val waiting: Int = 0,
+        val taken: Int = 0,
+        val kept: Int = 0,
+        val failed: Int = 0,
+        val mirrored: Int = 0,
+    )
 
     /**
      * Takes whatever the tree at [root], and the mirror beside its inbox, hold.
@@ -51,23 +69,53 @@ class CableInbox(private val wardrive: WardriveEngine) {
             runCatching { dir.mkdirs() }
             if (!dir.isDirectory) return Result(folder = false)
         }
-        var imported = 0
+        var taken = 0
+        var kept = 0
+        var failed = 0
         val delivered = jsonFiles(dir)
         for (file in delivered) {
-            val text = runCatching { file.readText() }.getOrNull() ?: continue
-            if (wardrive.importSession(text, from = FROM)) imported++
-            // Renamed whatever happened: a drive already held has been dealt with, and a file
-            // still named as a drive would be read again on every pass for ever.
-            runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ".imported")) }
+            when (handle(file)) {
+                // Dealt with: renamed so a later pass does not read it again. A drive already held
+                // counts - it is here, and a file still named as a drive would be read for ever.
+                WardriveEngine.Import.TAKEN -> {
+                    taken++
+                    dealt(file)
+                }
+                WardriveEngine.Import.HELD -> {
+                    kept++
+                    dealt(file)
+                }
+                // Left exactly where it is. This is the file the card has to talk about: renaming
+                // it on the way past left nothing to show and nothing left to take.
+                WardriveEngine.Import.FAILED -> failed++
+            }
         }
         // The mirror is read in place: it is this phone's own export, rewritten every time a drive
-        // closes, so nothing here is renamed or deleted. A drive already held costs one parse.
+        // closes, so nothing here is renamed or deleted. A drive already held costs one parse - and
+        // a drive copied in beside the exported ones is taken, so its result counts like any other.
         val mirrored = jsonFiles(drivesIn(root))
         for (file in mirrored) {
-            val text = runCatching { file.readText() }.getOrNull() ?: continue
-            if (wardrive.importSession(text, from = FROM)) imported++
+            if (handle(file) == WardriveEngine.Import.TAKEN) taken++
         }
-        return Result(folder = true, seen = delivered.size + mirrored.size, imported = imported)
+        return Result(
+            folder = true,
+            waiting = delivered.size,
+            taken = taken,
+            kept = kept,
+            failed = failed,
+            mirrored = mirrored.size,
+        )
+    }
+
+    /** One file through the store, with an unreadable file answered rather than skipped. */
+    private fun handle(file: File): WardriveEngine.Import {
+        val text = runCatching { file.readText() }.getOrNull() ?: return WardriveEngine.Import.FAILED
+        return wardrive.importSession(text, from = FROM)
+    }
+
+    /** Marks a delivery file as handled, under a name no pass reads. */
+    private fun dealt(file: File) {
+        runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ".imported")) }
     }
 
     /** The drive files in a folder, in a stable order; a folder that is not there holds none. */

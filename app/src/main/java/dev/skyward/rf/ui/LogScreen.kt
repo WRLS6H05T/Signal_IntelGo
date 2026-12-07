@@ -365,11 +365,25 @@ private fun UsbShareCard(c: Container) {
                 }
                 SmallAction("TAKE FROM CABLE", Sky.mesh) {
                     val taken = c.cableInbox.import(c.cableRoot())
+                    // Each folder is read for what it is. The mirror beside the inbox is this
+                    // phone's own export, so counting it as "drives already here" made an empty
+                    // incoming read as "no new drives" - the card claiming the other device's
+                    // drives were all taken when none of them had arrived. And when All files
+                    // access is off, the folder the desk actually writes is not the one being
+                    // read, which is the other half of that same wrong answer.
+                    val hint = if (allowed) "" else
+                        " · All files access is off, so drives left in Documents/SignalIntelGo are not seen"
                     result = when {
                         !taken.folder -> "This handset has no folder a cable can reach."
-                        taken.imported > 0 -> "${taken.imported} drive(s) taken from the cable"
-                        taken.seen > 0 -> "No new drives in the cable folder."
-                        else -> "Nothing waiting in the cable folder."
+                        taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint"
+                        taken.failed > 0 ->
+                            "${taken.failed} file(s) in the cable folder were not taken · left there$hint"
+                        taken.waiting > 0 ->
+                            "The ${taken.waiting} file(s) in the cable folder are already on this phone$hint"
+                        taken.mirrored > 0 ->
+                            "Nothing waiting in the cable folder · the ${taken.mirrored} drive file(s) beside it " +
+                                "are this phone's own$hint"
+                        else -> "Nothing waiting in the cable folder$hint"
                     }
                 }
             }

@@ -398,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **365 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **367 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
@@ -407,7 +407,9 @@ Basemap tiles are cached on disk, so a drive area works again offline.
     console parser - NMEA GGA/RMC with hemisphere signs, labelled lat/lon/sats/HDOP/fix, sweep counts, a
     silent console staying unknown instead of zero, and merge across polls.
   - The cable folders: a delivery file is taken once and renamed, the mirror beside it is read
-    without renaming anything, and a drive this phone already holds is skipped.
+    without renaming anything, a drive this phone already holds is skipped, a file that cannot be
+    taken is left in the folder and counted, and an empty `incoming` is not reported as drives
+    already here just because the mirror holds this phone's own.
 - `./gradlew :desktop:test` → **40 tests, 0 failures**: the desk's identity, band and session
   export, and the cable import - an export folder pulled twice without duplicating, a folder with
   no sessions, and adb's own device states and failure line.
@@ -858,11 +860,21 @@ the files already there alone.
 
 **Into the phone.** `Documents/SignalIntelGo/incoming`, and the
 `wardrives` mirror beside it, are read for drives
-when the app starts, and by **TAKE FROM CABLE** on the same card. Each file is imported once and
-renamed `<name>.imported`, so a later pass does not read it again. A drive this handset already
-holds is left exactly as it is, which is also what keeps a phone's own drive from coming back up
-the cable wearing somebody else's name. A drive taken in joins the list under the card, tagged
-with where it came from, and is shown on the map or exported like any other.
+when the app starts, and by **TAKE FROM CABLE** on the same card. A file is dealt with once: its
+drive is imported and the file renamed `<name>.imported`, so a later pass does not read it again. A
+file whose drive this handset already holds is renamed the same way, with the drive left exactly as
+it is, which is also what keeps a phone's own drive from coming back up the cable wearing somebody
+else's name. A file that cannot be taken - a truncated or foreign JSON, or a write the store refused
+- is left in the folder and counted instead, so the next pass still finds it. A drive taken in joins
+the list under the card, tagged with where it came from, and is shown on the map or exported like
+any other.
+
+The card answers with what the delivery folder held, counted apart from the mirror: an `incoming`
+nothing has written reads as **nothing waiting**, not as drives already here. Counting the two
+together made an empty `incoming` report "no new drives", because `wardrives` is full of this
+phone's own export on any handset that has recorded a drive - the card saying another device's
+drives had all been taken when not one of them had arrived. When All files access is off the card
+says that too, since `Documents/SignalIntelGo` is then not the folder being read at all.
 
 A drive dropped beside the exported ones instead of into `incoming` is taken as well, and the file
 is left where the copy put it: `wardrives` is this phone's own export, rewritten whenever a drive

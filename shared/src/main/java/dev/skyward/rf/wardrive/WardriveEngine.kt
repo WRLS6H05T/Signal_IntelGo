@@ -224,21 +224,41 @@ class WardriveEngine(
     fun sessionJson(id: String): String? = store.readText("session_$id.json")
 
     /**
+     * What one offered file meant to the store.
+     *
+     * Three answers rather than a yes/no, because "no" covered two different things: a drive that
+     * is already here, which has been dealt with, and a file that could not be stored at all,
+     * which has not. A caller that renames a delivered file on the way out has to tell them apart,
+     * or it throws away the one file worth keeping.
+     */
+    enum class Import {
+        /** A drive this phone did not hold, now written. */
+        TAKEN,
+
+        /** A drive this phone already holds, left exactly as it was. */
+        HELD,
+
+        /** Not a drive, or a write that did not land: nothing was added. */
+        FAILED,
+    }
+
+    /**
      * Stores a drive that arrived over a cable. [from] names the device it came from.
      *
      * The id is the drive's own recording id, so a file offered twice is one drive: a drive that
      * is already held is left exactly as it is, which is also what keeps a handset's own drive
      * from coming back up the same cable labelled as somebody else's.
      */
-    fun importSession(json: String, from: String): Boolean {
+    fun importSession(json: String, from: String): Import {
         val session = runCatching { appJson.decodeFromString<WardriveSession>(json) }.getOrNull()
-            ?: return false
-        if (session.id.isBlank()) return false
-        if (loadSession(session.id) != null) return false
+            ?: return Import.FAILED
+        if (session.id.isBlank()) return Import.FAILED
+        if (loadSession(session.id) != null) return Import.HELD
         val stamped = if (session.from.isBlank()) session.copy(from = from.take(32)) else session
-        store.write("session_${stamped.id}.json", stamped)
+        // A write that did not land is not a drive taken: the caller keeps the file and says so.
+        if (!store.write("session_${stamped.id}.json", stamped)) return Import.FAILED
         refreshSessions()
-        return true
+        return Import.TAKEN
     }
 
     fun deleteSession(id: String) {

@@ -12,9 +12,12 @@ import java.nio.file.Files
 /**
  * The folder a cable leaves a drive in.
  *
- * Two rules are worth pinning: a file is dealt with once, and a drive that is already here is not
- * replaced. The second is what keeps a handset's own drive - which the desk pushes back to every
- * phone it holds drives for - from coming home labelled as the cable's.
+ * Three rules are worth pinning: a file is dealt with once, a drive that is already here is not
+ * replaced, and a file that cannot be taken is left where it is. The second is what keeps a
+ * handset's own drive - which the desk pushes back to every phone it holds drives for - from
+ * coming home labelled as the cable's. The third is what keeps the card honest: a file renamed
+ * away without being read is a drive nothing will ever look at again, and a pass over the mirror
+ * alone must never be reported as the delivery folder's drives already being here.
  */
 class CableInboxTest {
 
@@ -48,8 +51,9 @@ class CableInboxTest {
         val result = CableInbox(engine).import(root)
 
         assertTrue(result.folder)
-        assertEquals(1, result.seen)
-        assertEquals(1, result.imported)
+        assertEquals(1, result.waiting)
+        assertEquals(1, result.taken)
+        assertEquals(0, result.failed)
         assertEquals(1, engine.sessions.value.size)
         assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
         assertFalse("dealt with once", File(dir, "other_phone.json").exists())
@@ -66,8 +70,9 @@ class CableInboxTest {
 
         val again = inbox.import(root)
 
-        assertEquals("nothing left to read", 0, again.seen)
-        assertEquals(0, again.imported)
+        assertEquals("nothing left to read", 0, again.waiting)
+        assertEquals(0, again.taken)
+        assertEquals(0, again.failed)
         assertEquals(1, engine.sessions.value.size)
         assertFalse("no shared storage is said, not thrown", inbox.import(null).folder)
     }
@@ -85,7 +90,7 @@ class CableInboxTest {
             "storage that no host has written to yet is still a folder a cable reaches",
             first.folder,
         )
-        assertEquals(0, first.seen)
+        assertEquals(0, first.waiting)
         assertTrue("and it is left there for the host to find", dir.isDirectory)
         // A path that cannot be made at all - a file sits where the tree would go - is the
         // handset that really has nowhere for a cable to put a drive.
@@ -103,7 +108,9 @@ class CableInboxTest {
         // actually fills, because it is the folder the app names and the desk pulls.
         val result = CableInbox(engine).import(root)
 
-        assertEquals(1, result.imported)
+        assertEquals(1, result.taken)
+        assertEquals(1, result.mirrored)
+        assertEquals("the mirror is not the delivery folder", 0, result.waiting)
         assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
         assertTrue(
             "the copy is left where it was put: the app rewrites this folder itself",
@@ -115,14 +122,15 @@ class CableInboxTest {
     fun `the mirror is read again without taking the phone's own drive twice`() {
         val (engine, root) = engine()
         val own = drive("own")
-        assertTrue(engine.importSession(own, from = ""))
+        assertEquals(WardriveEngine.Import.TAKEN, engine.importSession(own, from = ""))
         val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
         File(mirror, "session_own.json").writeText(own)
 
         val again = CableInbox(engine).import(root)
 
-        assertEquals("already here, so nothing new", 0, again.imported)
-        assertEquals("but the file was read, so the card says nothing new, not nothing there", 1, again.seen)
+        assertEquals("already here, so nothing new", 0, again.taken)
+        assertEquals("but the mirror was read, so the card knows what it was looking at", 1, again.mirrored)
+        assertEquals("and it is not counted as something the cable delivered", 0, again.waiting)
         assertEquals(1, engine.sessions.value.size)
         assertTrue(File(mirror, "session_own.json").isFile)
     }
@@ -131,18 +139,60 @@ class CableInboxTest {
     fun `a drive already here keeps its own name`() {
         val (engine, root) = engine()
         val own = drive("own")
-        assertTrue(engine.importSession(own, from = ""))
+        assertEquals(WardriveEngine.Import.TAKEN, engine.importSession(own, from = ""))
         assertTrue("recorded here, so nobody else's", engine.sessions.value.first().from.isBlank())
 
         val dir = CableInbox.inboxIn(root).apply { mkdirs() }
         File(dir, "back_from_the_desk.json").writeText(own)
         val result = CableInbox(engine).import(root)
 
-        assertEquals(0, result.imported)
+        assertEquals(0, result.taken)
+        assertEquals("a file dealt with because the drive is here", 1, result.kept)
         assertEquals(1, engine.sessions.value.size)
         assertTrue(
             "a handset's own drive does not come back labelled as the cable's",
             engine.sessions.value.first().from.isBlank(),
         )
+    }
+
+    @Test
+    fun `a file that cannot be taken is left in the folder and counted`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        File(dir, "truncated.json").writeText("{\"id\":\"abc\",\"name\":")
+
+        val first = CableInbox(engine).import(root)
+
+        assertEquals(1, first.waiting)
+        assertEquals(0, first.taken)
+        assertEquals("said out loud, not swallowed", 1, first.failed)
+        assertTrue("the drive is still there to read on another pass", File(dir, "truncated.json").isFile)
+        assertFalse(File(dir, "truncated.imported").exists())
+
+        // Left there, so a later pass - or a build that can read it - still finds it.
+        val again = CableInbox(engine).import(root)
+        assertEquals(1, again.waiting)
+        assertEquals(1, again.failed)
+    }
+
+    @Test
+    fun `an empty folder is not reported as drives already here`() {
+        val (engine, root) = engine()
+        // The ordinary handset: it has recorded a drive, so its own mirror is not empty. An inbox
+        // nothing has written yet has to read as nothing waiting, which is the answer that used to
+        // come back as "no new drives" - the card telling the operator the cable had delivered
+        // everything it was going to.
+        val own = drive("own")
+        assertEquals(WardriveEngine.Import.TAKEN, engine.importSession(own, from = ""))
+        val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
+        File(mirror, "session_own.json").writeText(own)
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals("the delivery folder held nothing", 0, result.waiting)
+        assertEquals(0, result.taken)
+        assertEquals(0, result.kept)
+        assertEquals(0, result.failed)
+        assertEquals("and what was read is named as the phone's own", 1, result.mirrored)
     }
 }
