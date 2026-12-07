@@ -18,13 +18,20 @@ import java.nio.file.Files
  */
 class CableInboxTest {
 
+    /**
+     * A phone: its own store, and the cable tree a host writes, kept in separate folders.
+     *
+     * They are separate on a handset too - the store is app-internal, the tree is shared storage -
+     * and putting both under one temp folder would leave the engine's sessions sitting in the
+     * mirror, which is a pass reading its own store as a drive.
+     */
     private fun engine(): Pair<WardriveEngine, File> {
-        val root = Files.createTempDirectory("cable-inbox").toFile()
+        val home = Files.createTempDirectory("cable-inbox").toFile()
         val engine = WardriveEngine(
-            store = FileStore(File(root, "wardrives").apply { mkdirs() }),
-            logged = LoggedRegistry(FileStore(File(root, "logged").apply { mkdirs() })),
+            store = FileStore(File(home, "wardrives").apply { mkdirs() }),
+            logged = LoggedRegistry(FileStore(File(home, "logged").apply { mkdirs() })),
         )
-        return engine to root
+        return engine to File(home, CableInbox.TREE)
     }
 
     private fun drive(id: String): String = appJson.encodeToString(
@@ -35,10 +42,10 @@ class CableInboxTest {
     @Test
     fun `a drive left in the folder is taken and the file renamed`() {
         val (engine, root) = engine()
-        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
         File(dir, "other_phone.json").writeText(drive("abc"))
 
-        val result = CableInbox(engine).import(dir)
+        val result = CableInbox(engine).import(root)
 
         assertTrue(result.folder)
         assertEquals(1, result.seen)
@@ -50,14 +57,14 @@ class CableInboxTest {
     }
 
     @Test
-    fun `a second pass takes nothing, and a missing folder is an answer`() {
+    fun `a second pass takes nothing, and a missing tree is an answer`() {
         val (engine, root) = engine()
-        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
         File(dir, "a.json").writeText(drive("abc"))
         val inbox = CableInbox(engine)
-        inbox.import(dir)
+        inbox.import(root)
 
-        val again = inbox.import(dir)
+        val again = inbox.import(root)
 
         assertEquals("nothing left to read", 0, again.seen)
         assertEquals(0, again.imported)
@@ -69,10 +76,10 @@ class CableInboxTest {
     fun `a folder that does not exist yet is made, not called unreachable`() {
         val (engine, root) = engine()
         val inbox = CableInbox(engine)
-        val dir = File(root, CableInbox.FOLDER)
+        val dir = CableInbox.inboxIn(root)
         assertFalse("nothing has written the inbox yet", dir.exists())
 
-        val first = inbox.import(dir)
+        val first = inbox.import(root)
 
         assertTrue(
             "storage that no host has written to yet is still a folder a cable reaches",
@@ -80,21 +87,21 @@ class CableInboxTest {
         )
         assertEquals(0, first.seen)
         assertTrue("and it is left there for the host to find", dir.isDirectory)
-        // A path that cannot be made at all - a file sits where the folder would go - is the
+        // A path that cannot be made at all - a file sits where the tree would go - is the
         // handset that really has nowhere for a cable to put a drive.
         File(root, "blocked").writeText("")
-        assertFalse(inbox.import(File(root, "blocked/incoming")).folder)
+        assertFalse(inbox.import(File(root, "blocked")).folder)
     }
 
     @Test
     fun `a drive dropped beside the exported ones is taken, and the file is left there`() {
         val (engine, root) = engine()
-        val mirror = File(root, CableInbox.MIRROR).apply { mkdirs() }
+        val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
         File(mirror, "session_other_phone.json").writeText(drive("other"))
 
         // The inbox is what a host writes; the mirror is what a person copying a drive across
         // actually fills, because it is the folder the app names and the desk pulls.
-        val result = CableInbox(engine).import(File(root, CableInbox.FOLDER))
+        val result = CableInbox(engine).import(root)
 
         assertEquals(1, result.imported)
         assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
@@ -109,10 +116,10 @@ class CableInboxTest {
         val (engine, root) = engine()
         val own = drive("own")
         assertTrue(engine.importSession(own, from = ""))
-        val mirror = File(root, CableInbox.MIRROR).apply { mkdirs() }
+        val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
         File(mirror, "session_own.json").writeText(own)
 
-        val again = CableInbox(engine).import(File(root, CableInbox.FOLDER))
+        val again = CableInbox(engine).import(root)
 
         assertEquals("already here, so nothing new", 0, again.imported)
         assertEquals("but the file was read, so the card says nothing new, not nothing there", 1, again.seen)
@@ -127,9 +134,9 @@ class CableInboxTest {
         assertTrue(engine.importSession(own, from = ""))
         assertTrue("recorded here, so nobody else's", engine.sessions.value.first().from.isBlank())
 
-        val dir = File(root, CableInbox.FOLDER).apply { mkdirs() }
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
         File(dir, "back_from_the_desk.json").writeText(own)
-        val result = CableInbox(engine).import(dir)
+        val result = CableInbox(engine).import(root)
 
         assertEquals(0, result.imported)
         assertEquals(1, engine.sessions.value.size)

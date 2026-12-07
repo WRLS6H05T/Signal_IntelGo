@@ -113,9 +113,9 @@ class Container(context: Context) {
     /**
      * The drives, mirrored where a cable can read them.
      *
-     * Internal storage is invisible to MTP and to `adb pull`, so each session is copied to the app's
-     * external files folder. Collecting the list means the copy happens when a drive closes and once
-     * at startup, with no export action for the user to remember.
+     * Internal storage is invisible to MTP and to `adb pull`, so each session is copied into the
+     * tree [CableStorage] picks. Collecting the list means the copy happens when a drive closes and
+     * once at startup, with no export action for the user to remember.
      */
     val usbExport = UsbExport(appContext, wardrive)
 
@@ -123,11 +123,13 @@ class Container(context: Context) {
     val cableInbox = CableInbox(wardrive)
 
     /**
-     * Where a host drops a drive for this handset: the public tree once file access is allowed,
+     * The root of the cable tree: public `Documents/SignalIntelGo` once file access is allowed,
      * otherwise the app's own folder. Null only when there is no shared storage at all.
+     *
+     * Handed over whole, so [CableInbox] reads the inbox and the mirror out of the same tree the
+     * card names and [UsbExport] writes to.
      */
-    fun cableFolder(): File? =
-        CableStorage.root(appContext)?.let { CableStorage.inbox(it) }
+    fun cableRoot(): File? = CableStorage.root(appContext)
 
     init {
         // Both halves of the cable sit behind one switch. Writing the drive library into shared
@@ -141,7 +143,7 @@ class Container(context: Context) {
         }
         // A drive the cable left before this launch is taken now, not on the first visit to
         // the card: the app is starting anyway, and a file read here is not worth a press.
-        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableFolder()) }
+        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableRoot()) }
     }
 
     val rf = RfScanner(appContext)

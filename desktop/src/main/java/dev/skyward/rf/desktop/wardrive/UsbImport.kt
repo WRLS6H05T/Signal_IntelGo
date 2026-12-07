@@ -50,8 +50,6 @@ class UsbImport(
         val adb: String = "",
         val devices: Int = 0,
         val imported: Int = 0,
-        /** How many drives this pass handed to the phone's cable folders. */
-        val pushed: Int = 0,
         val note: String = "no phone attached",
         val at: Long = 0L,
         /** What the phone's own tree held, as of this pull. */
@@ -199,8 +197,8 @@ class UsbImport(
                     complaint.isBlank() -> complaint = complaintOf(out)
                 }
             }
-            // The sessions: the public tree the phone writes once file access is allowed, then its
-            // own tree, then the mirror an older build wrote, so every layout imports.
+            // The sessions: the public tree the phone writes once file access is allowed, then the
+            // app's own tree, which is what it writes before that grant, so both import.
             importFolder(File(scratch, "Documents/SignalIntelGo/wardrives"))
             importFolder(File(scratch, "data/wardrives"))
             importFolder(File(scratch, "SignalIntelGo/wardrives"))
@@ -231,7 +229,6 @@ class UsbImport(
             adb = adb.path,
             devices = serials.size,
             imported = added,
-            pushed = pushedToPhone,
             phone = phones,
             note = when {
                 arrived == 0 && complaint.isNotBlank() -> complaint

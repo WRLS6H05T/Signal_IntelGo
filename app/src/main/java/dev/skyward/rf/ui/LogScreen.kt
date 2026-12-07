@@ -48,9 +48,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import android.Manifest
-import android.content.Intent
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
@@ -349,16 +346,10 @@ private fun UsbShareCard(c: Container) {
                 val permission = CableStorage.legacyPermission()
                 if (permission != null) {
                     legacy.launch(permission)
-                } else {
-                    runCatching { context.startActivity(CableStorage.grantIntent(context)) }
-                        .onFailure {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-                                )
-                            }
-                        }
+                } else if (CableStorage.grant(context)) {
                     result = "Turn on All files access for Signal IntelGo, then come back."
+                } else {
+                    result = "Open Settings > Apps > Signal IntelGo and allow all files."
                 }
             }
         }
@@ -373,7 +364,7 @@ private fun UsbShareCard(c: Container) {
                     result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
                 }
                 SmallAction("TAKE FROM CABLE", Sky.mesh) {
-                    val taken = c.cableInbox.import(c.cableFolder())
+                    val taken = c.cableInbox.import(c.cableRoot())
                     result = when {
                         !taken.folder -> "This handset has no folder a cable can reach."
                         taken.imported > 0 -> "${taken.imported} drive(s) taken from the cable"

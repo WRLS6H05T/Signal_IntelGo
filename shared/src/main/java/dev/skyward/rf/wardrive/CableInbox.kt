@@ -15,6 +15,10 @@ import java.io.File
  *   other handset puts it - it is the folder the app names and the one the desk pulls, so a copy
  *   lands beside the drives already there.
  *
+ * Both hang off one tree root, so [import] takes the root and not the inbox: which tree is in use
+ * is decided once, by the caller, and both folders are read from whatever it picked. The two
+ * names below are the only place their layout is written down.
+ *
  * A file in the delivery folder is dealt with once: the drive is imported and the file renamed, so a
  * later pass does not read it again. The mirror is read without renaming anything - the app rewrites
  * its own files there on every export - and a drive this phone already holds is skipped, which is
@@ -32,16 +36,17 @@ class CableInbox(private val wardrive: WardriveEngine) {
     data class Result(val folder: Boolean, val seen: Int = 0, val imported: Int = 0)
 
     /**
-     * Takes whatever [dir], and the mirror beside it, hold.
+     * Takes whatever the tree at [root], and the mirror beside its inbox, hold.
      *
      * A missing folder is made, not reported as out of reach: `incoming` is written by a host, so
      * on a handset that has never been given a drive it does not exist yet, and reading that as
      * "no folder a cable can reach" sent the operator to check a cable that was plugged in and
-     * working. Only no shared storage at all - a null folder, or a path that cannot be created -
+     * working. Only no shared storage at all - a null root, or a path that cannot be created -
      * is an unreachable handset.
      */
-    fun import(dir: File?): Result {
-        if (dir == null) return Result(folder = false)
+    fun import(root: File?): Result {
+        if (root == null) return Result(folder = false)
+        val dir = inboxIn(root)
         if (!dir.isDirectory) {
             runCatching { dir.mkdirs() }
             if (!dir.isDirectory) return Result(folder = false)
@@ -57,7 +62,7 @@ class CableInbox(private val wardrive: WardriveEngine) {
         }
         // The mirror is read in place: it is this phone's own export, rewritten every time a drive
         // closes, so nothing here is renamed or deleted. A drive already held costs one parse.
-        val mirrored = jsonFiles(mirrorOf(dir))
+        val mirrored = jsonFiles(drivesIn(root))
         for (file in mirrored) {
             val text = runCatching { file.readText() }.getOrNull() ?: continue
             if (wardrive.importSession(text, from = FROM)) imported++
@@ -70,12 +75,6 @@ class CableInbox(private val wardrive: WardriveEngine) {
         dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?.sortedBy { it.name }
             .orEmpty()
-
-    /** `SignalIntelGo/wardrives`, the mirror that sits beside the inbox at [inbox]. */
-    private fun mirrorOf(inbox: File): File {
-        val parent = inbox.parentFile ?: return File(inbox, DRIVES)
-        return File(parent, DRIVES)
-    }
 
     companion object {
         /** What a drive that carries no sender of its own is labelled with. */
@@ -90,10 +89,10 @@ class CableInbox(private val wardrive: WardriveEngine) {
         /** The folder inside [TREE] this phone's drives are mirrored into, beside [INBOX]. */
         const val DRIVES = "wardrives"
 
-        /** Where a drive for this phone is left, relative to the tree in use. */
-        const val FOLDER = "$TREE/$INBOX"
+        /** The delivery folder inside the tree at [root]. */
+        fun inboxIn(root: File): File = File(root, INBOX)
 
-        /** Where this phone's drives are mirrored, beside [FOLDER], and read as a drop folder. */
-        const val MIRROR = "$TREE/$DRIVES"
+        /** The mirror inside the tree at [root], which sits beside [inboxIn]. */
+        fun drivesIn(root: File): File = File(root, DRIVES)
     }
 }

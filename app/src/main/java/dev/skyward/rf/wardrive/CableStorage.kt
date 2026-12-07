@@ -12,7 +12,7 @@ import androidx.core.content.ContextCompat
 import java.io.File
 
 /**
- * Where the cable folders are.
+ * Where the cable folders are, and the one place that decides.
  *
  * A drive moves as a file, and a file only moves where the operating system lets one be seen.
  * `Android/data/<package>/files` is the app's own external folder: it needs no permission to write,
@@ -26,18 +26,13 @@ import java.io.File
  * app read files another device put in shared storage without it: All files access on Android 11
  * and newer, the plain storage permission below that. Until the grant is given the app keeps using
  * its own folder exactly as before, so a handset that has never shared anything is unaffected.
+ *
+ * [root] is the whole of that choice. Everything that touches the cable asks for the root, or for
+ * one of the two folders inside it, and never decides for itself which tree is in use - the card,
+ * the export, the import and the startup pass must all be looking at the same folder, or the card
+ * names a path nothing writes to.
  */
 object CableStorage {
-
-    /** The public tree, under the phone's documents: the folder a cable can actually reach. */
-    fun publicRoot(): File = File(
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-        CableInbox.TREE,
-    )
-
-    /** The app's own tree, which no cable can reach on a modern Android. */
-    private fun privateRoot(context: Context): File? =
-        context.getExternalFilesDir(null)?.let { File(it, CableInbox.TREE) }
 
     /**
      * The tree in use: the public one once it can be read and written, otherwise the app's own.
@@ -49,10 +44,10 @@ object CableStorage {
         if (allowed(context)) publicRoot() else privateRoot(context)
 
     /** Where a drive for this phone is left, inside [root]. */
-    fun inbox(root: File): File = File(root, CableInbox.INBOX)
+    fun inbox(context: Context): File? = root(context)?.let { CableInbox.inboxIn(it) }
 
     /** Where this phone's drives are mirrored, inside [root]. */
-    fun drives(root: File): File = File(root, CableInbox.DRIVES)
+    fun drives(context: Context): File? = root(context)?.let { CableInbox.drivesIn(it) }
 
     /** Whether the app may read and write the public tree. */
     fun allowed(context: Context): Boolean = when {
@@ -63,8 +58,36 @@ object CableStorage {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    /**
+     * Opens the screen where the grant is given, and reports whether one could be opened.
+     *
+     * The app's own page is asked for first; the list of every app that holds the grant is the
+     * fallback, because a handset that will not resolve the first intent is otherwise a dead end
+     * that reads as the app having no way to ask.
+     */
+    fun grant(context: Context): Boolean =
+        runCatching { context.startActivity(grantIntent(context)) }.isSuccess ||
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }.isSuccess
+
+    /** The runtime permission the older Androids ask for; null when the grant is a settings toggle. */
+    fun legacyPermission(): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) null
+        else Manifest.permission.WRITE_EXTERNAL_STORAGE
+
+    /** The public tree, under the phone's documents: the folder a cable can actually reach. */
+    private fun publicRoot(): File = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+        CableInbox.TREE,
+    )
+
+    /** The app's own tree, which no cable can reach on a modern Android. */
+    private fun privateRoot(context: Context): File? =
+        context.getExternalFilesDir(null)?.let { File(it, CableInbox.TREE) }
+
     /** The screen where the grant is given, on Android 11 and newer. */
-    fun grantIntent(context: Context): Intent =
+    private fun grantIntent(context: Context): Intent =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -76,9 +99,4 @@ object CableStorage {
                 Uri.parse("package:${context.packageName}"),
             )
         }
-
-    /** The runtime permission the older Androids ask for; null when the grant is a settings toggle. */
-    fun legacyPermission(): String? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) null
-        else Manifest.permission.WRITE_EXTERNAL_STORAGE
 }

@@ -19,12 +19,9 @@ import java.io.File
  */
 class UsbExport(private val context: Context, private val wardrive: WardriveEngine) {
 
-    /** The tree in use: the public one when it can be written, otherwise the app's own. */
-    private fun root(): File? = CableStorage.root(context)
-
     /** The folder a cable sees, shown in the app so the path is never a guess. */
     fun folder(): String =
-        root()?.let { CableStorage.drives(it).path } ?: "external storage unavailable"
+        CableStorage.drives(context)?.path ?: "external storage unavailable"
 
     /**
      * Where a drive for this phone is put, shown beside [folder] in the app.
@@ -34,10 +31,7 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
      * empty. Both paths are on the card now, and both folders are read.
      */
     fun inbox(): String =
-        root()?.let { CableStorage.inbox(it).path } ?: "external storage unavailable"
-
-    /** Whether [folder] and [inbox] are the public tree a file manager can open too. */
-    fun shared(): Boolean = CableStorage.allowed(context)
+        CableStorage.inbox(context)?.path ?: "external storage unavailable"
 
     /**
      * Drops a drive's mirrored file.
@@ -46,25 +40,24 @@ class UsbExport(private val context: Context, private val wardrive: WardriveEngi
      * taken off the cable again on the next pass.
      */
     fun forget(id: String) {
-        val root = root() ?: return
-        runCatching { File(CableStorage.drives(root), "session_$id.json").delete() }
+        val out = CableStorage.drives(context) ?: return
+        runCatching { File(out, "session_$id.json").delete() }
     }
 
     /** Writes every drive out; returns how many files were written. */
     fun export(): Int {
-        val root = root() ?: return 0
-        val out = CableStorage.drives(root).apply { mkdirs() }
+        val out = CableStorage.drives(context)?.apply { mkdirs() } ?: return 0
         // The inbox is made here too: a host pushes into a folder it creates, but an operator
         // copying a drive by hand has to be able to see where it goes, and only an existing
         // folder shows up on the cable.
-        runCatching { CableStorage.inbox(root).mkdirs() }
+        runCatching { CableStorage.inbox(context)?.mkdirs() }
         var written = 0
         for (session in wardrive.sessions.value) {
             val json = wardrive.sessionJson(session.id) ?: continue
             if (runCatching { File(out, "session_${session.id}.json").writeText(json) }.isSuccess) written++
         }
         runCatching {
-            File(root, "readme.txt").writeText(
+            File(out, "readme.txt").writeText(
                 "Signal IntelGo drives, for a desk or another phone over the cable.\n" +
                     "Plug the phone in and use the desk's Setup > PULL NOW, or run:\n" +
                     "  adb pull /sdcard/Documents/SignalIntelGo\n" +
