@@ -131,6 +131,16 @@ class Container(context: Context) {
      */
     fun cableRoots(): List<File> = CableStorage.roots(appContext)
 
+    /**
+     * The whole of taking from the cable: the named trees, and the sweep for a drive that
+     * landed somewhere else on the phone.
+     *
+     * One call so the startup pass and the button cannot drift apart - a drive taken at launch
+     * and one taken by the button have to mean the same thing.
+     */
+    fun takeCable(): CableInbox.Result =
+        cableInbox.import(cableRoots(), CableStorage.sweeps(appContext))
+
     init {
         // Both halves of the cable sit behind one switch. Writing the drive library into shared
         // storage is a choice, and so is taking files back out of it, so neither runs while the
@@ -143,7 +153,7 @@ class Container(context: Context) {
         }
         // A drive the cable left before this launch is taken now, not on the first visit to
         // the card: the app is starting anyway, and a file read here is not worth a press.
-        scope.launch { if (settingsStore.current.usbShareEnabled) cableInbox.import(cableRoots()) }
+        scope.launch { if (settingsStore.current.usbShareEnabled) takeCable() }
     }
 
     val rf = RfScanner(appContext)

@@ -393,7 +393,7 @@ private fun UsbShareCard(c: Container) {
                     result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
                 }
                 SmallAction("TAKE FROM CABLE", Sky.mesh) {
-                    val taken = c.cableInbox.import(c.cableRoots())
+                    val taken = c.takeCable()
                     // Each folder is read for what it is. The mirror beside the inbox is this
                     // phone's own export, so counting it as "drives already here" made an empty
                     // incoming read as "no new drives" - the card claiming the other device's
@@ -401,6 +401,13 @@ private fun UsbShareCard(c: Container) {
                     // now, so the folder the desk filled is looked at whatever the grant says.
                     val hint = if (allowed) "" else
                         " · All files access is off, so drives left in Documents/SignalIntelGo are not seen"
+                    // What the sweep read outside those folders, so "nothing waiting" is a
+                    // report about the whole phone and not only about the two paths above.
+                    val sweptHint = if (taken.swept > 0) {
+                        " · swept ${taken.swept} file(s) elsewhere on the phone"
+                    } else {
+                        ""
+                    }
                     // A file that was not taken is named for what stopped it, not just counted:
                     // an unreadable file, one that is not a drive, one from a newer build and a
                     // write the store refused need four different things from the operator.
@@ -411,7 +418,7 @@ private fun UsbShareCard(c: Container) {
                         taken.taken > 0 && taken.failed > 0 ->
                             "${taken.taken} drive(s) taken · ${taken.failed} file(s) not taken · " +
                                 whyNotTaken(taken.notTaken) + hint
-                        taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint"
+                        taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint$sweptHint"
                         taken.failed > 0 ->
                             "${taken.failed} file(s) in the cable folder were not taken · left there · " +
                                 whyNotTaken(taken.notTaken) + hint
@@ -419,8 +426,8 @@ private fun UsbShareCard(c: Container) {
                             "The ${taken.waiting} file(s) in the cable folder are already on this phone$hint"
                         taken.mirrored > 0 ->
                             "Nothing waiting in the cable folder · the ${taken.mirrored} drive file(s) beside it " +
-                                "are this phone's own$hint"
-                        else -> "Nothing waiting in the cable folder$hint"
+                                "are this phone's own$hint$sweptHint"
+                        else -> "Nothing waiting in the cable folder$hint$sweptHint"
                     }
                 }
             }

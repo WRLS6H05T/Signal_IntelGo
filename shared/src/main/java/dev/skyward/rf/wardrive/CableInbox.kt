@@ -78,6 +78,14 @@ class CableInbox(
         val kept: Int = 0,
         val failed: Int = 0,
         val mirrored: Int = 0,
+        /**
+         * Files the sweep read outside the cable trees.
+         *
+         * The trees are where a drive is meant to be left. The sweep is everywhere else a copy
+         * lands - the top of the phone's storage, `Download`, a stick on the port - and it takes the
+         * ones that are drives and ignores the rest, so a JSON export is not a complaint.
+         */
+        val swept: Int = 0,
         /** The files [failed] counts, each with the reason the card prints. */
         val notTaken: List<NotTaken> = emptyList(),
         /** Each tree's delivery folder, with what this pass actually found in it. */
@@ -114,7 +122,7 @@ class CableInbox(
      * - is passed over and the next one tried. Only when none of them answers is the handset
      * reported as having nowhere for a cable to put a drive.
      */
-    fun import(roots: List<File?>): Result {
+    fun import(roots: List<File?>, sweeps: List<File?> = emptyList()): Result {
         val trees = roots.filterNotNull().distinctBy { it.absolutePath }
         if (trees.isEmpty()) return Result(folder = false)
         var reachable = 0
@@ -203,6 +211,32 @@ class CableInbox(
                 listed = dir.isDirectory && unlisted.none { it.absolutePath == dir.absolutePath },
             )
         }
+        // Everything the cable left that is not in a tree. The trees are where a drive is meant to
+        // go; a copy dragged onto the phone, pulled into `Download` or carried on a stick is not,
+        // and a reader that named only those folders reported "nothing waiting" - and the phone's
+        // own drives beside it - with the drives sitting one folder away. Only files that read as
+        // drives are touched here: a GeoJSON export or a settings file met on the way is left alone
+        // and is not counted as a refusal, because this sweep covers the whole phone and every JSON
+        // on it would otherwise become a complaint on the card.
+        var swept = 0
+        for (place in sweeps.filterNotNull().distinctBy { it.absolutePath }) {
+            if (!place.isDirectory) continue
+            for (file in walk(place, SWEEP, ArrayList())) {
+                if (!seen.add(key(file))) continue
+                swept++
+                val text = read(file) ?: continue
+                when (wardrive.importSession(text, from = FROM)) {
+                    WardriveEngine.Import.TAKEN -> {
+                        taken++
+                        dealt(file)
+                    }
+                    // Already here: nothing is taken from it, and the file is left where its owner
+                    // put it - this is not the app's folder to rename things in.
+                    WardriveEngine.Import.HELD -> kept++
+                    else -> {}
+                }
+            }
+        }
         return Result(
             folder = reachable > 0,
             waiting = waiting,
@@ -210,6 +244,7 @@ class CableInbox(
             kept = kept,
             failed = failed,
             mirrored = mirrored,
+            swept = swept,
             notTaken = notTaken,
             looked = looked,
         )
@@ -269,6 +304,9 @@ class CableInbox(
 
         /** What a drive that carries no sender of its own is labelled with. */
         const val FROM = "cable"
+
+        /** How deep the sweep looks away from a tree: a volume, `Download`, a folder inside one. */
+        const val SWEEP = 2
 
         /** The tree the folders live in, under the phone's documents or the app's own folder. */
         const val TREE = "SignalIntelGo"

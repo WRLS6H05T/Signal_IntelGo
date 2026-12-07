@@ -111,6 +111,23 @@ object CableStorage {
     /** Every delivery folder the app reads, in the order it reads them. */
     fun inboxes(context: Context): List<File> = roots(context).map { CableInbox.inboxIn(it) }
 
+    /**
+     * Places to look for a drive that is not in a cable tree.
+     *
+     * The trees are where a drive is meant to be left. This is everywhere else a copy lands: the
+     * top of the phone's storage - the folder a computer shows first, and what a drag-and-drop
+     * drops into - `Download`, where a pull or a share puts a file, and `Documents` itself. It is a
+     * sweep rather than a list of trees because the operator has no way to know where the phone's
+     * file manager put the file, and the drive is the same drive wherever it sits.
+     */
+    fun sweeps(context: Context): List<File> = buildList {
+        for (volume in volumes(context)) {
+            add(volume)
+            add(File(volume, Environment.DIRECTORY_DOWNLOADS))
+            add(File(volume, Environment.DIRECTORY_DOCUMENTS))
+        }
+    }.filter { it.isDirectory }.distinctBy { it.absolutePath }
+
     /** Where a drive for this phone is left, inside the tree being written. */
     fun inbox(context: Context): File? = root(context)?.let { CableInbox.inboxIn(it) }
 

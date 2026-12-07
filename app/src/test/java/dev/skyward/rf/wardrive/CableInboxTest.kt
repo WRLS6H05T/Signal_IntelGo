@@ -421,4 +421,43 @@ class CableInboxTest {
         assertEquals(1, result.taken)
         assertEquals(1, engine.sessions.value.size)
     }
+
+    @Test
+    fun `a drive outside the cable trees is found by the sweep`() {
+        val (engine, root) = engine()
+        // Where a pull, a share or a drag onto the phone actually leaves a file: not in a tree the
+        // card names, which is why the button answered with this phone's own drives while the
+        // other device's drive was sitting on the phone.
+        val downloads = File(root.parentFile, "Download").apply { mkdirs() }
+        File(downloads, "session_peer.json").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(listOf(root), listOf(downloads))
+
+        assertEquals(1, result.taken)
+        assertEquals(1, engine.sessions.value.size)
+        assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
+        assertEquals("the tree itself held nothing", 0, result.waiting)
+        assertEquals(1, result.swept)
+        assertFalse(
+            "dealt with, so it is not taken again",
+            File(downloads, "session_peer.json").exists(),
+        )
+    }
+
+    @Test
+    fun `a json that is not a drive is left alone by the sweep`() {
+        val (engine, root) = engine()
+        val downloads = File(root.parentFile, "Download").apply { mkdirs() }
+        // The sweep covers the whole phone, so every JSON on it passes through the reader. One that
+        // is not a drive is not a refusal: it is somebody else's file and the card stays quiet.
+        File(downloads, "exported.json").writeText("{\"type\":\"FeatureCollection\"}")
+
+        val result = CableInbox(engine).import(listOf(root), listOf(downloads))
+
+        assertEquals(0, result.taken)
+        assertEquals(0, result.failed)
+        assertEquals(0, result.notTaken.size)
+        assertEquals(1, result.swept)
+        assertTrue("nothing moved", File(downloads, "exported.json").isFile)
+    }
 }
