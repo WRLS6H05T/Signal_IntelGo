@@ -398,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **382 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **384 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.

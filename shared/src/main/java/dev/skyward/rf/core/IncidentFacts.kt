@@ -49,8 +49,11 @@ object IncidentFacts {
         val day = SimpleDateFormat("yyyyMMdd", Locale.US)
         val time = clock.format(Date(at))
         if (day.format(Date(at)) == day.format(Date(now))) return time
+        // A clear time that has already gone by is not a day ahead. A provider keeps publishing a
+        // closure whose end time is behind us, and "+0d" read as if the road opened today.
+        if (at <= now) return "$time (passed)"
         // Whole days ahead, rounded up: six hours into tomorrow is tomorrow, not today.
-        val days = ((at - now).coerceAtLeast(0L) + 86_399_999L) / 86_400_000L
+        val days = ((at - now) + 86_399_999L) / 86_400_000L
         return "$time +${days}d"
     }
 }

@@ -16,7 +16,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -27,6 +26,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 
 /**
  * Live dispatch calls: car wrecks and medical emergencies, as the centres themselves publish them.
@@ -892,11 +892,22 @@ class IncidentSource(
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
-    private fun JsonObject.num(key: String): Double? =
-        (this[key] as? JsonPrimitive)?.doubleOrNull
+    /**
+     * A provider's number, in whichever of the two ways a JSON document can write one.
+     *
+     * TomTom writes `length` as metres with a fraction on it (`238.553`), and its own documented
+     * answer carries `"numberOfReports":"null"` as a string. Asking for an Int kept neither: the
+     * length of nearly every incident it published was dropped, so the one field that says how
+     * much road a jam covers never reached the card. A quoted number still counts; a quoted
+     * "null" is no number at all.
+     */
+    private fun JsonObject.num(key: String): Double? {
+        val value = this[key] as? JsonPrimitive ?: return null
+        return value.doubleOrNull ?: value.contentOrNull?.toDoubleOrNull()
+    }
 
     private fun JsonObject.int(key: String): Int? =
-        (this[key] as? JsonPrimitive)?.intOrNull
+        num(key)?.takeIf { it.isFinite() }?.roundToInt()
 
     private fun groundKm(a: LatLon, b: LatLon): Double {
         val dLat = (b.lat - a.lat) * 111.0

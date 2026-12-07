@@ -65,4 +65,14 @@ class IncidentFactsTest {
             IncidentFacts.clears(now + 7 * 86_400_000L, now),
         )
     }
+
+    @Test
+    fun `a clear time already behind us is not a day ahead`() {
+        val now = noon()
+        assertEquals(
+            "a provider keeps a closure whose end time has passed, and +0d read as today",
+            clock(now - 3 * 86_400_000L) + " (passed)",
+            IncidentFacts.clears(now - 3 * 86_400_000L, now),
+        )
+    }
 }

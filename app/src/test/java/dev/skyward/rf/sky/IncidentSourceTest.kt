@@ -312,6 +312,29 @@ class IncidentSourceTest {
     }
 
     @Test
+    fun `a fractional length and a quoted report count are read, not dropped`() {
+        // TomTom writes length as metres with a fraction on it and can write numberOfReports as
+        // the string "null". A reader that demanded an Int kept neither, so nearly every jam it
+        // published lost the one field that says how much road it covers.
+        val body = """
+            {"incidents":[
+              {"geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"tt1","iconCategory":6,"events":[{"description":"Jam"}],
+                             "startTime":"2026-12-04T17:01:00Z",
+                             "length":238.553,"delay":480,"magnitudeOfDelay":3,
+                             "numberOfReports":"null"}}
+            ]}
+        """.trimIndent()
+
+        val row = source.parseNational(body, LatLon(41.5868, -93.6091)).single()
+
+        assertEquals(239, row.lengthM)
+        assertEquals(480, row.delayS)
+        assertEquals(3, row.severity)
+        assertEquals(0, row.reports)
+    }
+
+    @Test
     fun `an answer that publishes no cost leaves the card with no rows to print`() {
         val body = """
             {"incidents":[
