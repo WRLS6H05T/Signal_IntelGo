@@ -304,6 +304,10 @@ private fun UsbShareCard(c: Container) {
     // The files the last take could not use, kept so the card can offer to move them aside: the
     // same file fails on every pass, and being told again at every launch is not an answer.
     var notTaken by remember { mutableStateOf<List<CableInbox.NotTaken>>(emptyList()) }
+    // What the last take actually found in each folder, so the folder lines stop being a promise
+    // and start being a report: a folder holding files that read as "nothing waiting" is exactly
+    // the answer this card keeps having to explain away.
+    var looked by remember { mutableStateOf<List<CableInbox.Looked>>(emptyList()) }
     val context = LocalContext.current
     // The grant is given in Android's own settings, so the card re-reads it when the app comes
     // back instead of keeping the answer it took when it was first drawn.
@@ -335,8 +339,22 @@ private fun UsbShareCard(c: Container) {
         // One line per folder the import reads, not only the tree this phone writes: the grant
         // switches which tree is in use, and a drive left in the other one sat in a folder the card
         // never named.
-        c.usbExport.inboxes().forEach {
-            Text("in  · $it", color = Sky.textDim, fontSize = 9.sp)
+        if (looked.isEmpty()) {
+            c.usbExport.inboxes().forEach {
+                Text("in  · $it", color = Sky.textDim, fontSize = 9.sp)
+            }
+        } else {
+            looked.forEach { folder ->
+                Text(
+                    "in  · ${folder.inbox.path} · " + when {
+                        !folder.listed -> "could not be listed"
+                        folder.files == 1 -> "1 file"
+                        else -> "${folder.files} files"
+                    },
+                    color = Sky.textDim,
+                    fontSize = 9.sp,
+                )
+            }
         }
         if (!allowed) {
             Spacer(Modifier.height(8.dp))
@@ -370,6 +388,7 @@ private fun UsbShareCard(c: Container) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallAction("WRITE FILES NOW", Sky.cyan) {
                     notTaken = emptyList()
+                    looked = emptyList()
                     val n = c.usbExport.export()
                     result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
                 }
@@ -386,6 +405,7 @@ private fun UsbShareCard(c: Container) {
                     // an unreadable file, one that is not a drive, one from a newer build and a
                     // write the store refused need four different things from the operator.
                     notTaken = taken.notTaken
+                    looked = taken.looked
                     result = when {
                         !taken.folder -> "This handset has no folder a cable can reach."
                         taken.taken > 0 && taken.failed > 0 ->

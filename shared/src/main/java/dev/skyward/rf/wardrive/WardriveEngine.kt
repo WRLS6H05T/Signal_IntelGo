@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.text.SimpleDateFormat
@@ -267,6 +268,19 @@ class WardriveEngine(
      * is already held is left exactly as it is, which is also what keeps a handset's own drive
      * from coming back up the same cable labelled as somebody else's.
      */
+    /**
+     * The drive id some JSON holds, without storing anything.
+     *
+     * Used to tell a file in `wardrives` this phone wrote from one somebody copied in beside it: the
+     * first is read where it is, the second is a delivery like any other.
+     */
+    fun sessionIdIn(json: String): String? = runCatching {
+        (appJson.parseToJsonElement(json) as? JsonObject)
+            ?.get("id")
+            ?.jsonPrimitive
+            ?.contentOrNull
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
     fun importSession(json: String, from: String): Import {
         // Asked as JSON first, and the schema read off it before it is decoded: a drive from a
         // newer build has fields this one drops on the floor, so it has to be refused as a whole

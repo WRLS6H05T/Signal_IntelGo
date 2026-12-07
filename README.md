@@ -398,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **375 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **377 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
@@ -413,7 +413,9 @@ Basemap tiles are cached on disk, so a drive area works again offline.
     tree is taken as well, one dropped on the tree's root or carried in with a whole copied tree
     (`SignalIntelGo/SignalIntelGo`) is taken, and a file two roots both name is read once. A file
     that cannot be taken is left in place with its reason - unreadable, not a drive, newer build,
-    store refused - and one moved aside is not reported again.
+    store refused - and one moved aside is not reported again. A file in `wardrives` this phone did
+    not write is a delivery rather than "this phone's own", a drive in a folder three deep is found,
+    and a folder that cannot be listed is reported instead of counted as empty.
 - `./gradlew :desktop:test` → **40 tests, 0 failures**: the desk's identity, band and session
   export, and the cable import - an export folder pulled twice without duplicating, a folder with
   no sessions, and adb's own device states and failure line.
@@ -863,11 +865,11 @@ is the default; off writes nothing into shared storage and imports nothing out o
 the files already there alone.
 
 **Into the phone.** Every cable tree the handset can reach is read - `Documents/SignalIntelGo` once
-the grant is given, and the app's own folder either way - and inside each one: the `incoming`
-folder, the tree's own root (where a drive dropped straight onto the folder the card names lands), a
-whole tree copied in from the other handset (`SignalIntelGo/SignalIntelGo/...`), and the `wardrives`
-mirror beside the inbox. Each is read when the app starts, and by **TAKE FROM CABLE** on the same
-card. A file is dealt with once: its
+the grant is given, and the app's own folder either way - and inside each one the whole tree is
+walked three folders down, so a drive is found in `incoming`, in the tree's own root, in a whole tree
+copied in from the other handset (`SignalIntelGo/SignalIntelGo/...`), in a folder the copy arrived in
+(`incoming/<folder>/...`), and in `wardrives` beside the exported ones. Each is read when the app
+starts, and by **TAKE FROM CABLE** on the same card. A file is dealt with once: its
 drive is imported and the file renamed `<name>.imported`, so a later pass does not read it again. A
 file whose drive this handset already holds is renamed the same way, with the drive left exactly as
 it is, which is also what keeps a phone's own drive from coming back up the cable wearing somebody
@@ -885,6 +887,10 @@ filled is looked at whatever the grant says: a tree this handset cannot reach - 
 the grant - is passed over, and the card says when All files access is off so a folder it could not
 open is not read as an empty one.
 
+The `in ·` lines report the last pass rather than only naming the folders: `… · 3 files`, or
+`… · could not be listed` when the folder cannot be opened at all, which is a different answer from
+an empty one and used to be reported as empty.
+
 A file that cannot be taken is named for what stopped it, not counted anonymously: **could not be
 read**, **not a drive file**, **written by a newer build**, or **the store refused it** (the write did
 not land). One file is named outright, several are counted by reason. The newer-build case exists
@@ -895,9 +901,12 @@ taken to `<name>.aside`, a name no pass reads, so the folder stops reporting a f
 and will fail on every pass. Nothing is deleted: a drive from a newer build is still on the phone, in
 the folder, under a name that says what became of it.
 
-A drive dropped beside the exported ones instead of into `incoming` is taken as well, and the file
-is left where the copy put it: `wardrives` is this phone's own export, rewritten whenever a drive
-closes, so nothing there is renamed or deleted. Deleting a drive in the app drops its file from
+A drive dropped beside the exported ones instead of into `incoming` is taken as well. Which file
+there is this phone's own is decided by its id, not by the folder: this phone's own export is read in
+place and never renamed - the app rewrites those files whenever a drive closes - while a file in
+`wardrives` this phone did not write is a delivery like any other, taken and renamed. That matters
+because `wardrives` is the folder a person copying a drive off another handset puts it in, and every
+file there used to be counted as this phone's own whether it was or not. Deleting a drive in the app drops its file from
 every mirror, so it does not come back off the cable on the next pass.
 
 **The desk in between.** Setup -> **USB FILE SHARING** finds a handset with `adb` (the SDK's own,

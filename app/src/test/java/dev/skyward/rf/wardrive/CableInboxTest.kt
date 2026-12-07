@@ -95,27 +95,65 @@ class CableInboxTest {
         // A path that cannot be made at all - a file sits where the tree would go - is the
         // handset that really has nowhere for a cable to put a drive.
         File(root, "blocked").writeText("")
-        assertFalse(inbox.import(File(root, "blocked")).folder)
+        val nowhere = inbox.import(File(root, "blocked"))
+        assertFalse(nowhere.folder)
+        assertFalse(
+            "and the folder it could not open is named, not counted as empty",
+            nowhere.looked.single().listed,
+        )
     }
 
     @Test
-    fun `a drive dropped beside the exported ones is taken, and the file is left there`() {
+    fun `a drive copied in beside the exported ones is a delivery, not this phone's own`() {
         val (engine, root) = engine()
         val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
         File(mirror, "session_other_phone.json").writeText(drive("other"))
 
-        // The inbox is what a host writes; the mirror is what a person copying a drive across
-        // actually fills, because it is the folder the app names and the desk pulls.
+        // The inbox is what a host writes; `wardrives` is where a person copying a drive across
+        // actually puts it, because it is the folder the app names and the desk pulls. A file there
+        // this phone did not write is a delivery - it used to be counted as this phone's own
+        // export, which is how a folder full of another device's drives read as "nothing waiting".
         val result = CableInbox(engine).import(root)
 
         assertEquals(1, result.taken)
-        assertEquals(1, result.mirrored)
-        assertEquals("the mirror is not the delivery folder", 0, result.waiting)
+        assertEquals("not this phone's export, so not counted as one", 0, result.mirrored)
+        assertEquals(1, result.waiting)
         assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
-        assertTrue(
-            "the copy is left where it was put: the app rewrites this folder itself",
-            File(mirror, "session_other_phone.json").isFile,
+        assertFalse(
+            "dealt with, so it is not read again",
+            File(mirror, "session_other_phone.json").exists(),
         )
+    }
+
+    @Test
+    fun `a file beside the exported drives that cannot be taken is reported, not owned`() {
+        val (engine, root) = engine()
+        val mirror = CableInbox.drivesIn(root).apply { mkdirs() }
+        File(mirror, "not_a_drive.json").writeText("{\"type\":\"FeatureCollection\"}")
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals("the folder does not make a strange file this phone's own", 0, result.mirrored)
+        assertEquals(WardriveEngine.Import.NOT_A_DRIVE, result.notTaken.single().reason)
+        assertEquals(1, result.failed)
+        assertTrue(File(mirror, "not_a_drive.json").isFile)
+    }
+
+    @Test
+    fun `a drive in a folder inside the tree is found`() {
+        val (engine, root) = engine()
+        // Pasted into `incoming` as a folder rather than loose: the shape a copy off another
+        // handset takes when the operator drags a drive folder across, and the shape the reader
+        // used to step straight past.
+        val nested = File(CableInbox.inboxIn(root), "from the other phone").apply { mkdirs() }
+        File(nested, "session_peer.json").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals(1, result.taken)
+        assertEquals("counted against the folder that was searched", 1, result.looked.single().files)
+        assertEquals(1, engine.sessions.value.size)
+        assertFalse(File(nested, "session_peer.json").exists())
     }
 
     @Test
@@ -230,9 +268,12 @@ class CableInboxTest {
         val result = CableInbox(engine).import(root)
 
         assertEquals("the root and the copied tree both", 2, result.taken)
-        assertEquals("the dropped file is the only delivery", 1, result.waiting)
+        assertEquals("neither is this phone's own export", 2, result.waiting)
         assertEquals(2, engine.sessions.value.size)
-        assertTrue("the copy is left where it was put", File(copied, "session_peer.json").isFile)
+        assertFalse(
+            "the copy is dealt with too, so it is not read on every pass",
+            File(copied, "session_peer.json").exists(),
+        )
         assertFalse("the dropped file is dealt with once", File(root, "dropped.json").exists())
     }
 

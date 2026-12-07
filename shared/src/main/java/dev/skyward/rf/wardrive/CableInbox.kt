@@ -18,12 +18,17 @@ import java.io.File
  * - `SignalIntelGo/SignalIntelGo/...`, which is what the other handset's whole tree becomes when it
  *   is pasted into the folder this card names.
  *
- * Those names are the only place the layout is written down.
+ * Those names are where a drive usually is, and not the whole of it: a folder dragged across from
+ * the other handset arrives one level in, and a person who opens `incoming` to paste its drives into
+ * adds another, so [import] walks the tree [DEPTH] folders down instead of reading three names. A
+ * drive is recognised as this phone's own by its id and not by the folder it sits in - `wardrives`
+ * is exactly where a person puts a copy - so a file there this phone did not write is a delivery.
  *
  * A file in a delivery folder is dealt with once: the drive is imported and the file renamed, so a
- * later pass does not read it again. The mirror is read without renaming anything - the app rewrites
- * its own files there on every export - and a drive this phone already holds is skipped, which is
- * also what keeps a handset's own drive from coming back up the cable wearing someone else's name.
+ * later pass does not read it again. The app's own export is read without renaming anything - the app
+ * rewrites its own files there on every export - and a drive this phone already holds is skipped,
+ * which is also what keeps a handset's own drive from coming back up the cable wearing someone
+ * else's name.
  * A file that is not dealt with is named for what stopped it ([WardriveEngine.Import.text]) and left
  * where it is, so [aside] can move it out of the way once the operator has seen why.
  *
@@ -75,10 +80,21 @@ class CableInbox(
         val mirrored: Int = 0,
         /** The files [failed] counts, each with the reason the card prints. */
         val notTaken: List<NotTaken> = emptyList(),
+        /** Each tree's delivery folder, with what this pass actually found in it. */
+        val looked: List<Looked> = emptyList(),
     )
 
     /** A delivery file that was left in the folder, and what stopped it being taken. */
     data class NotTaken(val file: File, val reason: WardriveEngine.Import)
+
+    /**
+     * One folder the pass read, and what was in it.
+     *
+     * The card names the folders it means to read; this is what a pass saw, so a folder holding
+     * files that were not used says so instead of reading as empty. [files] is the drive files found
+     * in that tree, and [listed] is false when the folder could not be opened at all.
+     */
+    data class Looked(val inbox: File, val files: Int, val listed: Boolean)
 
     /**
      * Takes whatever the tree at [root] holds.
@@ -108,29 +124,55 @@ class CableInbox(
         var failed = 0
         var mirrored = 0
         val notTaken = ArrayList<NotTaken>()
+        val looked = ArrayList<Looked>()
         // One file, one read: two roots can name the same folder - the public tree under two
         // spellings, or a root inside another - and a drive counted twice is the card lying again.
         val seen = HashSet<String>()
+        // The ids this phone holds, and so the only files in `wardrives` it may leave where they
+        // are. Kept live: a drive taken during this pass is written back out by the export as soon
+        // as it lands, and that file is this phone's own from the moment it exists.
+        val ours = wardrive.sessions.value.mapTo(HashSet()) { it.id }
         for (root in trees) {
             val dir = inboxIn(root)
             if (!dir.isDirectory) {
                 runCatching { dir.mkdirs() }
-                if (!dir.isDirectory) continue
+                if (!dir.isDirectory) {
+                    looked += Looked(dir, files = 0, listed = false)
+                    continue
+                }
             }
             reachable++
-            // Delivery: the folder a host fills, the tree's own root where a person drops a drive
-            // onto the folder the card names, and a whole tree copied in from the other handset,
-            // which lands one level inside this one.
-            val delivered = jsonFiles(dir) + jsonFiles(root) + jsonFiles(inboxIn(File(root, TREE)))
-            for (file in delivered) {
+            val unlisted = ArrayList<File>()
+            var found = 0
+            for (file in walk(root, DEPTH, unlisted)) {
                 if (!seen.add(key(file))) continue
-                waiting++
-                when (val answer = handle(file)) {
+                val text = read(file)
+                val id = text?.let { wardrive.sessionIdIn(it) }
+                // `wardrives` is this phone's own export, so a drive of ours there is read where it
+                // is: the app rewrites those files itself, and one it renamed would come straight
+                // back on the next export. Everything else is a delivery - including a drive put
+                // beside the exported ones, which is where a person copying one off another
+                // handset actually puts it, and which used to be counted as this phone's own
+                // whether it was or not.
+                if (file.parentFile?.name == DRIVES && id != null && id in ours) {
+                    mirrored++
+                    if (text != null &&
+                        wardrive.importSession(text, from = FROM) == WardriveEngine.Import.TAKEN
+                    ) {
+                        taken++
+                    }
+                    continue
+                }
+                found++
+                val answer = text?.let { wardrive.importSession(it, from = FROM) }
+                    ?: WardriveEngine.Import.UNREADABLE
+                when (answer) {
                     // Dealt with: renamed so a later pass does not read it again. A drive already
                     // held counts - it is here, and a file still named as a drive would be read
                     // for ever.
                     WardriveEngine.Import.TAKEN -> {
                         taken++
+                        if (id != null) ours += id
                         dealt(file)
                     }
                     WardriveEngine.Import.HELD -> {
@@ -146,16 +188,8 @@ class CableInbox(
                     }
                 }
             }
-            // The mirrors are read in place: they are this phone's own export, rewritten every time
-            // a drive closes, so nothing here is renamed or deleted. A drive already held costs one
-            // parse - and a drive copied in beside the exported ones is taken, so its result counts
-            // like any other.
-            val beside = jsonFiles(drivesIn(root)) + jsonFiles(drivesIn(File(root, TREE)))
-            for (file in beside) {
-                if (!seen.add(key(file))) continue
-                mirrored++
-                if (handle(file) == WardriveEngine.Import.TAKEN) taken++
-            }
+            waiting += found
+            looked += Looked(dir, found, listed = unlisted.none { it.absolutePath == dir.absolutePath })
         }
         return Result(
             folder = reachable > 0,
@@ -165,13 +199,8 @@ class CableInbox(
             failed = failed,
             mirrored = mirrored,
             notTaken = notTaken,
+            looked = looked,
         )
-    }
-
-    /** One file through the store, with an unreadable file answered rather than skipped. */
-    private fun handle(file: File): WardriveEngine.Import {
-        val text = read(file) ?: return WardriveEngine.Import.UNREADABLE
-        return wardrive.importSession(text, from = FROM)
     }
 
     /** Marks a delivery file as handled, under a name no pass reads. */
@@ -194,13 +223,36 @@ class CableInbox(
     private fun key(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
-    /** The drive files in a folder, in a stable order; a folder that is not there holds none. */
-    private fun jsonFiles(dir: File): List<File> =
-        dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
-            ?.sortedBy { it.name }
-            .orEmpty()
+    /**
+     * Every drive file under [dir], [depth] folders down, in a stable order.
+     *
+     * Walked rather than read off a fixed list of three names, because a copy does not always land
+     * where the card says: a folder dragged across arrives one level in, and a person who opens
+     * `incoming` to paste the other handset's drives into it adds another. A folder that cannot be
+     * listed at all is collected in [unlisted], so "empty" and "could not look" stay different
+     * answers - the card has been giving the operator the first when it meant the second.
+     */
+    private fun walk(dir: File, depth: Int, unlisted: MutableList<File>): List<File> {
+        if (!dir.isDirectory || depth < 1) return emptyList()
+        val children = dir.listFiles()
+        if (children == null) {
+            unlisted += dir
+            return emptyList()
+        }
+        val out = ArrayList<File>()
+        for (child in children.sortedBy { it.name }) {
+            when {
+                child.isDirectory -> out += walk(child, depth - 1, unlisted)
+                child.isFile && child.name.endsWith(".json") -> out += child
+            }
+        }
+        return out
+    }
 
     companion object {
+        /** How deep the tree is walked for a drive file: the card's folders, plus two copies in. */
+        const val DEPTH = 3
+
         /** What a drive that carries no sender of its own is labelled with. */
         const val FROM = "cable"
 
