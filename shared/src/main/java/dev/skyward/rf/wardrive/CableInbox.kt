@@ -24,12 +24,16 @@ import java.io.File
  * later pass does not read it again. The mirror is read without renaming anything - the app rewrites
  * its own files there on every export - and a drive this phone already holds is skipped, which is
  * also what keeps a handset's own drive from coming back up the cable wearing someone else's name.
+ * A file that is not dealt with is named for what stopped it ([WardriveEngine.Import.text]) and left
+ * where it is, so [aside] can move it out of the way once the operator has seen why.
  *
  * The two folders are counted apart, and that is the point of [Result]: the mirror is full of this
  * phone's own drives on any handset that has recorded one, so a single "seen" total made an empty
  * `incoming` report as "no new drives" - the card saying the other device's drives were already
  * here when not one of them had arrived. And a file that cannot be taken is left where it is rather
- * than renamed away: a pass that cannot read a drive must not be the reason it is never read.
+ * than renamed away: a pass that cannot read a drive must not be the reason it is never read. The
+ * same file fails on every pass, though, so the reason is kept ([Result.notTaken]) and the card can
+ * move it aside in one press instead of reporting it for ever.
  *
  * More than one tree is read, and that is the other half of the same report. Which tree is written
  * depends on the All-files grant - `Documents/SignalIntelGo` once it is given, the app's own folder
@@ -40,7 +44,16 @@ import java.io.File
  *
  * Free of Android types on purpose: a JVM test drives it with a temp folder.
  */
-class CableInbox(private val wardrive: WardriveEngine) {
+class CableInbox(
+    private val wardrive: WardriveEngine,
+    /**
+     * How a file becomes text, and null when its bytes cannot be read.
+     *
+     * A seam rather than a bare `readText`: "could not be read" is one of the answers the card has
+     * to give, and a temp folder cannot produce an unreadable file on every platform a test runs on.
+     */
+    private val read: (File) -> String? = { runCatching { it.readText() }.getOrNull() },
+) {
 
     /**
      * What one pass found, counted per folder because the two mean different things.
@@ -48,9 +61,10 @@ class CableInbox(private val wardrive: WardriveEngine) {
      * [folder] is false when no tree at all could be reached. [waiting] is what the delivery folders
      * held, [taken] the drives out of them this pass, [kept] the files there for a drive this phone
      * already holds, and [failed] the files that were not taken and are still sitting there - an
-     * unreadable file, or a write the store refused. [mirrored] is the drive files read out of the
-     * mirrors, which are this phone's own export and which no caller may mistake for something the
-     * cable delivered.
+     * unreadable file, a file that is not a drive, one from a newer build, or a write the store
+     * refused - each named with its reason in [notTaken]. [mirrored] is the drive files read out of
+     * the mirrors, which are this phone's own export and which no caller may mistake for something
+     * the cable delivered.
      */
     data class Result(
         val folder: Boolean,
@@ -59,7 +73,12 @@ class CableInbox(private val wardrive: WardriveEngine) {
         val kept: Int = 0,
         val failed: Int = 0,
         val mirrored: Int = 0,
+        /** The files [failed] counts, each with the reason the card prints. */
+        val notTaken: List<NotTaken> = emptyList(),
     )
+
+    /** A delivery file that was left in the folder, and what stopped it being taken. */
+    data class NotTaken(val file: File, val reason: WardriveEngine.Import)
 
     /**
      * Takes whatever the tree at [root] holds.
@@ -88,6 +107,7 @@ class CableInbox(private val wardrive: WardriveEngine) {
         var kept = 0
         var failed = 0
         var mirrored = 0
+        val notTaken = ArrayList<NotTaken>()
         // One file, one read: two roots can name the same folder - the public tree under two
         // spellings, or a root inside another - and a drive counted twice is the card lying again.
         val seen = HashSet<String>()
@@ -105,7 +125,7 @@ class CableInbox(private val wardrive: WardriveEngine) {
             for (file in delivered) {
                 if (!seen.add(key(file))) continue
                 waiting++
-                when (handle(file)) {
+                when (val answer = handle(file)) {
                     // Dealt with: renamed so a later pass does not read it again. A drive already
                     // held counts - it is here, and a file still named as a drive would be read
                     // for ever.
@@ -117,9 +137,13 @@ class CableInbox(private val wardrive: WardriveEngine) {
                         kept++
                         dealt(file)
                     }
-                    // Left exactly where it is. This is the file the card has to talk about:
-                    // renaming it on the way past left nothing to show and nothing left to take.
-                    WardriveEngine.Import.FAILED -> failed++
+                    // Left exactly where it is, with the reason kept: renaming it on the way past
+                    // left nothing to show and nothing left to take, and a bare count could not
+                    // tell an unreadable file from a drive this build is too old to read.
+                    else -> {
+                        failed++
+                        notTaken += NotTaken(file, answer)
+                    }
                 }
             }
             // The mirrors are read in place: they are this phone's own export, rewritten every time
@@ -140,12 +164,13 @@ class CableInbox(private val wardrive: WardriveEngine) {
             kept = kept,
             failed = failed,
             mirrored = mirrored,
+            notTaken = notTaken,
         )
     }
 
     /** One file through the store, with an unreadable file answered rather than skipped. */
     private fun handle(file: File): WardriveEngine.Import {
-        val text = runCatching { file.readText() }.getOrNull() ?: return WardriveEngine.Import.FAILED
+        val text = read(file) ?: return WardriveEngine.Import.UNREADABLE
         return wardrive.importSession(text, from = FROM)
     }
 
@@ -153,6 +178,17 @@ class CableInbox(private val wardrive: WardriveEngine) {
     private fun dealt(file: File) {
         runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ".imported")) }
     }
+
+    /**
+     * Moves a file that could not be taken out of the way, so it stops being reported.
+     *
+     * `<name>.aside` is a name no pass reads, and nothing is deleted: a drive from a newer build, or
+     * one the operator wants to look at, is still on the phone, in the folder, under a name that says
+     * what became of it. Answers whether the file is now out of the reader's sight.
+     */
+    fun aside(file: File): Boolean =
+        runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ASIDE)) }
+            .getOrDefault(false)
 
     /** What one file is on disk, so the same drive seen through two roots is counted once. */
     private fun key(file: File): String =
@@ -176,6 +212,9 @@ class CableInbox(private val wardrive: WardriveEngine) {
 
         /** The folder inside [TREE] this phone's drives are mirrored into, beside [INBOX]. */
         const val DRIVES = "wardrives"
+
+        /** What a file that could not be taken is renamed to, so no pass reads it again. */
+        const val ASIDE = ".aside"
 
         /** The delivery folder inside the tree at [root]. */
         fun inboxIn(root: File): File = File(root, INBOX)

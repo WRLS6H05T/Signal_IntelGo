@@ -8,6 +8,9 @@ import dev.skyward.rf.core.SignalScale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -224,22 +227,37 @@ class WardriveEngine(
     fun sessionJson(id: String): String? = store.readText("session_$id.json")
 
     /**
-     * What one offered file meant to the store.
+     * What one offered file meant to the store, with the reason for a refusal.
      *
-     * Three answers rather than a yes/no, because "no" covered two different things: a drive that
-     * is already here, which has been dealt with, and a file that could not be stored at all,
-     * which has not. A caller that renames a delivered file on the way out has to tell them apart,
-     * or it throws away the one file worth keeping.
+     * A yes/no covered four different things and left the card able only to count them. A file that
+     * is already here is dealt with and disappears; a file that is not a drive, one this build is
+     * too old to read, and a write that did not land are each the operator's business, and each has
+     * a different answer - copy a real drive, update the app, or look at the phone's storage. So
+     * every refusal carries the words the card prints, and [text] is the only place they are written.
      */
-    enum class Import {
+    enum class Import(val text: String) {
         /** A drive this phone did not hold, now written. */
-        TAKEN,
+        TAKEN("taken"),
 
         /** A drive this phone already holds, left exactly as it was. */
-        HELD,
+        HELD("already held"),
 
-        /** Not a drive, or a write that did not land: nothing was added. */
-        FAILED,
+        /**
+         * The file's bytes could not be read at all - locked, gone, or unreadable.
+         *
+         * Never returned by [importSession], which is handed text: the caller that opens the file
+         * answers this when the open itself fails.
+         */
+        UNREADABLE("could not be read"),
+
+        /** Read fine, but not a drive: an export, a settings file, anything with no session in it. */
+        NOT_A_DRIVE("not a drive file"),
+
+        /** A drive written by a build that knows a later format than this one. */
+        NEWER_SCHEMA("written by a newer build"),
+
+        /** A drive read fine, but the store could not write it. */
+        STORE_REFUSED("the store refused it"),
     }
 
     /**
@@ -250,13 +268,20 @@ class WardriveEngine(
      * from coming back up the same cable labelled as somebody else's.
      */
     fun importSession(json: String, from: String): Import {
+        // Asked as JSON first, and the schema read off it before it is decoded: a drive from a
+        // newer build has fields this one drops on the floor, so it has to be refused as a whole
+        // rather than stored looking complete.
+        val root = runCatching { appJson.parseToJsonElement(json) }.getOrNull()
+        if (root !is JsonObject) return Import.NOT_A_DRIVE
+        val schema = runCatching { root["schema"]?.jsonPrimitive?.intOrNull }.getOrNull() ?: 0
+        if (schema > WardriveSession.SCHEMA) return Import.NEWER_SCHEMA
         val session = runCatching { appJson.decodeFromString<WardriveSession>(json) }.getOrNull()
-            ?: return Import.FAILED
-        if (session.id.isBlank()) return Import.FAILED
+            ?: return Import.NOT_A_DRIVE
+        if (session.id.isBlank()) return Import.NOT_A_DRIVE
         if (loadSession(session.id) != null) return Import.HELD
         val stamped = if (session.from.isBlank()) session.copy(from = from.take(32)) else session
         // A write that did not land is not a drive taken: the caller keeps the file and says so.
-        if (!store.write("session_${stamped.id}.json", stamped)) return Import.FAILED
+        if (!store.write("session_${stamped.id}.json", stamped)) return Import.STORE_REFUSED
         refreshSessions()
         return Import.TAKEN
     }

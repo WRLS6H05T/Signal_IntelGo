@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.skyward.rf.wardrive.CableInbox
 import dev.skyward.rf.wardrive.CableStorage
 
 @Composable
@@ -300,6 +301,9 @@ private fun UsbShareCard(c: Container) {
     val sessions by c.wardrive.sessions.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
     var result by remember { mutableStateOf<String?>(null) }
+    // The files the last take could not use, kept so the card can offer to move them aside: the
+    // same file fails on every pass, and being told again at every launch is not an answer.
+    var notTaken by remember { mutableStateOf<List<CableInbox.NotTaken>>(emptyList()) }
     val context = LocalContext.current
     // The grant is given in Android's own settings, so the card re-reads it when the app comes
     // back instead of keeping the answer it took when it was first drawn.
@@ -365,6 +369,7 @@ private fun UsbShareCard(c: Container) {
         if (settings.usbShareEnabled) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallAction("WRITE FILES NOW", Sky.cyan) {
+                    notTaken = emptyList()
                     val n = c.usbExport.export()
                     result = if (n == 0) "No drives recorded yet." else "$n drive file(s) ready to copy"
                 }
@@ -377,11 +382,19 @@ private fun UsbShareCard(c: Container) {
                     // now, so the folder the desk filled is looked at whatever the grant says.
                     val hint = if (allowed) "" else
                         " · All files access is off, so drives left in Documents/SignalIntelGo are not seen"
+                    // A file that was not taken is named for what stopped it, not just counted:
+                    // an unreadable file, one that is not a drive, one from a newer build and a
+                    // write the store refused need four different things from the operator.
+                    notTaken = taken.notTaken
                     result = when {
                         !taken.folder -> "This handset has no folder a cable can reach."
+                        taken.taken > 0 && taken.failed > 0 ->
+                            "${taken.taken} drive(s) taken · ${taken.failed} file(s) not taken · " +
+                                whyNotTaken(taken.notTaken) + hint
                         taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint"
                         taken.failed > 0 ->
-                            "${taken.failed} file(s) in the cable folder were not taken · left there$hint"
+                            "${taken.failed} file(s) in the cable folder were not taken · left there · " +
+                                whyNotTaken(taken.notTaken) + hint
                         taken.waiting > 0 ->
                             "The ${taken.waiting} file(s) in the cable folder are already on this phone$hint"
                         taken.mirrored > 0 ->
@@ -403,8 +416,39 @@ private fun UsbShareCard(c: Container) {
             Spacer(Modifier.height(8.dp))
             Text(it, color = Sky.cyan, fontSize = 10.sp)
         }
+        // Only while there is something to move: a reason with no way to act on it is a nag, and
+        // a file left in the folder is reported on every launch until it is out of the way.
+        if (notTaken.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            SmallAction("MOVE ASIDE", Sky.watchFlock) {
+                val moved = notTaken.count { c.cableInbox.aside(it.file) }
+                result = when {
+                    moved == notTaken.size ->
+                        "$moved file(s) moved aside · renamed .aside, so they are not read again"
+                    else ->
+                        "$moved of ${notTaken.size} file(s) moved aside · the rest are still there"
+                }
+                notTaken = emptyList()
+            }
+        }
     }
 }
+
+/**
+ * Why the files in the cable folder were not taken, in the words that say what to do about it.
+ *
+ * One file is named outright, because a name is what the operator has to go looking for; several
+ * are counted by reason, because a list of names does not fit on the card and the reason is what
+ * decides whether anything can be done about it.
+ */
+private fun whyNotTaken(notTaken: List<CableInbox.NotTaken>): String =
+    if (notTaken.size == 1) {
+        "${notTaken.first().file.name} · ${notTaken.first().reason.text}"
+    } else {
+        notTaken.groupBy { it.reason }
+            .entries.sortedBy { it.key.ordinal }
+            .joinToString(", ") { "${it.value.size} ${it.key.text}" }
+    }
 
 @Composable
 fun SmallAction(label: String, color: Color = Sky.textDim, onClick: () -> Unit) {

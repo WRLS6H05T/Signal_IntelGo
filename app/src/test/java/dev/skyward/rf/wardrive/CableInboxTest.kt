@@ -248,4 +248,96 @@ class CableInboxTest {
         assertEquals(1, engine.sessions.value.size)
         assertFalse("no tree to read is answered, not thrown", inbox.import(emptyList<File>()).folder)
     }
+
+    @Test
+    fun `a file that is not a drive is named as that`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        // A GeoJSON export copied into the folder by hand: readable JSON, no session in it.
+        File(dir, "exported.json").writeText("{\"type\":\"FeatureCollection\",\"features\":[]}")
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals(1, result.failed)
+        assertEquals(WardriveEngine.Import.NOT_A_DRIVE, result.notTaken.single().reason)
+        assertEquals("left there, so nothing was thrown away", 1, result.waiting)
+        assertTrue(File(dir, "exported.json").isFile)
+    }
+
+    @Test
+    fun `a drive from a newer build is refused whole and named`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        // A drive that decodes fine as far as this build knows, but says it is a later format: its
+        // unknown fields would be dropped, so it is refused rather than stored looking complete.
+        File(dir, "future.json").writeText(
+            "{\"schema\":" + (WardriveSession.SCHEMA + 1) +
+                ",\"id\":\"future\",\"name\":\"from later\",\"startedAt\":1}",
+        )
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals(WardriveEngine.Import.NEWER_SCHEMA, result.notTaken.single().reason)
+        assertEquals("nothing half-read", 0, engine.sessions.value.size)
+        assertTrue(File(dir, "future.json").isFile)
+    }
+
+    @Test
+    fun `a store that refuses the write is named, and the file is kept`() {
+        val home = Files.createTempDirectory("cable-store").toFile()
+        val store = FileStore(File(home, "wardrives").apply { mkdirs() })
+        val engine = WardriveEngine(
+            store = store,
+            logged = LoggedRegistry(FileStore(File(home, "logged").apply { mkdirs() })),
+        )
+        // The store's own file for this id is a folder that will not go away, so the write cannot
+        // land - the case a full or broken phone storage produces.
+        val blocked = store.file("session_abc.json").apply { mkdirs() }
+        File(blocked, "blocker").writeText("")
+        val root = File(home, CableInbox.TREE)
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        File(dir, "offered.json").writeText(drive("abc"))
+
+        val result = CableInbox(engine).import(root)
+
+        assertEquals(WardriveEngine.Import.STORE_REFUSED, result.notTaken.single().reason)
+        assertEquals(0, result.taken)
+        assertTrue("kept, so a later pass can try again", File(dir, "offered.json").isFile)
+    }
+
+    @Test
+    fun `a file whose bytes cannot be read is named as unreadable`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        File(dir, "locked.json").writeText(drive("abc"))
+        // The shape of a file that is locked, gone or otherwise unreadable: the reader cannot open
+        // it, which is not the same answer as a file whose contents are not a drive.
+        val inbox = CableInbox(engine) { file ->
+            if (file.name == "locked.json") null else file.readText()
+        }
+
+        val result = inbox.import(root)
+
+        assertEquals(1, result.failed)
+        assertEquals(WardriveEngine.Import.UNREADABLE, result.notTaken.single().reason)
+        assertTrue("left where it is", File(dir, "locked.json").isFile)
+    }
+
+    @Test
+    fun `a file moved aside is not reported again`() {
+        val (engine, root) = engine()
+        val dir = CableInbox.inboxIn(root).apply { mkdirs() }
+        val bad = File(dir, "exported.json").apply { writeText("{\"type\":\"FeatureCollection\"}") }
+        val inbox = CableInbox(engine)
+        assertEquals(1, inbox.import(root).failed)
+
+        assertTrue("moved out of the reader's sight", inbox.aside(bad))
+
+        val again = inbox.import(root)
+        assertEquals("the folder stops reporting a file that failed once", 0, again.failed)
+        assertEquals(0, again.waiting)
+        assertFalse(File(dir, "exported.json").exists())
+        assertTrue("kept, under a name that says what happened", File(dir, "exported.aside").isFile)
+        assertFalse("already aside, so there is nothing to move", inbox.aside(bad))
+    }
 }

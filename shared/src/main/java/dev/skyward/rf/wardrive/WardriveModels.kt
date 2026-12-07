@@ -48,9 +48,23 @@ data class WardriveSession(
     val loggedMesh: Int = 0,
     /** The phone this drive came from, when it was sent over the peer link. */
     val from: String = "",
+    /**
+     * The format this file was written in.
+     *
+     * A build that adds a field to a drive raises [SCHEMA], so a file carrying a later number can be
+     * refused whole. Without a number it could not: drives are read with `ignoreUnknownKeys`, so a
+     * drive from a newer build would decode looking complete and arrive missing whatever that build
+     * had added to it - worse than a refusal, which at least says so.
+     */
+    val schema: Int = SCHEMA,
 ) {
     val durationMs: Long get() = if (endedAt > 0) (endedAt - startedAt).coerceAtLeast(0) else 0L
     val km: Double get() = distanceM / 1000.0
+
+    companion object {
+        /** The drive format this build writes and reads. Raise it when a drive gains a field. */
+        const val SCHEMA = 1
+    }
 }
 
 /** How many sky entities were captured during a fix. */

@@ -398,7 +398,7 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 ## Verification performed
 
 - `./gradlew :app:assembleDebug` → **BUILD SUCCESSFUL**, `app/build/outputs/apk/debug/app-debug.apk` (≈19 MB).
-- `./gradlew :app:testDebugUnitTest` → **370 tests, 0 failures**:
+- `./gradlew :app:testDebugUnitTest` → **375 tests, 0 failures**:
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
@@ -411,7 +411,9 @@ Basemap tiles are cached on disk, so a drive area works again offline.
     taken is left in the folder and counted, and an empty `incoming` is not reported as drives
     already here just because the mirror holds this phone's own. A drive left in the other cable
     tree is taken as well, one dropped on the tree's root or carried in with a whole copied tree
-    (`SignalIntelGo/SignalIntelGo`) is taken, and a file two roots both name is read once.
+    (`SignalIntelGo/SignalIntelGo`) is taken, and a file two roots both name is read once. A file
+    that cannot be taken is left in place with its reason - unreadable, not a drive, newer build,
+    store refused - and one moved aside is not reported again.
 - `./gradlew :desktop:test` → **40 tests, 0 failures**: the desk's identity, band and session
   export, and the cable import - an export folder pulled twice without duplicating, a folder with
   no sessions, and adb's own device states and failure line.
@@ -882,6 +884,16 @@ drives had all been taken when not one of them had arrived. Both trees are read,
 filled is looked at whatever the grant says: a tree this handset cannot reach - the public one before
 the grant - is passed over, and the card says when All files access is off so a folder it could not
 open is not read as an empty one.
+
+A file that cannot be taken is named for what stopped it, not counted anonymously: **could not be
+read**, **not a drive file**, **written by a newer build**, or **the store refused it** (the write did
+not land). One file is named outright, several are counted by reason. The newer-build case exists
+because every drive carries `"schema"`, and a file whose number is later than this build's is refused
+whole - drives are read with unknown keys ignored, so it would otherwise import looking complete and
+arrive missing whatever the newer build had added. **MOVE ASIDE** renames the files that could not be
+taken to `<name>.aside`, a name no pass reads, so the folder stops reporting a file that failed once
+and will fail on every pass. Nothing is deleted: a drive from a newer build is still on the phone, in
+the folder, under a name that says what became of it.
 
 A drive dropped beside the exported ones instead of into `incoming` is taken as well, and the file
 is left where the copy put it: `wardrives` is this phone's own export, rewritten whenever a drive
