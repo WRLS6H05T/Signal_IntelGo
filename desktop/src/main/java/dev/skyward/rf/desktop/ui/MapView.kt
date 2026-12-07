@@ -373,13 +373,10 @@ fun MapView(
             Modifier.align(Alignment.BottomEnd).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                (if (MapMath.globeBlend(zoom) > 0.5f) "GLOBE" else "MAP") +
-                    " ${String.format("%.1f", zoom)} · ${String.format("%.3f, %.3f", camLat, camLon)}",
-                color = Desk.dim,
-                fontSize = 10.sp,
-                fontFamily = Desk.mono,
-            )
+            // Read through getters: the spin writes the camera every frame, and a read of it
+            // here recomposed the whole view - tiles, canvas node and every button - on every
+            // one of those frames. Behind the getters it reaches this Text and nothing else.
+            CameraReadout(zoom = { zoom }, camLat = { camLat }, camLon = { camLon })
             Spacer(Modifier.width(8.dp))
             // The ball and the plane are one zoom, so the toggle only has to land on the far side of
             // the hand-off; the camera stays where the operator left it either way.
@@ -400,6 +397,26 @@ fun MapView(
             }
         }
     }
+}
+
+/**
+ * The zoom and the centre in the bottom corner, read through getters rather than as values.
+ *
+ * The ball's spin moves the camera's longitude once a frame, and this label is the one thing in
+ * the view that has to follow it in composition. Taken as plain arguments the read
+ * happened in the map's own body, so the whole view recomposed per frame for a corner of text.
+ * The text still changes every frame - the longitude is on it - but nothing else does.
+ */
+@Composable
+private fun CameraReadout(
+    zoom: () -> Double,
+    camLat: () -> Double,
+    camLon: () -> Double,
+) {
+    val z = zoom()
+    val text = (if (MapMath.globeBlend(z) > 0.5f) "GLOBE" else "MAP") +
+        " ${String.format("%.1f", z)} · ${String.format("%.3f, %.3f", camLat(), camLon())}"
+    Text(text, color = Desk.dim, fontSize = 10.sp, fontFamily = Desk.mono)
 }
 
 @Composable

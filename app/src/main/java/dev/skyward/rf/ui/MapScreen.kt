@@ -1807,47 +1807,17 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             // One switch, two directions: on the street map this swings out to the ball, and
             // on the ball it brings the map back. A pinch is not the only way to travel -
             // the globe is a destination, and it needed a door.
-            if (camera.zoom < 4.35) {
-                IconButton(
-                    onClick = { camera.centerOn(camera.lat, camera.lon, 9.0, resumeFollow = false) },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Sky.surface.copy(alpha = 0.95f))
-                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
-                ) {
-                    Text("MAP", color = Sky.cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-                // Speed of the turn, cycled in place: off, slow, fast and round again.
-                IconButton(
-                    onClick = {
-                        c.settingsStore.update { s -> s.copy(globeSpin = (s.globeSpin + 1) % 3) }
-                    },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Sky.surface.copy(alpha = 0.95f))
-                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
-                ) {
-                    Text(
-                        SpinLabels[settings.globeSpin.coerceIn(0, SpinLabels.lastIndex)],
-                        color = if (settings.globeSpin == 0) Sky.textDim else Sky.cyan,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            } else {
-                IconButton(
-                    onClick = { camera.centerOn(camera.lat, camera.lon, 3.0, resumeFollow = false) },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Sky.surface.copy(alpha = 0.95f))
-                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
-                ) {
-                    Text("GLOBE", color = Sky.cyan, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+            //
+            // It is its own composable because it reads the camera's zoom, which the rest of
+            // this screen only reads while drawing: behind this call a pinch reaches no further
+            // than these two buttons instead of recomposing the whole map's overlay.
+            BallSwitch(
+                camera = camera,
+                spin = settings.globeSpin,
+                onCycleSpin = {
+                    c.settingsStore.update { s -> s.copy(globeSpin = (s.globeSpin + 1) % 3) }
+                },
+            )
             IconButton(
                 onClick = {
                     val obs = observer
@@ -1925,6 +1895,63 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     .padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
                 onClose = { selectedCapture = null },
             )
+        }
+    }
+}
+
+/**
+ * The switch that travels between the street map and the ball, and the speed of the turn.
+ *
+ * Separate from the map's own body for one reason: it reads [MapCameraState.zoom] while
+ * composing. Everywhere else the zoom is read in the draw phase, so a pinch - which moves it on
+ * every touch event - repainted a frame and recomposed nothing. Read from inside the map's body,
+ * the same pinch recomposed the whole screen instead: the status stack, the INTEL table, every
+ * card and all of the overlay, once per touch event. Here the read invalidates these two
+ * buttons and nothing else.
+ */
+@Composable
+private fun BallSwitch(
+    camera: MapCameraState,
+    spin: Int,
+    onCycleSpin: () -> Unit,
+) {
+    if (camera.zoom < 4.35) {
+        IconButton(
+            onClick = { camera.centerOn(camera.lat, camera.lon, 9.0, resumeFollow = false) },
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Sky.surface.copy(alpha = 0.95f))
+                .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
+        ) {
+            Text("MAP", color = Sky.cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        // Speed of the turn, cycled in place: off, slow, fast and round again.
+        IconButton(
+            onClick = onCycleSpin,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Sky.surface.copy(alpha = 0.95f))
+                .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
+        ) {
+            Text(
+                SpinLabels[spin.coerceIn(0, SpinLabels.lastIndex)],
+                color = if (spin == 0) Sky.textDim else Sky.cyan,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    } else {
+        IconButton(
+            onClick = { camera.centerOn(camera.lat, camera.lon, 3.0, resumeFollow = false) },
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Sky.surface.copy(alpha = 0.95f))
+                .border(1.dp, Sky.outline, RoundedCornerShape(12.dp)),
+        ) {
+            Text("GLOBE", color = Sky.cyan, fontSize = 8.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -2353,9 +2380,17 @@ private fun TacticalMap(
         // two maps - so at one zoom you are on the flat map and one step further out you are
         // on the globe, each drawn complete and opaque. Hysteresis only keeps a pinch sitting
         // exactly on the boundary from flickering between the two.
-        var globeMode by remember { mutableStateOf(camera.zoom < 4.2) }
-        LaunchedEffect(camera.zoom) {
-            globeMode = if (globeMode) camera.zoom < 4.35 else camera.zoom < 4.05
+        // The zoom is watched in the flow below and read nowhere in composition: keyed on it,
+        // this whole map - the canvas node and every card drawn over it - recomposed on each
+        // touch event of a pinch, which is the cost the tile list and the projection were
+        // already pulled out of. The camera opens on the street map (startZoom 11), so the
+        // flow's first emission agrees with the value this starts at, and the hysteresis is
+        // the same either way.
+        var globeMode by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            snapshotFlow { camera.zoom }.collect { z ->
+                globeMode = if (globeMode) z < 4.35 else z < 4.05
+            }
         }
         val globeT = if (globeMode) 1f else 0f
         // The frame clock turns the ball. A still globe this size reads as a drawing, and the
@@ -2977,10 +3012,16 @@ private fun LiveClock(
     }
     val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(showSeconds) {
+        // With the seconds shown, one text change a second is the point of the display. With
+        // them hidden the clock reads the same HH:mm for a whole minute, so the tick lands on
+        // the minute boundary rather than recomposing the corner sixty times for a value that
+        // cannot have changed.
+        val period = if (showSeconds) 1_000L else 60_000L
         while (true) {
             now = System.currentTimeMillis()
-            delay(1_000L)
+            // Aim at the next boundary, so the tick does not drift a few ms per second.
+            delay(period - now % period + 20L)
         }
     }
 
