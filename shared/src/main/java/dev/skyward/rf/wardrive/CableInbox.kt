@@ -79,11 +79,11 @@ class CableInbox(
         val failed: Int = 0,
         val mirrored: Int = 0,
         /**
-         * Files the sweep read outside the cable trees.
+         * Files read outside the app's own trees.
          *
-         * The trees are where a drive is meant to be left. The sweep is everywhere else a copy
-         * lands - the top of the phone's storage, `Download`, a stick on the port - and it takes the
-         * ones that are drives and ignores the rest, so a JSON export is not a complaint.
+         * The trees are where a drive is meant to be left; these are everywhere else a copy lands,
+         * and the ones that are drives are taken while the rest are ignored, so a JSON export is not
+         * a complaint. Nothing there is renamed: a folder this app does not own is read, not tidied.
          */
         val swept: Int = 0,
         /** The files [failed] counts, each with the reason the card prints. */
@@ -121,8 +121,11 @@ class CableInbox(
      * A tree that cannot be made at all - the public one before the grant, a path blocked by a file
      * - is passed over and the next one tried. Only when none of them answers is the handset
      * reported as having nowhere for a cable to put a drive.
+     *
+     * [places] are every other spot a copy lands - a volume's top, its `Download`, a `SignalIntelGo`
+     * tree inside one. They are read for drives and never written to.
      */
-    fun import(roots: List<File?>, sweeps: List<File?> = emptyList()): Result {
+    fun import(roots: List<File?>, places: List<File?> = emptyList()): Result {
         val trees = roots.filterNotNull().distinctBy { it.absolutePath }
         if (trees.isEmpty()) return Result(folder = false)
         var reachable = 0
@@ -163,26 +166,29 @@ class CableInbox(
             for (file in reachableFiles) {
                 if (!seen.add(key(file))) continue
                 val text = read(file)
-                val id = text?.let { wardrive.sessionIdIn(it) }
+                if (text == null) {
+                    // Opened and could not be read: counted against the folder rather than skipped,
+                    // so a locked or half-copied file is not a silent nothing.
+                    found++
+                    failed++
+                    notTaken += NotTaken(file, WardriveEngine.Import.UNREADABLE)
+                    continue
+                }
+                val id = wardrive.sessionIdIn(text)
                 // `wardrives` is this phone's own export, so a drive of ours there is read where it
-                // is: the app rewrites those files itself, and one it renamed would come straight
-                // back on the next export. Everything else is a delivery - including a drive put
-                // beside the exported ones, which is where a person copying one off another
-                // handset actually puts it, and which used to be counted as this phone's own
-                // whether it was or not.
-                if (file.parentFile?.name == DRIVES && id != null && id in ours) {
+                // is rather than renamed: the app rewrites those files itself, and one it renamed
+                // would come straight back on the next export. Everything else is a delivery -
+                // including a drive put beside the exported ones, which is where a person copying
+                // one off another handset actually puts it.
+                if (id != null && id in ours && file.parentFile?.name == DRIVES) {
                     mirrored++
-                    if (text != null &&
-                        wardrive.importSession(text, from = FROM) == WardriveEngine.Import.TAKEN
-                    ) {
+                    if (wardrive.importSession(text, from = FROM) == WardriveEngine.Import.TAKEN) {
                         taken++
                     }
                     continue
                 }
                 found++
-                val answer = text?.let { wardrive.importSession(it, from = FROM) }
-                    ?: WardriveEngine.Import.UNREADABLE
-                when (answer) {
+                when (val answer = wardrive.importSession(text, from = FROM)) {
                     // Dealt with: renamed so a later pass does not read it again. A drive already
                     // held counts - it is here, and a file still named as a drive would be read
                     // for ever.
@@ -211,29 +217,20 @@ class CableInbox(
                 listed = dir.isDirectory && unlisted.none { it.absolutePath == dir.absolutePath },
             )
         }
-        // Everything the cable left that is not in a tree. The trees are where a drive is meant to
-        // go; a copy dragged onto the phone, pulled into `Download` or carried on a stick is not,
-        // and a reader that named only those folders reported "nothing waiting" - and the phone's
-        // own drives beside it - with the drives sitting one folder away. Only files that read as
-        // drives are touched here: a GeoJSON export or a settings file met on the way is left alone
-        // and is not counted as a refusal, because this sweep covers the whole phone and every JSON
-        // on it would otherwise become a complaint on the card.
+        // Everything a cable left outside the app's own trees. Those trees are where a drive is
+        // meant to go; a copy dragged onto the phone, pulled into `Download` or carried on a stick
+        // is not, and a reader that named only those folders answered "nothing waiting" - with the
+        // other device's drive one folder away. Nothing here is renamed or written: a folder this
+        // app does not own is read for a drive and left as it was found, and a file that is not a
+        // drive is not a refusal either, because this reaches every JSON the phone kept.
         var swept = 0
-        for (place in sweeps.filterNotNull().distinctBy { it.absolutePath }) {
-            if (!place.isDirectory) continue
-            for (file in walk(place, SWEEP, ArrayList())) {
+        for (place in places.filterNotNull().distinctBy { it.absolutePath }) {
+            for (file in landed(place)) {
                 if (!seen.add(key(file))) continue
                 swept++
                 val text = read(file) ?: continue
-                when (wardrive.importSession(text, from = FROM)) {
-                    WardriveEngine.Import.TAKEN -> {
-                        taken++
-                        dealt(file)
-                    }
-                    // Already here: nothing is taken from it, and the file is left where its owner
-                    // put it - this is not the app's folder to rename things in.
-                    WardriveEngine.Import.HELD -> kept++
-                    else -> {}
+                if (wardrive.importSession(text, from = FROM) == WardriveEngine.Import.TAKEN) {
+                    taken++
                 }
             }
         }
@@ -265,6 +262,19 @@ class CableInbox(
     fun aside(file: File): Boolean =
         runCatching { file.renameTo(File(file.parentFile, file.nameWithoutExtension + ASIDE)) }
             .getOrDefault(false)
+
+    /**
+     * Every drive file [place] holds: the folder shallowly, and a `SignalIntelGo` tree in it.
+     *
+     * A copy lands loose or in the tree's own shape, and the second sits one folder deeper than a
+     * shallow walk reaches - `Documents/SignalIntelGo/incoming/...` is four levels below the volume
+     * - so a place that holds a tree is walked the tree's own way.
+     */
+    private fun landed(place: File): List<File> {
+        if (!place.isDirectory) return emptyList()
+        val unlisted = ArrayList<File>()
+        return walk(place, SWEEP, unlisted) + walk(File(place, TREE), DEPTH, unlisted)
+    }
 
     /** What one file is on disk, so the same drive seen through two roots is counted once. */
     private fun key(file: File): String =

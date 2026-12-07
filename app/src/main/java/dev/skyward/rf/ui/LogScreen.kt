@@ -328,9 +328,9 @@ private fun UsbShareCard(c: Container) {
         trailing = if (settings.usbShareEnabled) "${sessions.size} drives" else "off",
     ) {
         Text(
-            "Recorded drives travel by cable, not by the radio link: every drive recorded here " +
-                    "is written to the folder below as it closes, and a drive left in the incoming " +
-                    "folder, or dropped beside the drives, is taken into this phone's list.",
+            "Drives travel by cable, not by the radio link: each one is written to the folder " +
+                    "below as it closes, and a drive another device left - in those folders, or " +
+                    "anywhere on this phone - is taken into this phone's list.",
             color = Sky.textDim,
             fontSize = 11.sp,
         )
@@ -401,13 +401,10 @@ private fun UsbShareCard(c: Container) {
                     // now, so the folder the desk filled is looked at whatever the grant says.
                     val hint = if (allowed) "" else
                         " · All files access is off, so drives left in Documents/SignalIntelGo are not seen"
-                    // What the sweep read outside those folders, so "nothing waiting" is a
-                    // report about the whole phone and not only about the two paths above.
-                    val sweptHint = if (taken.swept > 0) {
-                        " · swept ${taken.swept} file(s) elsewhere on the phone"
-                    } else {
-                        ""
-                    }
+                    // Files the search read outside those folders, so "nothing waiting" is a
+                    // report about the whole phone and not only about the paths above.
+                    val sweptHint =
+                        if (taken.swept > 0) " · swept ${taken.swept} file(s) elsewhere" else ""
                     // A file that was not taken is named for what stopped it, not just counted:
                     // an unreadable file, one that is not a drive, one from a newer build and a
                     // write the store refused need four different things from the operator.
@@ -418,7 +415,7 @@ private fun UsbShareCard(c: Container) {
                         taken.taken > 0 && taken.failed > 0 ->
                             "${taken.taken} drive(s) taken · ${taken.failed} file(s) not taken · " +
                                 whyNotTaken(taken.notTaken) + hint
-                        taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint$sweptHint"
+                        taken.taken > 0 -> "${taken.taken} drive(s) taken from the cable$hint"
                         taken.failed > 0 ->
                             "${taken.failed} file(s) in the cable folder were not taken · left there · " +
                                 whyNotTaken(taken.notTaken) + hint

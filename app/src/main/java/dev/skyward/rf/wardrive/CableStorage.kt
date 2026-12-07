@@ -27,11 +27,11 @@ import java.io.File
  * and newer, the plain storage permission below that. Until the grant is given the app keeps using
  * its own folder exactly as before, so a handset that has never shared anything is unaffected.
  *
- * [root] is the one tree this phone writes, and [roots] is every tree it reads. They are not the
- * same list on purpose: the grant picks which tree is written and can be given at any time, and the
- * drives that arrived in the other one before it did are still sitting there. A reader that asked
- * only for [root] therefore stopped looking at the folder the other device had filled - see
- * [CableInbox.import], which takes them all.
+ * [root] is the one tree this phone writes, [roots] the trees it owns and reads, and [places] the
+ * spots on every volume a copy can land in instead. They are not one list on purpose: the grant picks
+ * which tree is written and can be given at any time, and the drives that arrived in the other one
+ * before it did are still sitting there - see [CableInbox.import], which takes all of them and writes
+ * to none of the places.
  *
  * The card, the export, the import and the startup pass all get their folders from here, or they
  * end up naming a path nothing writes to.
@@ -57,36 +57,31 @@ object CableStorage {
      */
     fun roots(context: Context): List<File> = buildList {
         root(context)?.let { add(it) }
-        addAll(shared(context))
+        add(publicRoot())
         privateRoot(context)?.let { add(it) }
     }.distinctBy { it.absolutePath }
 
+    /** Every delivery folder the app reads, in the order it reads them. */
+    fun inboxes(context: Context): List<File> = roots(context).map { CableInbox.inboxIn(it) }
+
     /**
-     * Every tree a transfer can leave a drive in, over every volume the phone can see.
+     * Every place a copy of a cable tree lands, on every volume the phone can see.
      *
-     * [publicRoot] is the one the app names and the desk pushes into. The rest are where a copy
-     * actually lands: a person who drags the other handset's `SignalIntelGo` folder onto the phone
-     * drops it at the top of its storage - that is the folder a computer shows, not `Documents` -
-     * and a drive copied onto a card or a stick on the USB port is on that volume, not this one.
-     * Neither was read by anything, which is what "the cable never takes them" looked like from the
-     * card: every path it named was somewhere else.
-     *
-     * Only folders that are actually there are offered - nothing is made on a volume this phone
-     * does not own, and a folder no host has written to holds no drive - so a handset with no card
-     * and no stick names exactly the folders it always did.
+     * The top of a volume - the folder a computer shows first, and what a drag-and-drop drops into -
+     * its `Documents` and its `Download`. Read for a drive the app did not put there, and never
+     * written to: a folder that is not this app's is looked at, not tidied. Only folders that exist
+     * are offered, so a handset with no card and no stick looks exactly where it did before.
      */
-    private fun shared(context: Context): List<File> = buildList {
-        add(publicRoot())
-        for (volume in volumes(context)) {
-            for (tree in listOf(
-                File(volume, CableInbox.TREE),
-                File(File(volume, Environment.DIRECTORY_DOCUMENTS), CableInbox.TREE),
-                File(File(volume, Environment.DIRECTORY_DOWNLOADS), CableInbox.TREE),
-            )) {
-                if (tree.isDirectory) add(tree)
-            }
+    fun places(context: Context): List<File> = volumes(context)
+        .flatMap { volume ->
+            listOf(
+                volume,
+                File(volume, Environment.DIRECTORY_DOCUMENTS),
+                File(volume, Environment.DIRECTORY_DOWNLOADS),
+            )
         }
-    }
+        .filter { it.isDirectory }
+        .distinctBy { it.absolutePath }
 
     /**
      * The root of every volume this app can reach: internal storage, a card, a stick on the USB port.
@@ -107,26 +102,6 @@ object CableStorage {
         }
         return out.toList()
     }
-
-    /** Every delivery folder the app reads, in the order it reads them. */
-    fun inboxes(context: Context): List<File> = roots(context).map { CableInbox.inboxIn(it) }
-
-    /**
-     * Places to look for a drive that is not in a cable tree.
-     *
-     * The trees are where a drive is meant to be left. This is everywhere else a copy lands: the
-     * top of the phone's storage - the folder a computer shows first, and what a drag-and-drop
-     * drops into - `Download`, where a pull or a share puts a file, and `Documents` itself. It is a
-     * sweep rather than a list of trees because the operator has no way to know where the phone's
-     * file manager put the file, and the drive is the same drive wherever it sits.
-     */
-    fun sweeps(context: Context): List<File> = buildList {
-        for (volume in volumes(context)) {
-            add(volume)
-            add(File(volume, Environment.DIRECTORY_DOWNLOADS))
-            add(File(volume, Environment.DIRECTORY_DOCUMENTS))
-        }
-    }.filter { it.isDirectory }.distinctBy { it.absolutePath }
 
     /** Where a drive for this phone is left, inside the tree being written. */
     fun inbox(context: Context): File? = root(context)?.let { CableInbox.inboxIn(it) }

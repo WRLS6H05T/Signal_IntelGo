@@ -423,25 +423,46 @@ class CableInboxTest {
     }
 
     @Test
-    fun `a drive outside the cable trees is found by the sweep`() {
+    fun `a drive outside the app's trees is taken and its file left where it was`() {
         val (engine, root) = engine()
         // Where a pull, a share or a drag onto the phone actually leaves a file: not in a tree the
-        // card names, which is why the button answered with this phone's own drives while the
-        // other device's drive was sitting on the phone.
+        // app owns, which is why the button answered with this phone's own drives while the other
+        // device's drive was sitting on the phone.
         val downloads = File(root.parentFile, "Download").apply { mkdirs() }
-        File(downloads, "session_peer.json").writeText(drive("peer"))
+        val file = File(downloads, "session_peer.json").apply { writeText(drive("peer")) }
+        val inbox = CableInbox(engine)
 
-        val result = CableInbox(engine).import(listOf(root), listOf(downloads))
+        val result = inbox.import(listOf(root), listOf(downloads))
 
         assertEquals(1, result.taken)
         assertEquals(1, engine.sessions.value.size)
         assertEquals(CableInbox.FROM, engine.sessions.value.first().from)
         assertEquals("the tree itself held nothing", 0, result.waiting)
         assertEquals(1, result.swept)
-        assertFalse(
-            "dealt with, so it is not taken again",
-            File(downloads, "session_peer.json").exists(),
-        )
+        assertTrue("not this app's folder to rename things in", file.isFile)
+        assertFalse(File(downloads, "session_peer.imported").exists())
+
+        // Read again on the next pass and nothing new: the file is still there, so the drive is
+        // held rather than taken twice.
+        val again = inbox.import(listOf(root), listOf(downloads))
+        assertEquals(0, again.taken)
+        assertEquals(1, engine.sessions.value.size)
+    }
+
+    @Test
+    fun `a SignalIntelGo tree inside a place is read`() {
+        val (engine, root) = engine()
+        // The other handset's folder dragged into `Download`: its `incoming` sits one folder deeper
+        // than the shallow look reaches, and the tree is read its own way for it.
+        val downloads = File(root.parentFile, "Download").apply { mkdirs() }
+        val inbox = CableInbox.inboxIn(File(downloads, CableInbox.TREE)).apply { mkdirs() }
+        File(inbox, "session_peer.json").writeText(drive("peer"))
+
+        val result = CableInbox(engine).import(listOf(root), listOf(downloads))
+
+        assertEquals(1, result.taken)
+        assertEquals(1, engine.sessions.value.size)
+        assertTrue("left in the folder the cable put it in", File(inbox, "session_peer.json").isFile)
     }
 
     @Test

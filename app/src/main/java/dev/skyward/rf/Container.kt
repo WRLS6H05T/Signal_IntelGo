@@ -132,14 +132,14 @@ class Container(context: Context) {
     fun cableRoots(): List<File> = CableStorage.roots(appContext)
 
     /**
-     * The whole of taking from the cable: the named trees, and the sweep for a drive that
-     * landed somewhere else on the phone.
+     * The whole of taking from the cable: the trees the app owns, and every place a copy can
+     * land outside them.
      *
      * One call so the startup pass and the button cannot drift apart - a drive taken at launch
      * and one taken by the button have to mean the same thing.
      */
     fun takeCable(): CableInbox.Result =
-        cableInbox.import(cableRoots(), CableStorage.sweeps(appContext))
+        cableInbox.import(cableRoots(), CableStorage.places(appContext))
 
     init {
         // Both halves of the cable sit behind one switch. Writing the drive library into shared
