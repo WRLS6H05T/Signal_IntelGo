@@ -146,6 +146,12 @@ data class MapHit(
 private const val DRIVE_DOT_BUDGET = 900
 
 /**
+ * How many of the boards' heard networks get a dot of their own. A sweep can name hundreds, and
+ * the cluster sits around a single fix, so past this the dots only paint over each other.
+ */
+private const val SIGNAL_DOT_BUDGET = 100
+
+/**
  * A camera move asked for from outside, e.g. showing a drive recorded somewhere else.
  *
  * The span travels rather than a zoom, because the zoom that makes a drive fill the view depends
@@ -639,12 +645,22 @@ private fun DrawScope.drawMap(
         if (place(observer.lat, observer.lon, 0.0)) {
             val baseX = pt[0]
             val baseY = pt[1]
-            spots.take(160).forEachIndexed { index, spot ->
-                val angle = index * 2.399963
-                val r = 4.0 + (index % 7) * 1.6
-                val x = baseX + (cos(angle) * r).toFloat()
-                val y = baseY + (sin(angle) * r).toFloat()
-                drawCircle(Color(SignalScale.colorOfDbm(spot.rssi)), radius = 1.6.dp.toPx(), center = Offset(x, y))
+            // A board's sweep carries no position of its own, so its dots are drawn around the fix
+            // that heard them - as a scatter, not as rings. The old layout put every seventh dot at
+            // the same radius, measured in raw pixels: a hundred networks became a bullseye of hard
+            // concentric circles, and on a high-DPI screen, where the dots grew but the spacing did
+            // not, those rings closed into one solid disc - a circle of signal floating over the
+            // map. A sunflower spiral has a continuous radius and the dots' own dp spacing, so the
+            // cluster reads as networks, strongest nearest the pin, and each dot stays its own mark.
+            val dotR = 1.6.dp.toPx()
+            val gap = dotR * 2.0f
+            spots.sortedByDescending { it.rssi }.take(SIGNAL_DOT_BUDGET).forEachIndexed { index, spot ->
+                val step = (index + 1).toDouble()
+                val ring = (gap * Math.sqrt(step)).toFloat()
+                val angle = step * 2.399963
+                val x = baseX + (cos(angle) * ring).toFloat()
+                val y = baseY + (sin(angle) * ring).toFloat()
+                drawCircle(Color(SignalScale.colorOfDbm(spot.rssi)), radius = dotR, center = Offset(x, y))
                 hits.add(spot.copy(x = x, y = y))
             }
         }
