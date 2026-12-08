@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import java.awt.Dimension
 import java.io.File
+import javax.imageio.ImageIO
 
 /**
  * The desk host.
@@ -63,7 +64,16 @@ fun main() = application {
     ) {
         // The panes are laid out in fixed-width columns; below this the globe loses its room and
         // the telemetry panel rides over the map, so the window is not allowed to get smaller.
-        LaunchedEffect(Unit) { window.minimumSize = Dimension(1100, 700) }
+        LaunchedEffect(Unit) {
+            window.minimumSize = Dimension(1100, 700)
+            // The taskbar and the title bar take the app's own mark. A packaged build gets it
+            // from the installer's icon, but a build started from Gradle would otherwise show
+            // the JVM's, which is what "the desk has no icon" looked like.
+            val mark = Thread.currentThread().contextClassLoader
+                ?.getResourceAsStream("icon.png")
+                ?.let { runCatching { ImageIO.read(it) }.getOrNull() }
+            if (mark != null) window.iconImage = mark
+        }
         DeskTheme {
             val cfg by settings.state.collectAsState()
             LaunchedEffect(cfg.peerEnabled) {

@@ -66,6 +66,17 @@ compose.desktop {
             packageName = "SignalIntelGo"
             packageVersion = "1.0.0"
             description = "Signal IntelGo command centre: sensor boards, sweeps and sessions"
+            // The app's own mark in the installer, on the shortcut, in the taskbar and on the
+            // desktop entry. Without it jpackage stamps the Compose default on an otherwise
+            // branded product, which is what "the desk has no icon" looked like. macOS keeps the
+            // default: an .icns cannot be produced here, and a wrong-shaped file fails packaging
+            // rather than falling back to one.
+            windows {
+                iconFile.set(project.file("icons/app.ico"))
+            }
+            linux {
+                iconFile.set(project.file("icons/app.png"))
+            }
         }
     }
 }
