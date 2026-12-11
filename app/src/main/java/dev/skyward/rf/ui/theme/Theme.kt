@@ -75,17 +75,6 @@ object Sky {
 
     /** A MeshCore repeater: infrastructure, so it must not read as another dish on a desk. */
     val meshCore = Color(0xFFA3E635)
-
-    /**
-     * The unit badges on the map: blue, white and red for police, EMS and fire.
-     *
-     * The three have to tell each other apart at a glance over a dark basemap, and none of them
-     * borrows a colour a live layer already uses - the white is the one flat aircraft and
-     * satellite tint, so it is drawn with a dark rim rather than left to shoulder them.
-     */
-    val teamPolice = Color(0xFF4F8EF7)
-    val teamEms = Color(0xFFE2E8F0)
-    val teamFire = Color(0xFFEF4444)
 }
 
 private val scheme = darkColorScheme(

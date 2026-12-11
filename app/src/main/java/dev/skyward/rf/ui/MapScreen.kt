@@ -30,10 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,10 +64,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -166,58 +162,6 @@ data class MapMarker(
     val nx: Double = Geo.lonToNorm(lon),
     val ny: Double = Geo.latToNorm(lat.coerceIn(-85.0, 85.0)),
 )
-
-/**
- * The linked device, as the map draws it: where it is, and which unit it says it is.
- *
- * The position is the fix the other phone sends with every sweep - the same one its own reticle
- * stands on - so a linked pair sees each other on the map. The label is built once here, outside
- * the draw loop, which is the rule every other label on this map follows.
- */
-data class PeerMark(
-    val lat: Double,
-    val lon: Double,
-    /** "police", "ems" or "fire"; blank for a device that has not chosen a unit. */
-    val team: String = "",
-    val label: String = "",
-)
-
-/** The unit keys: lower case and plain, because they travel on the link as they are written. */
-internal const val TEAM_POLICE = "police"
-internal const val TEAM_EMS = "ems"
-internal const val TEAM_FIRE = "fire"
-
-/** The badge colour of a service. A device with no unit takes the link's own cyan. */
-internal fun teamColor(team: String): Color = when (team) {
-    TEAM_POLICE -> Sky.teamPolice
-    TEAM_EMS -> Sky.teamEms
-    TEAM_FIRE -> Sky.teamFire
-    else -> Sky.cyan
-}
-
-/**
- * "P12 · ALPHA": the unit's badge text, from the service, its number and its tag.
- *
- * The service's own prefix is what makes the number readable: "12" alone says nothing about
- * whose unit it is, and the badge beside it can be at the edge of the eye.
- */
-internal fun unitLabel(team: String, unit: String, tag: String): String {
-    val prefix = when (team) {
-        TEAM_POLICE -> "P"
-        TEAM_EMS -> "EMS"
-        TEAM_FIRE -> "F"
-        else -> ""
-    }
-    val digits = unit.filter { it.isDigit() }
-    // The prefix needs a number after it: "P" on its own is not a unit.
-    val head = if (digits.isBlank()) "" else prefix + digits
-    val tail = tag.trim()
-    return when {
-        head.isBlank() -> tail
-        tail.isBlank() -> head
-        else -> "$head \u00b7 $tail"
-    }
-}
 
 /**
  * A logged signal, ready to draw. The colour is parsed once, when the table changes:
@@ -1053,10 +997,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val wd by c.wardrive.state.collectAsState()
     val overlay by c.wardrive.overlay.collectAsState()
     val observer by c.observer.collectAsState()
-    // The linked device: its state drives the PEER and TEAM cards, and its fix puts it on the
-    // map. Read in one place so the map and the cards describe the same snapshot of it.
-    val peer by c.peer.state.collectAsState()
-    val peerFix by c.peer.peerFix.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
     val wifiOn by c.rf.wifiEnabled.collectAsState()
     val bleOn by c.rf.bleEnabled.collectAsState()
@@ -1195,24 +1135,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     }
     val path: List<WardrivePoint> = if (showPath) session?.points.orEmpty() else emptyList()
 
-    // Where the other phone is, as the map draws it. Only while the link is up: a badge left
-    // standing on a street that phone has left reads as a claim about where it is now, and a
-    // device with no fix of its own has no place to be drawn at all.
-    val peerMark = if (peer.connected) {
-        peerFix?.let { fix ->
-            PeerMark(
-                lat = fix.lat,
-                lon = fix.lon,
-                team = peer.peerTeam,
-                // Built here, once: the draw loop must not join strings per frame.
-                label = unitLabel(peer.peerTeam, peer.peerUnit, peer.peerTag)
-                    .ifBlank { peer.peerName.ifBlank { "PEER" } },
-            )
-        }
-    } else {
-        null
-    }
-
     Box(modifier.fillMaxSize().background(Sky.bg)) {
         TacticalMap(
             camera = camera,
@@ -1225,7 +1147,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             path = if (settings.offlineMode) emptyList() else path,
             signals = if (showSignals && !settings.offlineMode) signalDots else emptyList(),
             self = observer,
-            peerMark = peerMark,
             accuracyM = null,
             selectedKey = selected?.key,
             onSelect = {
@@ -1270,6 +1191,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 .zIndex(1f),
         )
 
+        val peer by c.peer.state.collectAsState()
         val usbBoards by c.esp32Usb.state.collectAsState()
         val espNodes by c.esp32.state.collectAsState()
         val hardware = remember(usbBoards, espNodes, sky.mesh) {
@@ -1277,13 +1199,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         }
         var espOpen by remember { mutableStateOf(false) }
         var meshOpen by remember { mutableStateOf(false) }
-        // The unit card opens on a phone that already has a unit, so the number and the tag are
-        // one tap from the map rather than a trip through Setup.
-        var teamOpen by remember { mutableStateOf(settings.peerTeam.isNotBlank()) }
-        // Kept here so a keystroke is not fought by the settings flow: each write stores exactly
-        // what was typed, so the field keeps the text it was given.
-        var unitText by remember { mutableStateOf(settings.peerUnit) }
-        var tagText by remember { mutableStateOf(settings.peerTag) }
         // ---- status stack: top left, PEER then ESP32 then MESH ----
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
@@ -1357,17 +1272,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     if (peer.peerRecording) {
                         Text("peer recording", color = Sky.cyan, fontSize = 9.sp, maxLines = 1)
                     }
-                    // The other device's unit, so a peered pair can name each other: the same
-                    // text the badge on the map carries.
-                    val peerUnitLabel = unitLabel(peer.peerTeam, peer.peerUnit, peer.peerTag)
-                    if (peerUnitLabel.isNotBlank()) {
-                        Text(
-                            "unit " + peerUnitLabel,
-                            color = teamColor(peer.peerTeam),
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                        )
-                    }
                     // The intel the other phone has shared, which is the point of the link.
                     Text(
                         "intel " + peer.peerEntityTotal + " entities",
@@ -1420,94 +1324,6 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                             fontSize = 9.sp,
                             maxLines = 1,
                         )
-                    }
-                }
-            }
-
-            // This phone's unit: police, EMS or fire, with its number and its tag. The link
-            // carries it with every sweep and the other phone draws it as a badge, so this
-            // card is what makes a peered pair findable on each other's map.
-            if (peer.running || settings.peerTeam.isNotBlank()) {
-                StatusCard(
-                    title = "TEAM",
-                    accent = teamColor(settings.peerTeam),
-                    modifier = Modifier.width(StatusCardWidth),
-                    trailing = unitLabel(settings.peerTeam, settings.peerUnit, settings.peerTag)
-                        .ifBlank { "none" },
-                    open = teamOpen,
-                    onToggle = { teamOpen = !teamOpen },
-                ) {
-                    if (teamOpen) {
-                        // Three switches, one chosen at a time; tapping the chosen one clears
-                        // it, so a phone that is not on a unit can say so.
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            for ((role, name) in listOf(
-                                TEAM_POLICE to "POLICE",
-                                TEAM_EMS to "EMS",
-                                TEAM_FIRE to "FIRE",
-                            )) {
-                                val chosen = settings.peerTeam == role
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            if (chosen) teamColor(role).copy(alpha = 0.28f)
-                                            else Sky.outline.copy(alpha = 0.30f),
-                                        )
-                                        .clickable {
-                                            c.settingsStore.update {
-                                                it.copy(peerTeam = if (chosen) "" else role)
-                                            }
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                                ) {
-                                    Text(
-                                        name,
-                                        color = if (chosen) teamColor(role) else Sky.textDim,
-                                        fontSize = 8.5.sp,
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        // A number and a tag, not a stepper: a unit is 7, 12 or 2140, and
-                        // tapping a plus forty times on a dash mount is not how a number is
-                        // chosen.
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = unitText,
-                                onValueChange = { v ->
-                                    val digits = v.filter { ch -> ch.isDigit() }.take(4)
-                                    unitText = digits
-                                    c.settingsStore.update { it.copy(peerUnit = digits) }
-                                },
-                                label = { Text("unit", fontSize = 8.sp) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number,
-                                ),
-                                textStyle = TextStyle(fontSize = 11.sp),
-                                modifier = Modifier.weight(0.8f).height(48.dp),
-                            )
-                            OutlinedTextField(
-                                value = tagText,
-                                onValueChange = { v ->
-                                    val t = v.take(12)
-                                    tagText = t
-                                    c.settingsStore.update { it.copy(peerTag = t) }
-                                },
-                                label = { Text("tag", fontSize = 8.sp) },
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 11.sp),
-                                modifier = Modifier.weight(1.2f).height(48.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -2520,8 +2336,6 @@ private fun TacticalMap(
     path: List<WardrivePoint>,
     signals: List<SignalDot>,
     self: LatLon?,
-    /** The linked device, drawn as its unit badge. Null when no device is linked. */
-    peerMark: PeerMark? = null,
     accuracyM: Float?,
     selectedKey: String?,
     onSelect: (MapMarker?) -> Unit,
@@ -3092,47 +2906,6 @@ private fun TacticalMap(
                     val road = m.layer == Layer.TRAFFIC || m.layer == Layer.WRECK || m.layer == Layer.MEDIC
                     labelPaint.textSize = (if (road) 11.5f else 9.5f) * density
                     drawContext.canvas.nativeCanvas.drawText(m.short, p.x + iconR * 2.2f, p.y - iconR, labelPaint)
-                }
-            }
-
-            // ---- the linked device ----
-            // Where the other phone says it is, drawn as its unit: a shield in the service's
-            // colour with the number and tag beside it. A linked pair that cannot see each
-            // other on the map has a link that only carries counts.
-            val pm = peerMark
-            if (pm != null) {
-                vp.surfaceInto(pm.lat, pm.lon, pa)
-                if (!(cull && pa.front <= 0.02f)) {
-                    val peerAlpha = if (cull) smoothstep(pa.front) else 1f
-                    if (peerAlpha > 0.02f) {
-                        val p = Offset(pa.x, pa.y)
-                        val tint = teamColor(pm.team)
-                        // On the ball the badge shrinks with the reticle for the same reason:
-                        // at street size it would cover a county.
-                        val pr = (if (globeMode) 3.8f else 7f) * density
-                        drawCircle(
-                            color = tint.copy(alpha = 0.16f * peerAlpha),
-                            radius = pr * 2.6f,
-                            center = p,
-                        )
-                        drawCircle(
-                            color = tint.copy(alpha = 0.75f * peerAlpha),
-                            radius = pr * 2.1f,
-                            center = p,
-                            style = ringStroke,
-                        )
-                        drawTeamIcon(p, pr, tint.copy(alpha = peerAlpha), pm.team)
-                        if (pm.label.isNotBlank()) {
-                            labelPaint.color = tint.copy(alpha = peerAlpha).toArgb()
-                            labelPaint.textSize = (if (globeMode) 7.5f else 10.5f) * density
-                            drawContext.canvas.nativeCanvas.drawText(
-                                pm.label,
-                                p.x + pr * 2.6f,
-                                p.y - pr * 0.4f,
-                                labelPaint,
-                            )
-                        }
-                    }
                 }
             }
 

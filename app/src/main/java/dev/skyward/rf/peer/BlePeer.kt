@@ -115,10 +115,6 @@ class BlePeer(private val context: Context) {
         val boardBle: List<PeerProtocol.Device> = emptyList(),
         val boardWifiTotal: Int = 0,
         val boardBleTotal: Int = 0,
-        /** This phone's unit, so the other end can draw it as a badge on its map. */
-        val team: String = "",
-        val unit: String = "",
-        val tag: String = "",
     )
 
     data class State(
@@ -137,10 +133,6 @@ class BlePeer(private val context: Context) {
         val peerCell: Boolean = false,
         /** Whose device the other end says it is; blank for a device with no choice to announce. */
         val peerShare: String = "",
-        /** The other device's unit: service, number and tag, as it announced them. */
-        val peerTeam: String = "",
-        val peerUnit: String = "",
-        val peerTag: String = "",
         val detail: String = "off",
         val sent: Int = 0,
         val received: Int = 0,
@@ -706,9 +698,6 @@ class BlePeer(private val context: Context) {
             peerGps = false,
             peerCell = false,
             peerShare = "",
-            peerTeam = "",
-            peerUnit = "",
-            peerTag = "",
             peerBoardWifi = 0,
             peerBoardBle = 0,
             peerRecording = false,
@@ -749,11 +738,6 @@ class BlePeer(private val context: Context) {
             peerCell = decoded.cellUsed,
             // Blank is a device with no choice to announce; the one already known stands.
             peerShare = decoded.share.ifBlank { _state.value.peerShare },
-            // The unit is taken as sent: a device that clears its unit must stop being drawn
-            // as one, so a blank is the new answer rather than "keep the last badge".
-            peerTeam = decoded.team,
-            peerUnit = decoded.unit,
-            peerTag = decoded.tag,
             peerBoardWifi = if (decoded.boardWifiTotal > 0) decoded.boardWifiTotal else decoded.boardWifi.size,
             peerBoardBle = if (decoded.boardBleTotal > 0) decoded.boardBleTotal else decoded.boardBle.size,
             peerRecording = decoded.recording,
@@ -886,9 +870,6 @@ class BlePeer(private val context: Context) {
             entities = intel.take(ENTITY_ITEMS),
             entityTotal = intel.size,
             share = mine,
-            team = snapshot.team,
-            unit = snapshot.unit,
-            tag = snapshot.tag,
         ) ?: return
         link.offerSweep(message)
     }

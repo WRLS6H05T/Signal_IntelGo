@@ -25,12 +25,6 @@ object PeerSnapshot {
     /** Board intel is the smaller half of a snapshot: the cable holds one board, not a city. */
     private const val BOARD_ITEMS = 10
 
-    /** A unit number longer than this is a typo, not a number. */
-    private const val UNIT_CHARS = 6
-
-    /** The tag is drawn beside the badge, so it stays a short call sign. */
-    private const val TAG_CHARS = 12
-
     /**
      * The snapshot, trimmed until it fits [cap]; null when even the bare message will not.
      *
@@ -59,9 +53,6 @@ object PeerSnapshot {
         entities: List<PeerProtocol.Entity> = emptyList(),
         entityTotal: Int = 0,
         share: String = "",
-        team: String = "",
-        unit: String = "",
-        tag: String = "",
     ): PeerProtocol.Message? {
         var boards = trimAps(boardWifi.take(BOARD_ITEMS))
         var boardsBle = trimDevices(boardBle.take(BOARD_ITEMS))
@@ -97,11 +88,6 @@ object PeerSnapshot {
                 // Carried even when this message ends up holding no intel: the other end compares
                 // choices before it decides whether to offer its own table.
                 share = share,
-                // The unit is a label, not an observation: trimmed last, and never dropped,
-                // because a badge with no number is still the right badge.
-                team = team,
-                unit = unit.take(UNIT_CHARS),
-                tag = tag.take(TAG_CHARS),
             )
             if (PeerProtocol.encode(message).toByteArray(Charsets.UTF_8).size <= cap) return message
             // Least telling first. The board's slice is already available to the other end over

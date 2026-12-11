@@ -453,11 +453,6 @@ class Container(context: Context) {
                 boardBle = boards.ble.map { PeerProtocol.Device(it.id, it.name, it.rssi) },
                 boardWifiTotal = boards.wifiTotal,
                 boardBleTotal = boards.bleTotal,
-                // This phone's unit: the other end draws it as a badge on its map, so the
-                // linked pair can tell each other apart at a glance.
-                team = settingsStore.current.peerTeam,
-                unit = settingsStore.current.peerUnit,
-                tag = settingsStore.current.peerTag,
             )
         }
         // The choice is announced with everything this phone sends, so a device on the other end

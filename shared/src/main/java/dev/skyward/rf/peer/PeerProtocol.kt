@@ -113,16 +113,6 @@ object PeerProtocol {
         /** Entities this phone has logged; [entityTotal] is the table it was sampled from. */
         val entities: List<Entity> = emptyList(),
         val entityTotal: Int = 0,
-        /**
-         * The sender's unit: which service, its number and its tag.
-         *
-         * The other phone draws it as a badge on its map, so a linked pair sees each other as
-         * units instead of two anonymous dots. Blank is a device with no unit chosen, and a
-         * build older than this field says nothing at all - neither is a disagreement.
-         */
-        val team: String = "",
-        val unit: String = "",
-        val tag: String = "",
     )
 
     private val json = Json {

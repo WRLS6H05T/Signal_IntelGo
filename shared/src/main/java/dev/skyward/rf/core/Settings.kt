@@ -152,18 +152,6 @@ data class Settings(
      * share drives, record the same road and forward Watcher commands.
      */
     val peerShareMode: String = "own",
-    /**
-     * The unit this phone belongs to: blank for none, "police", "ems" or "fire".
-     *
-     * A linked device is drawn on the other phone's map as a unit badge, so each end has to say
-     * which service it is on and what to call it. It travels with every snapshot; nothing about
-     * the link itself changes.
-     */
-    val peerTeam: String = "",
-    /** This unit's number, written on the badge: "12" reads as P12. Digits only, blank if unset. */
-    val peerUnit: String = "",
-    /** The tag or call sign written beside the number: "ALPHA", "K9-2". */
-    val peerTag: String = "",
     /** Scan job per board, keyed by the board's id. See ScanPlan: the peer link assigns none. */
     val scanAssign: Map<String, String> = emptyMap(),
     /** WiGLE account API name and token, used only by the CSV upload button. */
