@@ -811,23 +811,6 @@ cellular state, its board and whether it is recording, and how many entities it 
 catches join the map and the globe in the layer they belong to, coloured cyan and labelled
 `shared by the linked phone`, so the card never claims them as this phone's own.
 
-### Units on the map
-
-The linked phone is drawn on the map, at the fix it sends. It is a shield badge in the colour of
-its service, with its unit number and tag beside it, for example `P12 · ALPHA`. The badge is
-drawn only while the link is up and that phone has a fix of its own: a badge left standing on a
-street the phone has left would read as a claim about where it is now.
-
-The service, the number and the tag are picked on the map's **TEAM** card, in the same top-left
-stack as PEER. The card appears while the link is running or a unit is already set. Its three
-toggles - **POLICE**, **EMS** and **FIRE** - take one choice at a time, and a second tap on the
-chosen one clears it. Under the toggles, **unit** takes the number (up to four digits) and
-**tag** the call sign (up to twelve characters). The choice is saved and sent with every
-snapshot, so each phone draws the other as a unit.
-
-A device with no unit chosen is still drawn: a plain cyan badge labelled with its device name.
-An older build on the other end still links, sends no unit, and shows that plain badge.
-
 A board's sweep is the one thing still assigned by hand: in each board's expanded **ESP32** card a
 **SCAN** drop-down picks the band, and **GPS** is a separate switch because it applies to any band.
 The choices follow what the board reports: 5 GHz is only offered on dual-band silicon (an
