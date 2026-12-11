@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/status-in%20development-C0252B?style=flat-square" alt="Status" />
     <img src="https://img.shields.io/badge/version-1.1.212-2C2C2C?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Android%208.0%2B-007ACC?style=flat-square" alt="Platform" />
-    <img src="https://img.shields.io/badge/license-MIT-6E40C9?style=flat-square" alt="License" />
+    <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-6E40C9?style=flat-square" alt="License" />
   </p>
 
   <p>
@@ -308,7 +308,7 @@ its own glyph and switches its layer when clicked.
 ./gradlew :desktop:createDistributable   # a runnable bundle in desktop/build/compose/binaries/main/app
 ```
 
-Building the desk fetches one dependency that is not MIT: the BLE peer link is
+Building the desk fetches one dependency that this licence does not cover: the BLE peer link is
 `org.simpleble:simplejavable`, under BUSL-1.1 - free for non-commercial use, each release
 becoming GPL-3.0 four years after it ships. That licence covers the desk build alone: the
 Android APK, and so the F-Droid listing, links none of it.
@@ -377,6 +377,61 @@ Basemap tiles are cached on disk, so a drive area works again offline.
 
 ---
 
+## First responder edition
+
+The responder card at the top of Setup turns the rig into a team tool. Everything is one switch
+away, and every switch stays visible after a preset is applied.
+
+### Mission presets
+
+| Preset | What it does |
+| --- | --- |
+| **INCIDENT** | Fox hunt and team sync: command router on, peer link on, the Watcher set to a 5-minute intel update |
+| **SAR RECON** | Full 5-colour wardrive: radios and aircraft on, recording started, weak dots kept |
+| **SILENT** | Low-RF and offline: radios, mesh, peer and router off, GPS and cached map only |
+
+Public WiGLE upload is off in all three. A drive stays on the team's own equipment until the
+operator turns the upload on in the card.
+
+### Team tag
+
+A team tag (`MEDIC 1`, `A-12`) and a colour are the badge. The colour is on the card's icon and
+on the mission notification, and the tag rides every peer and router message, so a desk can
+tell whose phone reported a position.
+
+### Encrypted links and the QR key
+
+**GENERATE** makes a 256-bit key on the phone; **NEW KEY** does the same on the desk.
+**SHOW QR** draws the key and team tag as one code. **SCAN QR** opens the camera and loads both
+in one frame. With **Encrypt links** on, every BLE peer packet and every command-router message
+is sealed with AES-256-GCM, and a receiver that holds a key drops unsealed packets. A key that
+is wrong fails the tag instead of delivering damaged data.
+
+The key is stored in the app's settings file on the phone. **PURGE MISSION DATA** is the wipe.
+
+### Command router
+
+Set a broker (`tcp://192.168.1.10:1883` on the vehicle or command router) and a topic prefix
+(`signalintel/v1`). The phone publishes its position every ten seconds, each watch hit once a
+minute and the active fox target, under `prefix/TEAM`. The desk's Setup has the same card: it
+subscribes, draws the same key as a QR, and lists the team, the hits and the fox targets.
+
+When the Wi-Fi link is gone the BLE peer link still carries the phone's fix, so a team that
+drives out of coverage does not disappear.
+
+### Blue force and targets
+
+Agency equipment - Axon body cameras, TASERs, patrol-car routers and radio access points - is
+labelled **BLUE FORCE**. Flock plate readers and Bluetooth trackers are **TARGETS**. The
+responder card counts both, and the Watcher reads them in that order. The classification is a
+label for the operator, not a claim about the owner of a radio.
+
+### Purge
+
+**PURGE MISSION DATA** stops the router, the peer link and the drive, then removes the drives,
+the signal log, the logged entities, shared team intel, WiGLE downloads, SDR captures and the
+mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
+
 ## Known limits
 
 - Remote ID parsing is best-effort: some broadcasters rotate payloads across advertisements,
@@ -390,7 +445,8 @@ Basemap tiles are cached on disk, so a drive area works again offline.
   role and hop count, but are not pinned anywhere, because this phone's fix is not theirs.
 - The MeshCore feed reads only node adverts. Positions in `neighbors` messages are relative
   signal reports, not coordinates, so they add hops rather than placement.
-- Recording stops when the app is stopped (no foreground service yet), so the screen must stay on.
+- Recording stops when the app is stopped unless **Keep running** is armed in Setup. The mission service then holds GPS, logging, the peer link and the Watcher while the screen is off, at the cost of an ongoing notification.
+- The responder split (blue force against targets) is a label on a watch hit, not proof of who owns a radio. A hit is still a lead.
 - `api.adsb.lol`, OpenSky and OSM tiles are community services — respect their rate limits.
 
 ---
@@ -559,8 +615,8 @@ point `fdroid/config.yml` at it - the fingerprint changes, so every user removes
 
 `fdroid/` holds the sources (config, `metadata/dev.skyward.rf.yml`, the keystore); `fdroid/repo/` is
 generated by `fdroid update` and ignored by git. The listing names the licence the repository
-actually carries - MIT, in `LICENSE` - because a listing that states something about the code that
-the code does not say is the one line F-Droid will not publish.
+actually carries - GPL-3.0-or-later, in `LICENSE` - because a listing that states something about
+the code that the code does not say is the one line F-Droid will not publish.
 
 ### Listing it on f-droid.org
 
@@ -1098,7 +1154,16 @@ or replaced over the cable.
 
 ## License
 
-MIT. The full terms, including the copyright line, are in [LICENSE](LICENSE).
+GPL-3.0-or-later. Copyright (c) 2026 WRLS6H05T. The full terms are in [LICENSE](LICENSE).
+
+What that means in practice: you may read, change, build and run this code, and you may pass it on.
+If you pass on a changed version, it has to carry this same licence and its source, so no copy of
+this work can be taken closed. The licence gives no warranty and no permission to use the author's
+name as a mark of the changed product.
+
+One dependency is outside it: the desk's BLE peer link, `org.simpleble:simplejavable`, is under
+BUSL-1.1 as noted above, and its own terms govern the desktop build. The Android app links none of
+it.
 
 
 ---

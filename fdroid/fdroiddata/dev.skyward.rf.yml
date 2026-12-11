@@ -27,7 +27,7 @@
 # moment: `git rev-list --count HEAD` gives versionName 1.1.<count> and versionCode count + 1, and
 # it has to be a commit whose APK the fdroiddata builder can reproduce.
 
-License: MIT
+License: GPL-3.0-or-later
 AuthorName: WRLS6H05T
 WebSite: https://github.com/WRLS6H05T/Signal_IntelGo
 SourceCode: https://github.com/WRLS6H05T/Signal_IntelGo

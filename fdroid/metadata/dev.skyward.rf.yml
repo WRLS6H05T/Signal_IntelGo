@@ -15,7 +15,7 @@
 # APK's own label does not survive the extraction, so without this line the index carries no name
 # and the client lists the app as its package name.
 Name: Signal_IntelGo
-License: MIT
+License: GPL-3.0-or-later
 Categories:
   - Navigation
   - Security
