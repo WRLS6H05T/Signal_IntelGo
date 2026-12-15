@@ -18,7 +18,7 @@
 # modes below are None.
 #
 # The entry below names a release that exists and that the repository's own F-Droid repo serves:
-# versionCode 240, versionName 1.1.239, app-debug.apk, 20532301 bytes, sha256 bbf8e2e6...
+# versionCode 264, versionName 1.1.263, app-debug.apk, 20557593 bytes, sha256 e7875e38...
 #
 # It cannot name the commit that carries this file, and that is not an oversight. CI builds and
 # publishes an APK for every commit on main, so the commit that edits this recipe becomes the next
@@ -59,15 +59,15 @@ RepoType: git
 Repo: https://github.com/WRLS6H05T/Signal_IntelGo.git
 
 Builds:
-  - versionName: 1.1.239
-    versionCode: 240
-    commit: 03b4da8e8349
+  - versionName: 1.1.263
+    versionCode: 264
+    commit: e32622ca35307cf28bc3432a31373e2df7c47bac
     gradle:
       - assembleRelease
 
 UpdateCheckMode: None
-CurrentVersion: 1.1.239
-CurrentVersionCode: 240
+CurrentVersion: 1.1.263
+CurrentVersionCode: 264
 
 # For the reviewer, and for whoever submits this:
 #
