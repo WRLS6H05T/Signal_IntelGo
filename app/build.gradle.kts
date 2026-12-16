@@ -23,17 +23,20 @@ val stableKeystoreFile = rootProject.file(
 val hasStableKeystore = stableKeystoreFile.exists()
 
 /**
- * Commits reachable from HEAD, used as the build number.
+ * Commits reachable from HEAD, used as versionCode.
  *
- * Every build then carries a version Android will install over the previous one, and a build
- * on the phone can be matched to a commit on GitHub: the same number appears in the APK, in
- * the release name and in Setup -> About. A shallow checkout reports 1, which would hand out
- * a version below the one already installed, so CI fetches the whole history.
+ * Every build then carries a versionCode Android will install over the previous one. A shallow
+ * checkout reports 1, which would hand out a version below the one already installed, so CI
+ * fetches the whole history. The displayed versionName starts at 1.2.0 and is shared with the
+ * desk through the root build script.
  */
 val buildNumber: Int = runCatching {
     providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
         .standardOutput.asText.get().trim().toInt()
 }.getOrDefault(1)
+
+// The release version (1.2.x) is computed once in the root build script and shared with the desk.
+val releaseVersion = rootProject.extra["releaseVersion"] as String
 
 android {
     namespace = "dev.skyward.rf"
@@ -44,7 +47,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 1 + buildNumber
-        versionName = "1.1.$buildNumber"
+        versionName = releaseVersion
         resourceConfigurations += listOf("en")
     }
 

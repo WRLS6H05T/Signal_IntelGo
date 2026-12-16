@@ -6,7 +6,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/status-in%20development-C0252B?style=flat-square" alt="Status" />
-    <img src="https://img.shields.io/badge/version-1.1.212-2C2C2C?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-1.2.0-2C2C2C?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Android%208.0%2B-007ACC?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-6E40C9?style=flat-square" alt="License" />
   </p>
@@ -63,7 +63,7 @@ scale** by how strong the best signal was at each fix.
 
 **Install or update:** [download the latest APK](https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest) - that page always lists the newest build, whose asset is named for its version. It is signed with the same key as every earlier build, so Android installs it over the old one instead of demanding an uninstall.
 
-Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_IntelGo/releases) as the *Assets* of the **Latest build**, not in the file tree: it is rebuilt by CI on every push. Setup -> About shows the installed build (for example `Signal_IntelGo 1.1.11`), and the release notes name the commit it was built from, so the two can be compared.
+Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_IntelGo/releases) as the *Assets* of the **Latest build**, not in the file tree: it is rebuilt by CI on every push. Setup -> About shows the installed build (for example `Signal_IntelGo 1.2.0`), and the release notes name the commit it was built from, so the two can be compared.
 
 ---
 
@@ -273,10 +273,10 @@ the desk.
 
 **Download the desk build:** every push publishes the desk on the same release as the phone, so
 [the latest release](https://github.com/WRLS6H05T/Signal_IntelGo/releases/latest) carries both ends.
-The installer is named for its build - `Signal_IntelGo-Desktop-1.1.<build>-windows.msi`, or
+The installer carries the same version as the APK - `Signal_IntelGo-Desktop-1.2.0-windows.msi`, or
 `...-windows.zip`, the portable bundle, on a run where the MSI could not be built, and
-`Signal_IntelGo-Desktop-1.1.<build>-linux.deb` for Linux. The `<build>` number is the one the APK
-carries, so the two ends of a build are always the same version. The bundle brings its own runtime:
+`Signal_IntelGo-Desktop-1.2.0-linux.deb` for Linux. Both ends of a build always carry the same
+version. The bundle brings its own runtime:
 nothing has to be installed first.
 
 The tabs are the app's own four, with the app's own glyphs. **MAP** is the globe turning under its
@@ -541,8 +541,8 @@ first real handset fix takes over again, and the behaviour is a switch.
 
 ## Installing and updating without a cable or an SD card
 
-Each build is published as its own release with its own file name - `Signal_IntelGo-1.1.57.apk`,
-then `Signal_IntelGo-1.1.58.apk`, and so on. That is deliberate: one fixed file name per build
+Each build is published as its own release with its own file name - `Signal_IntelGo-1.2.0.apk`,
+then `Signal_IntelGo-1.2.1.apk`, and so on. That is deliberate: one fixed file name per build
 means the asset is deleted and re-uploaded on every push, and a download that overlaps a build
 then resumes against a file that no longer exists, which is what leaves the phone stuck on the
 last megabyte of a download it can never open. Take the APK from the newest release on the page
@@ -638,8 +638,8 @@ Two consequences worth knowing before opening it:
   scanner flags them, so rotating them first is the cleaner route - at the cost of one reinstall
   for everyone on the current release.
 
-Each new release needs a new `Builds` entry in that recipe: the version is the commit count rather
-than a tag, so `versionName` is `1.1.<git rev-list --count HEAD>` and `versionCode` is one more.
+Each new release needs a new `Builds` entry in that recipe: the version comes from the commit
+count rather than a tag, so `versionName` is `1.2.<commits after the 1.2.0 anchor>` and `versionCode` is `git rev-list --count HEAD` plus one. Both come from `gradle.properties`.
 
 ## WiGLE
 

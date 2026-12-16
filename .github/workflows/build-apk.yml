@@ -117,7 +117,7 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
 
-      # The asset name carries the build number. Publishing every build under one fixed name -
+      # The asset name carries the release version. Publishing every build under one fixed name -
       # which is what this used to do - deletes and re-uploads that file on every push, and a
       # download overlapping a build then resumes against a different object: the phone shows the
       # last megabyte and hangs on a file it never finishes. A unique name cannot be swapped
@@ -126,10 +126,15 @@ jobs:
         id: apk
         run: |
           BUILD=$(git rev-list --count HEAD)
-          NAME="Signal_IntelGo-1.1.$BUILD.apk"
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
+          NAME="Signal_IntelGo-$VERSION.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "version=1.1.$BUILD" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$((BUILD + 1))" >> "$GITHUB_OUTPUT"
           ls -l "$NAME"
 
@@ -220,7 +225,11 @@ jobs:
         shell: bash
         run: |
           BUILD=$(git rev-list --count HEAD)
-          VERSION="1.1.$BUILD"
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
           SRC=$(ls desktop/build/compose/binaries/main/msi/*.msi 2>/dev/null | head -1 || true)
           if [ -n "$SRC" ]; then
             NAME="Signal_IntelGo-Desktop-$VERSION-windows.msi"
@@ -294,7 +303,11 @@ jobs:
         id: desk
         run: |
           BUILD=$(git rev-list --count HEAD)
-          VERSION="1.1.$BUILD"
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
           SRC=$(ls desktop/build/compose/binaries/main/deb/*.deb 2>/dev/null | head -1 || true)
           if [ -n "$SRC" ]; then
             NAME="Signal_IntelGo-Desktop-$VERSION-linux.deb"

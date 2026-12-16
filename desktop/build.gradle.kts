@@ -14,6 +14,9 @@ plugins {
     id("org.jetbrains.compose")
 }
 
+// The phone, the desk and the release files share one version, computed in the root build script.
+val releaseVersion = rootProject.extra["releaseVersion"] as String
+
 dependencies {
     implementation(project(":shared"))
 
@@ -64,7 +67,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "SignalIntelGo"
-            packageVersion = "1.0.0"
+            packageVersion = releaseVersion
             description = "Signal IntelGo command centre: sensor boards, sweeps and sessions"
             // The app's own mark in the installer, on the shortcut, in the taskbar and on the
             // desktop entry. Without it jpackage stamps the Compose default on an otherwise

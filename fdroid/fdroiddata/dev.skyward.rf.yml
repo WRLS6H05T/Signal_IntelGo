@@ -9,7 +9,7 @@
 #
 # Three values must be current when the request is opened, all read from the commit being listed:
 #
-#   versionName = "1.1.<commit count>"   git rev-list --count HEAD
+#   versionName = "1.2.<commits after the 1.2.0 anchor>"   (see gradle.properties)
 #   versionCode = 1 + <commit count>     (see app/build.gradle.kts)
 #   commit      = git rev-parse HEAD
 #
@@ -24,7 +24,7 @@
 # publishes an APK for every commit on main, so the commit that edits this recipe becomes the next
 # release the moment it is pushed - the entry would be one build behind however often it is
 # refreshed. Whoever opens the merge request should therefore take the newest release at that
-# moment: `git rev-list --count HEAD` gives versionName 1.1.<count> and versionCode count + 1, and
+# moment: the release page names versionName 1.2.<patch> and versionCode is `git rev-list --count HEAD` plus one, and
 # it has to be a commit whose APK the fdroiddata builder can reproduce.
 
 License: GPL-3.0-or-later
