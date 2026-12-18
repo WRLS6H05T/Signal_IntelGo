@@ -1239,6 +1239,42 @@ private fun MeshConfig(c: Container, settings: Settings, transfer: WadaTransfer)
         }
 
         Spacer(Modifier.height(8.dp))
+        // The direct companion link: the radio on Wi-Fi answers the MeshCore companion protocol
+        // on port 5000 and sends its contacts, which become nodes on the mesh layer.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("WADAMESH RADIO (MESHCORE)", color = Sky.text, fontSize = 11.sp)
+                Text(
+                    "Link the radio on Wi-Fi port 5000 and show its nodes",
+                    color = Sky.textDim,
+                    fontSize = 10.sp,
+                )
+            }
+            Switch(
+                checked = settings.wadaLinkEnabled,
+                onCheckedChange = { on ->
+                    c.settingsStore.update { it.copy(wadaHost = wadaHost, wadaLinkEnabled = on) }
+                    c.mesh.stop()
+                    c.mesh.start()
+                },
+            )
+        }
+        val wadaPhase by c.mesh.wadaStatus.collectAsState()
+        Text(
+            "Use the address from the device's Wi-Fi page (same address as Transfer, above). " +
+                (wadaPhase.detail.ifBlank { "" }),
+            color = if (wadaPhase.ok == false) Sky.danger else Sky.textDim,
+            fontSize = 9.sp,
+        )
+        if (settings.wadaLinkEnabled) {
+            SmallAction("RECONNECT RADIO", Sky.meshCore) {
+                c.settingsStore.update { it.copy(wadaHost = wadaHost) }
+                c.mesh.stop()
+                c.mesh.start()
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
         // The observer bridge is a different thing: hex adverts relayed by other people's
         // bridges, which is where the repeaters on the map and globe come from.
         var coreBroker by remember(settings.meshCoreBroker) { mutableStateOf(settings.meshCoreBroker) }

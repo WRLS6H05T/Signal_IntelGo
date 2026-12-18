@@ -4,6 +4,7 @@ import dev.skyward.rf.core.FeedStatus
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.meshcore.MeshCore
+import dev.skyward.rf.meshcore.MeshCoreCompanion
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
@@ -54,16 +55,20 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
     // over a MeshCore feed that was still live - so the HUD could not be believed either way.
     private val _mqttStatus = MutableStateFlow(FeedStatus(null, "idle", 0L, 0))
     private val _coreStatus = MutableStateFlow(FeedStatus(null, "idle", 0L, 0))
+    private val _wadaStatus = MutableStateFlow(FeedStatus(null, "radio off", 0L, 0))
     val mqttStatus: StateFlow<FeedStatus> = _mqttStatus
     val coreStatus: StateFlow<FeedStatus> = _coreStatus
+    val wadaStatus: StateFlow<FeedStatus> = _wadaStatus
 
     // What actually arrived, not what was subscribed to. A clean session is discarded by the
     // broker whenever the link drops, so "connected" and "delivering" are two different facts,
     // and the second is the one worth putting on screen.
     private val mqttMessages = AtomicLong()
     private val coreMessages = AtomicLong()
+    private val wadaMessages = AtomicLong()
     private val lastMqttMessageAt = AtomicLong(0L)
     private val lastCoreMessageAt = AtomicLong(0L)
+    private val lastWadaMessageAt = AtomicLong(0L)
 
     @Volatile
     private var client: MqttClient? = null
@@ -72,7 +77,12 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
     @Volatile
     private var coreClient: MqttClient? = null
 
-    fun isRunning(): Boolean = client?.isConnected == true || coreClient?.isConnected == true
+    /** Direct link to a WADAMESH companion radio over Wi-Fi (TCP 5000). */
+    @Volatile
+    private var wadaLink: MeshCoreCompanion? = null
+
+    fun isRunning(): Boolean =
+        client?.isConnected == true || coreClient?.isConnected == true || wadaLink?.isConnected() == true
 
     /**
      * Starts both mesh feeds. Meshtastic and MeshCore are separate brokers and separate clients:
@@ -81,6 +91,44 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
     fun start(forceMeshtastic: Boolean = false) {
         startMeshtastic(forceMeshtastic)
         startMeshCore()
+        startWadaLink()
+    }
+
+    /**
+     * The direct radio link: the WADAMESH device answers the companion protocol on TCP 5000 and
+     * sends its contact list. Its own switch owns the link, so it runs beside either MQTT feed.
+     */
+    private fun startWadaLink() {
+        val cfg = settings()
+        if (!cfg.wadaLinkEnabled) {
+            _wadaStatus.value = FeedStatus(null, "OFF radio off", System.currentTimeMillis(), nodes.size)
+            return
+        }
+        if (wadaLink != null) return
+        val host = cfg.wadaHost.trim()
+        if (host.isEmpty()) {
+            _wadaStatus.value =
+                FeedStatus(false, "NO-ADDR set the WADAMESH address in Setup", System.currentTimeMillis(), nodes.size)
+            return
+        }
+        val link = MeshCoreCompanion(
+            onAdvert = { advert ->
+                wadaMessages.incrementAndGet()
+                lastWadaMessageAt.set(System.currentTimeMillis())
+                runCatching { ingestCoreAdvert(advert, now = System.currentTimeMillis()) }
+            },
+            onStatus = { phase, message ->
+                val now = System.currentTimeMillis()
+                _wadaStatus.value = when (phase) {
+                    MeshCoreCompanion.Phase.CONNECTED -> FeedStatus(true, message, now, nodes.size)
+                    MeshCoreCompanion.Phase.CONNECTING -> FeedStatus(null, message, now, nodes.size)
+                    MeshCoreCompanion.Phase.ERROR -> FeedStatus(false, message, now, nodes.size)
+                    MeshCoreCompanion.Phase.IDLE -> FeedStatus(null, "OFF radio off", now, nodes.size)
+                }
+            },
+        )
+        wadaLink = link
+        link.start(host)
     }
 
     /**
@@ -198,8 +246,11 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
             }
         }
         coreClient = null
+        runCatching { wadaLink?.stop() }
+        wadaLink = null
         _mqttStatus.value = FeedStatus(null, "stopped", System.currentTimeMillis(), nodes.size)
         _coreStatus.value = FeedStatus(null, "stopped", System.currentTimeMillis(), nodes.size)
+        _wadaStatus.value = FeedStatus(null, "OFF radio off", System.currentTimeMillis(), nodes.size)
     }
 
     /**
@@ -216,10 +267,16 @@ class MeshSource(private val settings: () -> dev.skyward.rf.core.Settings) {
             core = _coreStatus.value,
             mqttEnabled = cfg.meshMqttEnabled,
             coreEnabled = cfg.meshCoreEnabled,
-            messages = mqttMessages.get() + coreMessages.get(),
-            lastMessageAt = maxOf(lastMqttMessageAt.get(), lastCoreMessageAt.get()),
+            messages = mqttMessages.get() + coreMessages.get() + wadaMessages.get(),
+            lastMessageAt = maxOf(
+                lastMqttMessageAt.get(),
+                lastCoreMessageAt.get(),
+                lastWadaMessageAt.get(),
+            ),
             nodes = nodes.size,
             now = now,
+            link = _wadaStatus.value,
+            linkEnabled = cfg.wadaLinkEnabled,
         )
     }
 
@@ -548,16 +605,20 @@ fun mergeMeshStatus(
     lastMessageAt: Long,
     nodes: Int,
     now: Long,
+    link: FeedStatus = FeedStatus(null, "idle", 0L, 0),
+    linkEnabled: Boolean = false,
 ): FeedStatus {
-    if (!mqttEnabled && !coreEnabled) {
+    if (!mqttEnabled && !coreEnabled && !linkEnabled) {
         return FeedStatus(false, "mesh feed off", now, nodes)
     }
     val mqttLive = mqttEnabled && mqtt.ok == true
     val coreLive = coreEnabled && core.ok == true
-    val parts = ArrayList<String>(3)
+    val linkLive = linkEnabled && link.ok == true
+    val parts = ArrayList<String>(4)
     if (mqttEnabled) parts += if (mqttLive) "mqtt live" else "mqtt " + mqtt.detail.ifBlank { "down" }
     if (coreEnabled) parts += if (coreLive) "core live" else "core " + core.detail.ifBlank { "down" }
-    if (mqttLive || coreLive) {
+    if (linkEnabled) parts += if (linkLive) "radio live" else "radio " + link.detail.ifBlank { "down" }
+    if (mqttLive || coreLive || linkLive) {
         // The age is what separates "connected" from "working": a feed can hold a socket open
         // and carry nothing for hours.
         val age = if (lastMessageAt <= 0L) null else ((now - lastMessageAt) / 1000L).coerceAtLeast(0L)
@@ -567,5 +628,5 @@ fun mergeMeshStatus(
             else -> "$messages msgs · ${age}s ago"
         }
     }
-    return FeedStatus(mqttLive || coreLive, parts.joinToString(" · "), now, nodes)
+    return FeedStatus(mqttLive || coreLive || linkLive, parts.joinToString(" · "), now, nodes)
 }

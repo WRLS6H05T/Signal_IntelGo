@@ -88,6 +88,26 @@ class MeshStatusTest {
     }
 
     @Test
+    fun `a live radio link alone is a working mesh feed`() {
+        val s = mergeMeshStatus(
+            mqtt = FeedStatus(null, "idle", 0L, 0),
+            core = FeedStatus(null, "idle", 0L, 0),
+            mqttEnabled = false,
+            coreEnabled = false,
+            messages = 4L,
+            lastMessageAt = now - 2_000L,
+            nodes = 12,
+            now = now,
+            link = FeedStatus(true, "radio live · 192.168.1.42", now, 12),
+            linkEnabled = true,
+        )
+
+        assertEquals(true, s.ok)
+        assertTrue(s.detail.contains("radio live"))
+        assertTrue(s.detail.contains("4 msgs"))
+    }
+
+    @Test
     fun `an enabled feed nobody started is reported as down`() {
         val s = merge(mqtt = FeedStatus(null, "stopped", now, 0))
 

@@ -216,9 +216,38 @@ The continent outline is Natural Earth 110m land, simplified to 0.01° and bundl
 | Aircraft | `api.adsb.lol` point query around the observer | Free community feed, no API key. Radius configurable 10–250 nm. |
 | Drones | BLE ASTM F3411 **Remote ID** service data (`0xFFFA`) | Parsed locally: Basic ID, Location/Vector, System (operator position). Also flags Meshtastic advertisers. |
 | Mesh | Meshtastic JSON over MQTT (`ssl://mqtt.meshtastic.org:8883`) + BLE advertisers | Off by default; enable in Setup. Broker/topic/credentials are editable. |
-| MeshCore | Observer MQTT bridge (`meshcore/{IATA}/{device}/packets`) | Off by default, own broker and topic in Setup. Node adverts are decoded from their hex packets: role (repeater / room server / sensor / chat) and advertised position. Only adverts are decoded — nothing is decrypted and app traffic is ignored. |
+| MeshCore | WADAMESH companion radio over Wi-Fi (TCP 5000), observer MQTT bridge (`meshcore/{IATA}/{device}/packets`), and public CoreScope node lists | Off by default, own switch and address in Setup. The direct link reads the radio's contact list (repeaters, room servers, sensors, chat nodes) and its own position. The observer bridge decodes node adverts from hex packets: role and advertised position. Only adverts are decoded — nothing is decrypted and app traffic is ignored. |
 | Wi-Fi | `WifiManager` scan table | BSSID/SSID/RSSI/channel/security. |
 | BLE | `BluetoothLeScanner` (low latency) | Address/name/RSSI, plus Remote ID payloads. |
+
+**WADAMESH direct radio link.** WADAMESH runs the MeshCore companion protocol on Wi-Fi
+port 5000. Setup -> Mesh -> *WADAMESH radio (MeshCore)* takes the address shown on the
+device's Wi-Fi page and links to the radio over TCP. The app sends `APP_START` and
+`GET_CONTACTS` in the serial-style frame (`<` or `>` byte, then a 16-bit little-endian length),
+re-reads the list every minute, and adds each contact and the radio itself to the mesh layer.
+The link needs no MQTT broker and works on the local Wi-Fi only.
+
+**WADAMESH debug words.** The radio status line in Setup starts with one word. The word shows
+the last step the link reached. The mesh card on the map shows the same word while the link is
+not live. When you report a problem, write the word you see.
+
+| Word | What it means |
+| --- | --- |
+| `NO-ADDR` | The address in Setup is empty. Type the Wi-Fi address of the radio. |
+| `BAD-ADDR` | The address cannot be read. Use an IP address or a host name, e.g. `192.168.1.42`. |
+| `CONNECT` | The app is opening the TCP link to the radio on port 5000. |
+| `TCP-FAIL` | The TCP link failed. Check the Wi-Fi, the address and that Wi-Fi companion mode is on. |
+| `ASK` | The link is open. The app sent `APP_START` and `GET_CONTACTS` and waits for the radio. |
+| `FRAME 0xNN` | The radio sent a frame with response code `NN` for the first time. |
+| `SELF` | The app read the radio's own node from `SELF_INFO`. |
+| `LIVE` | The contact list ended. The count shows how many contacts arrived. |
+| `POLL` | The one-minute wait ended. The app asks for the contact list again. |
+| `REFUSED` | The radio answered with an error code. The code is in the line. |
+| `CLOSED` | The radio closed the link after it opened. |
+| `TIMEOUT` | The radio sent nothing for 15 seconds. |
+| `READ-FAIL` | Reading from the link failed. The error text follows the word. |
+| `OFF` | The link is switched off, or the app stopped it. |
+| `RECONNECT RADIO` | Not a status word: this Setup button stops the link and starts it again at once. |
 
 **WADAMESH direct transfer.** The Transfer app on a WADAMESH device serves its files on
 `http://<device>:8765/files` (its web port; some builds listen on 80 or 5000, so an address typed
@@ -370,7 +399,8 @@ flashes a board - that is still `esptool` and `firmware/build.sh`.
    registry exports too.
 4. **Setup** — the top row arranges the screen: **MERGED** (one list, one scroll), **STACKED**
    or **SIDE BY SIDE**; then satellite groups, ADS-B radius, Meshtastic and MeshCore
-   broker/topic, WADAMESH direct transfer (address + session code), basemap (dark or streets,
+   broker/topic, WADAMESH radio link (Wi-Fi address on port 5000) and direct transfer
+   (address + session code), basemap (dark or streets,
    both keyless OSM), weak-dot filter, logging radius, permission status.
 
 Basemap tiles are cached on disk, so a drive area works again offline.

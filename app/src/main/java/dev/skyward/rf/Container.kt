@@ -337,7 +337,7 @@ class Container(context: Context) {
             // though mesh is not on" looked like.
             val s = settingsStore.current
             if (s.tomtomKey.isNotBlank()) add(Layer.TRAFFIC)
-            if (s.meshMqttEnabled || s.meshCoreEnabled) add(Layer.MESH)
+            if (s.meshMqttEnabled || s.meshCoreEnabled || s.wadaLinkEnabled) add(Layer.MESH)
         },
     )
 
@@ -367,7 +367,11 @@ class Container(context: Context) {
                 // Aircraft is polled by the engine, which watches mapLayers itself.
                 else -> Unit
             }
-        } else if (layer == Layer.MESH && !settingsStore.state.value.meshMqttEnabled) {
+        } else if (layer == Layer.MESH &&
+            !settingsStore.state.value.meshMqttEnabled &&
+            !settingsStore.state.value.meshCoreEnabled &&
+            !settingsStore.state.value.wadaLinkEnabled
+        ) {
             // The layer was the only thing holding the broker open. A feed the Setup switch
             // owns keeps running: it was on before this tap and it is on after it.
             mesh.stop()
@@ -953,8 +957,8 @@ internal fun layersAfterSettingsChange(
     after: Settings,
 ): Set<Layer> {
     var out = layers
-    val meshWas = before.meshMqttEnabled || before.meshCoreEnabled
-    val meshNow = after.meshMqttEnabled || after.meshCoreEnabled
+    val meshWas = before.meshMqttEnabled || before.meshCoreEnabled || before.wadaLinkEnabled
+    val meshNow = after.meshMqttEnabled || after.meshCoreEnabled || after.wadaLinkEnabled
     if (meshWas != meshNow) out = if (meshNow) out + Layer.MESH else out - Layer.MESH
     val keyWas = before.tomtomKey.isNotBlank()
     val keyNow = after.tomtomKey.isNotBlank()

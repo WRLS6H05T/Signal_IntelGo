@@ -34,6 +34,13 @@ class MapLayersTest {
     }
 
     @Test
+    fun `the direct WADAMESH radio link alone also opens the mesh layer`() {
+        val on = layersAfterSettingsChange(base, Settings(), Settings(wadaLinkEnabled = true))
+
+        assertTrue(Layer.MESH in on)
+    }
+
+    @Test
     fun `switching the mesh feed off takes its layer away`() {
         val off = layersAfterSettingsChange(
             base + Layer.MESH,
