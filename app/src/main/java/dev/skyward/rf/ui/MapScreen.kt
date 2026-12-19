@@ -88,6 +88,7 @@ import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.scan.Esp32Console
 import dev.skyward.rf.scan.UsbBoards
+import dev.skyward.rf.sky.AircraftMotion
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.LoggedEntity
@@ -161,6 +162,9 @@ data class MapMarker(
     /** Mercator position, computed once: see [Projection.toScreenNorm]. */
     val nx: Double = Geo.lonToNorm(lon),
     val ny: Double = Geo.latToNorm(lat.coerceIn(-85.0, 85.0)),
+    /** Ground speed in knots and the time of the reported fix: aircraft are carried forward between polls. */
+    val speedKt: Double = 0.0,
+    val seenAtMs: Long = 0L,
 )
 
 /**
@@ -610,6 +614,8 @@ fun buildMarkers(
                 // go missing, which is what a layer that "glitches" looks like.
                 headingDeg = a.trackDeg.toFloat().takeIf { it.isFinite() },
                 altM = a.altFt?.let { it * 0.3048 }?.takeIf { d -> d.isFinite() },
+                speedKt = a.groundSpeedKt,
+                seenAtMs = a.seenAtMs,
                 lines = listOf(
                     "Altitude" to (a.altFt?.let { "$it ft" } ?: "—"),
                     "Ground speed" to String.format("%.0f kt", a.groundSpeedKt),
@@ -2402,6 +2408,18 @@ private fun TacticalMap(
     // Paths and scratch buffers for the sphere, allocated once: rebuilding four Paths per
     // frame put a few hundred kilobytes an hour through the collector for no reason.
     val globeInk = remember { GlobeInk() }
+    // Aircraft move every frame from their last reported fix: a twelve-second feed would
+    // otherwise step them across the map in jumps. The clock is read only in the draw phase.
+    val hasMovingAir = markers.any {
+        it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L && it.speedKt > 0.5
+    }
+    var airClockMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(hasMovingAir) {
+        if (!hasMovingAir) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { airClockMs = System.currentTimeMillis() }
+        }
+    }
 
     BoxWithConstraints(modifier) {
         val w = constraints.maxWidth.toFloat()
@@ -2547,8 +2565,19 @@ private fun TacticalMap(
                         val vp = viewProjection(camera, size.width.toFloat(), size.height.toFloat(), globeT)
                         var best: MapMarker? = null
                         var bestDist = 34f * density
+                        val tapNow = System.currentTimeMillis()
                         for (m in latestMarkers) {
-                            val pp = vp.elevated(m.lat, m.lon, m.altM)
+                            val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L && m.speedKt > 0.5) {
+                                AircraftMotion.position(
+                                    m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                                    m.speedKt, m.seenAtMs, tapNow,
+                                )
+                            } else null
+                            val pp = if (moving != null) {
+                                vp.elevated(moving.lat, moving.lon, m.altM)
+                            } else {
+                                vp.elevated(m.lat, m.lon, m.altM)
+                            }
                             if (gt > 0.5f && pp.front < 0.2f) continue
                             // The ball does not draw every layer, so it must not answer a tap
                             // for the ones it leaves out either: an invisible pin taking the
@@ -2604,6 +2633,7 @@ private fun TacticalMap(
         ) {
             try {
             tileVersion // read state so new tiles repaint
+            val airNow = airClockMs // read the plane clock so aircraft redraw every frame
             val proj = Projection(
                 camera.lat,
                 camera.lon,
@@ -2768,6 +2798,12 @@ private fun TacticalMap(
 
             // ---- entities: lifted off the globe by their own altitude ----
             for (m in markers) {
+                val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L && m.speedKt > 0.5) {
+                    AircraftMotion.position(
+                        m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                        m.speedKt, m.seenAtMs, airNow,
+                    )
+                } else null
                 // Aircraft belong to the flat map. They are the densest layer by far, and on the
                 // ball a few hundred airliner triangles are indistinguishable from the logged
                 // rings they sit among - while each still costs a projection and a glyph. The
@@ -2776,7 +2812,11 @@ private fun TacticalMap(
                 // that is not on screen must not answer a tap, and a layer that is skipped
                 // here is a layer that quietly leaves the map when the view is pinched out.
                 if (cull && !drawnOnGlobe(m.layer)) continue
-                vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
+                if (moving != null) {
+                    vp.elevatedInto(moving.lat, moving.lon, m.altM, pa)
+                } else {
+                    vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
+                }
                 // whatever has rotated round the back of the sphere is not drawn
                 if (cull && pa.front <= 0.02f) continue
                 if (pa.x < -80f || pa.y < -80f || pa.x > size.width + 80f || pa.y > size.height + 80f) continue

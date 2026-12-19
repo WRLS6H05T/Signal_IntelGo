@@ -34,7 +34,8 @@ import java.util.concurrent.TimeUnit
  * observer, not a decoration beside the console.
  *
  * Propagation ticks every few seconds because it is local arithmetic; the aircraft feed is asked
- * once a minute because it is somebody else's server and the ring is only 30 miles wide. The mesh
+ * every ten seconds because the ring is only 30 miles wide, and the map carries each fix forward
+ * between polls so the planes glide instead of waiting for the next answer. The mesh
  * brokers stream on their own and are only copied out for drawing; Remote ID arrives from the
  * helper process and expires in seconds.
  */
@@ -98,11 +99,20 @@ class DeskSky(
     private val _state = MutableStateFlow(State(groups = defaultGroups))
     val state: StateFlow<State> = _state
 
+    @Volatile
     private var observer: LatLon? = null
 
     fun setObserver(where: LatLon?) {
+        val moved = observer != where
         observer = where
-        _state.update { it.copy(observer = where, airNote = if (where == null) "no observer yet" else "asking…") }
+        _state.update {
+            it.copy(
+                observer = where,
+                // Planes around a previous place are not a picture of this one.
+                aircraft = if (moved) emptyList() else it.aircraft,
+                airNote = if (where == null) "no observer yet" else "asking…",
+            )
+        }
     }
 
     fun setLayer(layer: String, on: Boolean) {
@@ -147,13 +157,38 @@ class DeskSky(
                 delay(if (positions.size > 5_000) 8_000 else 4_000)
             }
         }
-        // The aircraft feed is a shared community service: one request a minute is plenty for a
-        // 30 mile ring, and it is the reason this loop is not on the same tick as the satellites.
+        // The aircraft feed is a shared community service, so it is polled at the phone's pace
+        // (about ten seconds), not once a minute: a minute left the ring standing still. The loop
+        // wakes every second so a new observer or a layer switched back on is asked at once instead
+        // of waiting out the whole interval.
         scope.launch(Dispatchers.IO) {
+            var lastKey: String? = null
+            var lastFetch = 0L
+            var lastCrew = 0L
             while (isActive) {
+                val now = System.currentTimeMillis()
                 val where = observer
-                if (where != null) {
+                if (!_state.value.airLive) {
+                    if (_state.value.airNote != "feed off" || _state.value.aircraft.isNotEmpty()) {
+                        _state.update { it.copy(aircraft = emptyList(), airNote = "feed off") }
+                    }
+                    lastKey = null
+                    delay(1_000)
+                    continue
+                }
+                if (where == null) {
+                    if (_state.value.airNote != "no observer yet" || _state.value.aircraft.isNotEmpty()) {
+                        _state.update { it.copy(aircraft = emptyList(), airNote = "no observer yet") }
+                    }
+                    lastKey = null
+                    delay(1_000)
+                    continue
+                }
+                val key = "${where.lat},${where.lon}"
+                if (key != lastKey || now - lastFetch >= AIR_POLL_MS) {
                     val result = runCatching { aircraft.fetch(where) }.getOrNull()
+                    lastFetch = System.currentTimeMillis()
+                    lastKey = key
                     _state.update {
                         if (result == null) {
                             it.copy(airNote = "network error")
@@ -165,11 +200,14 @@ class DeskSky(
                         }
                     }
                 }
-                // A crew change is a launch, so the roster is asked on the aircraft's slow tick:
-                // cached on disk for a day, and never turned into a claim when it has not answered.
-                runCatching { issCrew.refreshIfStale() }
-                _state.update { it.copy(crew = issCrew.state.value) }
-                delay(60_000)
+                // A crew change is a launch, so the roster is cached on disk for a day and read
+                // on its own slow clock; it never turns into a claim when it has not answered.
+                if (now - lastCrew >= CREW_POLL_MS) {
+                    runCatching { issCrew.refreshIfStale() }
+                    _state.update { it.copy(crew = issCrew.state.value) }
+                    lastCrew = System.currentTimeMillis()
+                }
+                delay(1_000)
             }
         }
         // The mesh brokers push as they like; this only copies the latest table out for drawing
@@ -202,6 +240,14 @@ class DeskSky(
                 _state.update { it.copy(drones = drones.drones, droneNote = drones.note, droneLive = drones.live) }
             }
         }
+    }
+
+    private companion object {
+        /** Ten seconds between aircraft polls: live enough to look live, light on the feed. */
+        const val AIR_POLL_MS = 10_000L
+
+        /** The crew roster changes at a launch, not every few seconds. */
+        const val CREW_POLL_MS = 60_000L
     }
 
     /** Re-reads the element sets; a cached set younger than six hours is reused without a fetch. */

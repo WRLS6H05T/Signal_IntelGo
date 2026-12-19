@@ -251,6 +251,8 @@ data class AircraftView(
     /** 0..100 rough link budget from distance (1090 MHz free-space path loss). */
     val score: Int,
     val logged: Boolean = false,
+    /** Wall-clock time of the reported fix, so the map can carry it forward between polls. */
+    val seenAtMs: Long = 0L,
 )
 
 data class DroneView(

@@ -88,6 +88,7 @@ class AircraftSource(private val http: OkHttpClient) {
                     FeedStatus(true, "no aircraft in range", System.currentTimeMillis(), 0),
                 )
                 val out = ArrayList<AircraftView>(arr.size)
+                val nowMs = System.currentTimeMillis()
                 for (el in arr) {
                     val o = runCatching { el.jsonObject }.getOrNull() ?: continue
                     val latD = o.num("lat") ?: continue
@@ -98,6 +99,9 @@ class AircraftSource(private val http: OkHttpClient) {
                     // here: a contact in the corner of the square is still outside the ring.
                     if (distanceKm > RANGE_KM) continue
                     val altFt = o.num("alt_baro")?.toInt() ?: o.num("alt_geom")?.toInt()
+                    // The feed says how old its position is; anchoring the fix to that keeps the
+                    // dead-reckoned picture from sitting a few seconds behind the aircraft.
+                    val ageMs = ((o.num("seen_pos") ?: 0.0).coerceAtLeast(0.0) * 1000.0).toLong()
                     out.add(
                         AircraftView(
                             hex = hex,
@@ -114,6 +118,7 @@ class AircraftSource(private val http: OkHttpClient) {
                             category = o.str("category") ?: "",
                             distanceKm = distanceKm,
                             score = Geo.aircraftScore(distanceKm),
+                            seenAtMs = (nowMs - ageMs).coerceAtMost(nowMs),
                         ),
                     )
                 }

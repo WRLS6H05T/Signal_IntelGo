@@ -59,6 +59,7 @@ import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.SatView
+import dev.skyward.rf.sky.AircraftMotion
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.desktop.hardware.BoardState
 import kotlin.math.abs
@@ -248,6 +249,18 @@ fun MapView(
         centred = true
     }
 
+    // Planes are carried forward from their last reported fix on every frame. The feed answers
+    // every ten seconds; redrawing only then left them standing still in between, while a frame
+    // clock lets them glide along their own heading and speed at the map's refresh rate.
+    var airClockMs by remember { mutableStateOf(0L) }
+    val hasMovingAir = layers.aircraft && aircraft.isNotEmpty()
+    LaunchedEffect(hasMovingAir) {
+        if (!hasMovingAir) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { airClockMs = System.currentTimeMillis() }
+        }
+    }
+
     Box(
         modifier
             .background(Color(0xFF070C12))
@@ -344,6 +357,7 @@ fun MapView(
                 rings = rings,
                 tiles = tiles,
                 generation = generation,
+                airNowMs = airClockMs,
                 camLat = camLat,
                 camLon = camLon,
                 zoom = zoom,
@@ -445,6 +459,7 @@ private fun DrawScope.drawMap(
     rings: Array<FloatArray>,
     tiles: TileStore,
     generation: Int,
+    airNowMs: Long,
     camLat: Double,
     camLon: Double,
     zoom: Double,
@@ -701,9 +716,10 @@ private fun DrawScope.drawMap(
     // ---- aircraft ----
     aircraft.forEach { plane ->
         val lift = (ln(1.0 + ((plane.altFt ?: 0) * 0.3048) / 500.0) * 0.022).coerceIn(0.0, 0.30)
-        if (!place(plane.lat, plane.lon, lift)) return@forEach
+        val at_ = AircraftMotion.position(plane, airNowMs)
+        if (!place(at_.lat, at_.lon, lift)) return@forEach
         val at = Offset(pt[0], pt[1])
-        if (t > 0.5f && place(plane.lat, plane.lon, 0.0)) {
+        if (t > 0.5f && place(at_.lat, at_.lon, 0.0)) {
             drawLine(Desk.text.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
         }
         drawCircle(Desk.text, radius = 1.8.dp.toPx(), center = at)
