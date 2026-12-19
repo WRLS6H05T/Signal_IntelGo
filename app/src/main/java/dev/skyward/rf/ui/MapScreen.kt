@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,7 +89,7 @@ import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.scan.Esp32Console
 import dev.skyward.rf.scan.UsbBoards
-import dev.skyward.rf.sky.AircraftMotion
+import dev.skyward.rf.sky.AircraftEase
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.LoggedEntity
@@ -2409,9 +2410,26 @@ private fun TacticalMap(
     // frame put a few hundred kilobytes an hour through the collector for no reason.
     val globeInk = remember { GlobeInk() }
     // Aircraft move every frame from their last reported fix: a twelve-second feed would
-    // otherwise step them across the map in jumps. The clock is read only in the draw phase.
+    // otherwise step them across the map in jumps. A new feed list also starts a short slide
+    // from the drawn spot to the corrected one, so turns and late fixes ease instead of
+    // snapping. The clock is read only in the draw phase.
+    val ease = remember { AircraftEase() }
+    SideEffect {
+        val keys = HashSet<String>()
+        val now = System.currentTimeMillis()
+        for (m in markers) {
+            if (m.layer != Layer.AIRCRAFT) continue
+            val key = m.key.removePrefix("AIR:")
+            keys.add(key)
+            ease.onUpdate(
+                key, m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                m.speedKt, m.seenAtMs, now,
+            )
+        }
+        ease.retain(keys)
+    }
     val hasMovingAir = markers.any {
-        it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L && it.speedKt > 0.5
+        it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L
     }
     var airClockMs by remember { mutableStateOf(0L) }
     LaunchedEffect(hasMovingAir) {
@@ -2567,8 +2585,9 @@ private fun TacticalMap(
                         var bestDist = 34f * density
                         val tapNow = System.currentTimeMillis()
                         for (m in latestMarkers) {
-                            val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L && m.speedKt > 0.5) {
-                                AircraftMotion.position(
+                            val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L) {
+                                ease.position(
+                                    m.key.removePrefix("AIR:"),
                                     m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
                                     m.speedKt, m.seenAtMs, tapNow,
                                 )
@@ -2798,8 +2817,9 @@ private fun TacticalMap(
 
             // ---- entities: lifted off the globe by their own altitude ----
             for (m in markers) {
-                val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L && m.speedKt > 0.5) {
-                    AircraftMotion.position(
+                val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L) {
+                    ease.position(
+                        m.key.removePrefix("AIR:"),
                         m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
                         m.speedKt, m.seenAtMs, airNow,
                     )
@@ -2909,7 +2929,16 @@ private fun TacticalMap(
                 // marker after it, which is how whole layers vanished while earlier ones drew.
                 try {
                     when (m.layer) {
-                        Layer.AIRCRAFT -> drawPlaneArrow(p, m.headingDeg ?: 0f, r, color)
+                        Layer.AIRCRAFT -> drawPlaneArrow(
+                            p,
+                            ease.headingDeg(
+                                m.key.removePrefix("AIR:"),
+                                m.headingDeg?.toDouble() ?: 0.0,
+                                airNow,
+                            ).toFloat(),
+                            r,
+                            color,
+                        )
                         Layer.SATELLITE -> if (isIss(m)) drawStationIcon(p, iconR, color) else drawSatelliteIcon(p, r, color)
                         Layer.CELL -> drawTowerIcon(p, r, color)
                         // One shape for the whole layer: a repeater is a node that repeats, and
