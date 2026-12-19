@@ -1112,11 +1112,14 @@ Setup -> **Data folder** shows the exact path on the phone in front of you.
 ## Sensor firmware
 
 `firmware/SignalSensor` is the sensor firmware for the two mini boards this project targets,
-**ESP32-C3 Mini** and **ESP32-C5 Mini**. One ESP-IDF project, both chips, compiled per target:
+**ESP32-C3 Mini** and **ESP32-C5 Mini**. One ESP-IDF project, both chips, compiled per target.
+The two-chip rig is a C3 host wired to a C5 radio, so the default build makes both images:
 
 ```
-firmware/build.sh          # both images
-firmware/build.sh c3       # one of them
+firmware/build.sh            # the rig: C3 host + C5 radio
+firmware/build.sh c3         # the C3 host image
+firmware/build.sh c5-radio   # the C5 5 GHz radio image
+firmware/build.sh c5         # a standalone C5 (both bands, no host)
 ```
 
 It needs an ESP-IDF checkout on `IDF_PATH` with `export.sh` sourced, so `idf.py` is on `PATH`. The
@@ -1124,8 +1127,9 @@ project uses `firmware/SignalSensor/partitions.csv` - one 3 MB factory app, beca
 GPS do not fit the default 1.2 MB OTA slot and updates arrive over the cable - and
 `idf.py merge-bin` produces the image, which already places the bootloader at the offset the chip
 wants (`0x0` on the C3, `0x2000` on the C5), the partition table at `0x8000` and the application
-at `0x10000`. The script writes `firmware/out/esp32c3.bin`, `esp32c5.bin` and a `firmware.json`
-manifest. `.github/workflows/firmware.yml` does the same in CI and uploads the two images.
+at `0x10000`. The script writes `firmware/out/esp32c3.bin`, `esp32c5-radio.bin` and a
+`firmware.json` manifest (a standalone `c5` build writes `esp32c5.bin`).
+`.github/workflows/firmware.yml` does the same in CI and uploads the rig images.
 
 It was an Arduino sketch, and the port is about the radio: the wrapper only ever scanned the band
 it happened to leave the radio in, so a C5 never reported 5 GHz. Under IDF the band is selected
@@ -1138,7 +1142,8 @@ The app neither bundles nor writes these images: a board arrives already running
 one command puts one on it from a PC:
 
 ```
-esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 firmware/out/esp32c5.bin
+esptool --chip esp32c3 -p /dev/ttyACM0 write-flash 0x0 firmware/out/esp32c3.bin
+esptool --chip esp32c5 -p /dev/ttyACM1 write-flash 0x0 firmware/out/esp32c5-radio.bin
 ```
 
 What the firmware does, on the same wire format the app already decodes:
@@ -1147,13 +1152,19 @@ What the firmware does, on the same wire format the app already decodes:
   every two seconds, with the fix flag only set once the GPS has one;
 - sweeps Wi-Fi and BLE every thirty seconds, printing the lines the app's console
   parser reads (address, RSSI, channel, SSID) so a board's networks join the same tables;
-- on an **ESP32-C5** sweeps **both** Wi-Fi bands: one pass with the radio in 2.4 GHz and one in
-  5 GHz, because a scan only covers the band the radio is currently in. 5 GHz networks arrive
-  with their own channel numbers (36 and up). The advertisement is parked for those two passes,
-  because a 5 GHz scan start is refused while BLE is advertising. A C3 has no 5 GHz radio, so
-  the band code is compiled out and it sweeps 2.4 GHz only, as before;
-- reads NMEA on the GPS pin and prints `APs found:`, `BLE devices:`, `GPS: fix 3D, Sats:`,
-  `HDOP:`, `Lat:`, `Lon:` and `Alt:` in the shapes `Esp32Console` parses.
+- on the **rig**, the **C3 host** sweeps 2.4 GHz Wi-Fi and BLE itself, reads the GPS module and
+  prints both radios' networks under its own fix. The **C5 radio** (`c5-radio`) sweeps only
+  5 GHz, sends one `A <bssid> <rssi> <ch> <ssid>` line per network down the two link wires and
+  heartbeats so the C3's `status` can say whether the wire is alive. A local `scanap` on the C3
+  replaces its own 2.4 GHz rows and keeps the C5's 5 GHz rows, so the listing and `APs found:`
+  carry both; 5 GHz networks arrive with their own channel numbers (36 and up);
+- a standalone **ESP32-C5** (`c5`) sweeps both bands itself: one pass with the radio in 2.4 GHz
+  and one in 5 GHz, because a scan only covers the band the radio is currently in. The
+  advertisement is parked for those two passes, because a 5 GHz scan start is refused while
+  BLE is advertising;
+- reads NMEA on the GPS pin (the C3 host only; the C5 radio reports no GPS) and prints `APs
+  found:`, `BLE devices:`, `GPS: fix 3D, Sats:`, `HDOP:`, `Lat:`, `Lon:` and `Alt:` in the
+  shapes `Esp32Console` parses.
 
 **GPS pin and baud are set from the app.** On the board's console:
 

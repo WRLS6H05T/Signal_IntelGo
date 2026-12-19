@@ -220,6 +220,10 @@ private fun buildHardware(
         // Counts and the fix now come from the board's own console poll, so they are shown
         // as soon as it answers one and stay unknown until then.
         val r = b.reading
+        // The C3 host scans 2.4 GHz and BLE itself and relays the C5's 5 GHz rows over the
+        // wire; the C5 only sweeps 5 GHz. The card shows the silicon when the banner named it,
+        // because the USB product string is the bridge on both boards.
+        val hostC3 = b.silicon.contains("C3", ignoreCase = true)
         val answered = !r.isEmpty || (n != null && n.source != "usb")
         val telemetry = answered
         fun seen(value: Int): String = if (!telemetry) "\u2014" else value.toString()
@@ -239,11 +243,17 @@ private fun buildHardware(
                     (r.link?.let { " \u00b7 C5 link $it" } ?: ""),
                 lines = listOf(
                     "Firmware" to b.version.ifBlank { "\u2014" },
-                    "Chip" to b.chip.ifBlank { String.format("%04x:%04x", b.vendorId, b.productId) },
-                    // On this rig the APs a C3 prints are the second chip's: the C3 image has no
-                    // Wi-Fi radio, so the count is what the C5 found and sent down the wire.
+                    "Chip" to b.silicon.ifBlank {
+                        b.chip.ifBlank { String.format("%04x:%04x", b.vendorId, b.productId) }
+                    },
+                    // On this rig the count is both radios: the C3 host's own 2.4 GHz sweep plus
+                    // the 5 GHz networks the C5 radio sends down the wire.
                     "APs seen" to if (!telemetry) "\u2014" else
-                        (n?.wifiCount ?: 0).toString() + (r.link?.let { " \u00b7 via C5" } ?: ""),
+                        (n?.wifiCount ?: 0).toString() + when {
+                            r.link == null -> ""
+                            hostC3 -> " \u00b7 C3 2.4 + C5 5 GHz"
+                            else -> " \u00b7 C5 link"
+                        },
                     "Sub-GHz" to when (r.subGhz) {
                         true -> "CC1101 \u00b7 ${n?.subGhzHits ?: 0} carriers"
                         false -> "no radio"
@@ -258,6 +268,9 @@ private fun buildHardware(
                     // exactly that rather than as a rig that has simply stopped finding networks.
                     "C5 link" to c5LinkLine(r),
                     "GNSS" to gnss,
+                    // What only the C5 radio contributes: 5 GHz networks in the latest listing.
+                    "5 GHz" to if (!telemetry) "\u2014" else
+                        b.sweep.aps.count { it.channel > 14 }.toString(),
                     // Whether the board has a GPS module at all, which decides whether its
                     // position can be believed or borrowed as the observer.
                     "GPS" to when (r.gps) {
@@ -275,8 +288,10 @@ private fun buildHardware(
                 // that lost its 5 GHz choices because a node lookup missed is exactly the bug
                 // this flag exists to prevent. A 5 GHz row in the listing is the rig's 5 GHz
                 // radio answering - on a C3 that radio is the C5's, arriving over the wire - so
-                // the card offers the band that produced the row.
-                dualBand = (n?.dualBand ?: b.dualBand) || b.sweep.aps.any { it.channel > 14 },
+                // the card offers the band that produced the row. An ok C5 link on a C3 host is
+                // the same rig even before the first 5 GHz row arrives.
+                dualBand = (n?.dualBand ?: b.dualBand) || b.sweep.aps.any { it.channel > 14 } ||
+                    (hostC3 && r.link?.equals("ok", ignoreCase = true) == true),
                 bleCap = n?.hasBle ?: true,
                 // The module being fitted is what the GPS switch is for, so a board that
                 // answered "no fix" but has a receiver still gets the switch: hasGps alone is
@@ -1348,7 +1363,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                         .filter { it.first in PeerLineKeys }
                     val assigned = { h: HwEntry ->
                         settings.scanAssign[h.assignKey].orEmpty()
-                            .ifBlank { ScanPlan.defaultBand(h.dualBand) }
+                            .ifBlank { ScanPlan.defaultBand(h.dualBand, h.bleCap) }
                     }
                     val onAssign = { h: HwEntry, code: String -> assignBand(c, h, code) }
                     when {
@@ -1389,6 +1404,12 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                                                 Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
                                             }
                                         }
+                                        Text(
+                                            "5 GHz radio only",
+                                            color = Sky.textDim,
+                                            fontSize = 8.sp,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
@@ -1973,7 +1994,9 @@ private val StatusCardWidth = 216.dp
  * They are split out so a rig whose C5 holds no USB port can still show it: the C3's card is
  * what carries them, and they are what the right-hand column of the doubled card is made of.
  */
-private val PeerLineKeys = setOf("C5 link", "APs seen", "BLE seen", "Sub-GHz")
+// Only the rows the C5 owns move to its column: the link state and its 5 GHz count. The
+// host's own AP total, BLE count and sub-GHz radio stay on the C3 side.
+private val PeerLineKeys = setOf("C5 link", "5 GHz")
 
 /** C3 left, C5 right: the cable's enumeration order is not the rig's order. */
 private fun chipRank(h: HwEntry): Int = when {

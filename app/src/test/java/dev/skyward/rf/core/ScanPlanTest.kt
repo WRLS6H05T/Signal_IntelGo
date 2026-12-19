@@ -17,20 +17,45 @@ import org.junit.Test
 class ScanPlanTest {
 
     @Test
-    fun `a dual band board is offered the four sweeps it can do`() {
+    fun `a dual band board is offered the five sweeps it can do`() {
         assertEquals(
-            listOf(ScanPlan.BLE, ScanPlan.W24, ScanPlan.DUAL, ScanPlan.DUAL + ScanPlan.BLE_SUFFIX),
+            listOf(
+                ScanPlan.BLE,
+                ScanPlan.W24,
+                ScanPlan.W24 + ScanPlan.BLE_SUFFIX,
+                ScanPlan.DUAL,
+                ScanPlan.DUAL + ScanPlan.BLE_SUFFIX,
+            ),
             ScanPlan.bandOptions(dualBand = true, ble = true),
         )
     }
 
     @Test
     fun `a single band board is never offered 5 GHz`() {
+        // The C3 host does BLE and 2.4 GHz, so it is offered both together as well as apart.
         assertEquals(
-            listOf(ScanPlan.BLE, ScanPlan.W24),
+            listOf(ScanPlan.BLE, ScanPlan.W24, ScanPlan.W24 + ScanPlan.BLE_SUFFIX),
             ScanPlan.bandOptions(dualBand = false, ble = true),
         )
         assertEquals(listOf(ScanPlan.W24), ScanPlan.bandOptions(dualBand = false, ble = false))
+    }
+
+    @Test
+    fun `a host that sweeps both radios defaults to both`() {
+        assertEquals(ScanPlan.DUAL + ScanPlan.BLE_SUFFIX, ScanPlan.defaultBand(dualBand = true, ble = true))
+        assertEquals(ScanPlan.W24 + ScanPlan.BLE_SUFFIX, ScanPlan.defaultBand(dualBand = false, ble = true))
+        assertEquals("WI-FI 2.4 + BLE", ScanPlan.label(ScanPlan.W24 + ScanPlan.BLE_SUFFIX))
+    }
+
+    @Test
+    fun `ble beside one band asks for both sweeps`() {
+        val cmds = Esp32Console.commandsFor(
+            BoardFamily.SIGNALSENSOR,
+            null,
+            ScanPlan.W24 + ScanPlan.BLE_SUFFIX,
+        )
+        assertTrue(cmds.any { it.startsWith("scanap") })
+        assertTrue(cmds.any { it.startsWith("blescan") })
     }
 
     @Test

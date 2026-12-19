@@ -710,7 +710,9 @@ private fun ActiveBoardCard(board: BoardState?, host: SensorHost) {
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = {
-                host.send(board.path, if (ScanPlan.hasWifi(board.plan)) "scanap" else "blescan")
+                // A combined plan (BLE beside a band) asks for both sweeps, not only Wi-Fi.
+                if (ScanPlan.hasWifi(board.plan)) host.send(board.path, "scanap")
+                if (ScanPlan.hasBle(board.plan)) host.send(board.path, "blescan")
             },
             enabled = board.connected,
             colors = ButtonDefaults.buttonColors(containerColor = Desk.accent, contentColor = Desk.bg),

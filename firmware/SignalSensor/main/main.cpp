@@ -1,11 +1,12 @@
 /*
  * Signal_IntelGo sensor firmware - ESP32-C3 Mini and ESP32-C5 Mini, as an ESP-IDF project.
  *
- * One firmware for both chips; the target is picked at build time by firmware/build.sh. It turns
- * a bare board into the second, independent sensor the app expects: it sweeps Wi-Fi (both bands
- * on a C5) and BLE, reads a GPS module on a pin you assign, and reports all of it down the USB
- * console the app already has open - the cable that identifies the board carries its sweeps as
- * well, so nothing has to be paired or configured.
+ * One firmware for both chips; the target is picked at build time by firmware/build.sh. The
+ * two-chip rig is a C3 host wired by two pads to a C5 radio: the C3 runs this image with its own
+ * BLE and 2.4 GHz Wi-Fi sweeps and the GPS module, and the C5 runs the radio-only image (c5-radio)
+ * that sweeps 5 GHz and sends its networks to the C3 down the wire. The C3 prints both sets of
+ * networks under its own fix on the USB console the app already has open, so nothing has to be
+ * paired or configured. A lone C5 without a host still sweeps both bands (the plain c5 image).
  *
  * Everything printed here is in a shape app/src/main/java/dev/skyward/rf/scan/Esp32Console.kt
  * reads, because the app parses the transcript rather than a protocol:
@@ -119,8 +120,9 @@ static const char *CHIP_NAME = "esp32";
 /**
  * True on the image that is a radio and nothing else: the second chip of the two-chip rig.
  *
- * It has no GPS and no interest in BLE of its own. Its job is to sweep its bands and hand every
- * network to the board the cable is plugged into.
+ * It has no GPS and no interest in BLE of its own. Its job is to sweep the 5 GHz band (the C3
+ * host hears 2.4 GHz and BLE itself) and hand every network to the board the cable is plugged
+ * into.
  */
 #ifndef SENSOR_REMOTE_RADIO
 #define SENSOR_REMOTE_RADIO 0
@@ -158,7 +160,7 @@ static const int LINK_BAUD = 115200;
 // seconds, so a six-second window called a busy chip a dead wire.
 static const unsigned long LINK_STALE_MS = 20000;
 
-// How often the radio-only image sweeps both bands. A car covers a street between passes, and any
+// How often the radio-only image sweeps its band. A car covers a street between passes, and any
 // faster has the main board printing instead of listening.
 static const unsigned long REMOTE_SCAN_MS = 5000;
 
@@ -425,6 +427,11 @@ static void gpsPump() {
  * by `3d`/`fix`, so the negative has to be phrased so that it cannot also be read as a yes.
  */
 static void printFix() {
+#if SENSOR_REMOTE_RADIO
+  // The receiver is on the host board; this image is only the 5 GHz radio.
+  say("GPS: absent (no module on this radio)\r\n");
+  return;
+#endif
   if (gpsFix) {
     say("GPS: 3D fix, Sats: %d, HDOP: %.2f\r\n", gpsSats, gpsHdop);
     say("Lat: %.6f\r\n", gpsLat);
@@ -633,8 +640,9 @@ static void linkBegin() {
   cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
   cfg.source_clk = UART_SCLK_DEFAULT;
   // A transmit buffer as well as a receive one: this board answers the second chip as well as
-  // listening to it.
-  if (uart_driver_install(UART_NUM_0, 2048, 1024, 0, nullptr, 0) != ESP_OK) return;
+  // listening to it. The receive ring holds one full sweep from the radio (up to MAX_AP_LINES
+  // lines) while this board is blocked in its own 2.4 GHz scan.
+  if (uart_driver_install(UART_NUM_0, 4096, 1024, 0, nullptr, 0) != ESP_OK) return;
   if (uart_param_config(UART_NUM_0, &cfg) != ESP_OK) return;
   if (uart_set_pin(UART_NUM_0, linkTxPin, linkRxPin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) !=
       ESP_OK) {
@@ -894,9 +902,24 @@ static int wifiSweep(bool list) {
   apPrint(peer);
   return peer;
 #else
+#if SENSOR_DUAL_BAND && !SENSOR_REMOTE_RADIO
+  // A lone C5 sweeps both bands itself; there is no peer to preserve.
   if (list) apTopCount = 0;
+#else
+  // The C3 host owns 2.4 GHz and BLE, and the C5 sends 5 GHz down the wire. A local sweep
+  // replaces only this board's own rows: the peer's rows are kept and printed beside them.
+  if (list) {
+    int kept = 0;
+    for (int i = 0; i < apTopCount; i++) {
+      if (!apTop[i].peer) continue;
+      if (kept != i) apTop[kept] = apTop[i];
+      kept++;
+    }
+    apTopCount = kept;
+  }
+#endif
   int total = 0;
-#if SENSOR_DUAL_BAND
+#if SENSOR_DUAL_BAND && !SENSOR_REMOTE_RADIO
   if (list) {
     bool advertising = advActive();
     if (advertising) ble_gap_adv_stop();
@@ -916,20 +939,23 @@ static int wifiSweep(bool list) {
 #else
   wifiBandScan(list, total);
 #endif
-  wifiCount = total;
-  if (!list) return total;
+  // The count the console and the app read is both radios: this board's own pass plus the
+  // live rows the second chip is contributing now.
+  wifiCount = total + peerApCount();
+  if (!list) return wifiCount;
 
-  apPrint(total);
-  return total;
+  apPrint(wifiCount);
+  return wifiCount;
 #endif  // SENSOR_BLE_ONLY
 }
 
 #if SENSOR_REMOTE_RADIO
 // ---------------------------------------------------------------- radio only (the second chip)
 //
-// This image is the rig's second radio: it sweeps both bands, sends every network down the link in
-// the main board's own line shape, and heartbeats so that board can tell a quiet band from a dead
-// wire. Its console still answers, for when it is on a cable on a bench.
+// This image is the rig's second radio: it sweeps 5 GHz only (the C3 host owns 2.4 GHz and BLE),
+// sends every network down the link in the main board's own line shape, and heartbeats so that
+// board can tell a quiet band from a dead wire. Its console still answers, for when it is on a
+// cable on a bench.
 
 /** One pass over the band the radio is in; everything it hears goes down the wire, one line each. */
 static bool remoteBandScan() {
@@ -957,7 +983,10 @@ static bool remoteBandScan() {
   if (records != nullptr) {
     uint16_t got = found;
     if (esp_wifi_scan_get_ap_records(&got, records) == ESP_OK) {
-      for (int i = 0; i < got; i++) {
+      // Only the strongest travel: the host caps its table at MAX_AP_LINES too, and one line
+      // per network down a 115200 wire must not overrun the host's receive ring.
+      int send = got < MAX_AP_LINES ? (int)got : MAX_AP_LINES;
+      for (int i = 0; i < send; i++) {
         char bssid[18];
         snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X", records[i].bssid[0],
                  records[i].bssid[1], records[i].bssid[2], records[i].bssid[3],
@@ -971,6 +1000,7 @@ static bool remoteBandScan() {
           linkSend("A %s %d %d\n", bssid, records[i].rssi, records[i].primary);
         }
       }
+      wifiCount = (int)got;
       say("APs found: %d\r\n", (int)got);
     }
     free(records);
@@ -991,15 +1021,11 @@ static void remoteLoop() {
     if (!radioPaused && (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS)) {
       lastScan = now;
 #if SENSOR_DUAL_BAND
-      bandSelect(WIFI_BAND_MODE_2G_ONLY);
-      remoteBandScan();
-      // A beat between bands: a 5 GHz pass is long enough to look like a dead wire from the far end.
-      linkSend("H\n");
+      // This image is the rig's 5 GHz radio: the C3 host hears 2.4 GHz and BLE itself. A beat
+      // after the pass says the wire is alive even after a long scan.
       bandSelect(WIFI_BAND_MODE_5G_ONLY);
       remoteBandScan();
       linkSend("H\n");
-      // Back to 2.4 GHz, which is where the next pass expects the radio.
-      bandSelect(WIFI_BAND_MODE_2G_ONLY);
 #else
       remoteBandScan();
 #endif
@@ -1384,8 +1410,13 @@ static void printStatus() {
   say("APs found: %d\r\n", wifiCount);
 #endif
   say("BLE devices: %d\r\n", bleCount);
+#if SENSOR_REMOTE_RADIO
+  // The GPS module stays on the C3 host, so this image never claims a receiver.
+  printFix();
+#else
   printFix();
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
+#endif
   printLink();
 }
 
@@ -1598,10 +1629,15 @@ static void wifiBegin() {
   ESP_ERROR_CHECK(esp_wifi_start());
   esp_wifi_set_ps(WIFI_PS_NONE);
 #if SENSOR_DUAL_BAND
-  // A C5 rests on 2.4 GHz. The band can only be selected once the driver is started, which is
-  // exactly what the sketch could not do: it asked before the wrapper had started Wi-Fi, and the
-  // call answered ESP_ERR_WIFI_NOT_STARTED.
+  // The band can only be selected once the driver is started, which is exactly what the sketch
+  // could not do: it asked before the wrapper had started Wi-Fi, and the call answered
+  // ESP_ERR_WIFI_NOT_STARTED. The radio-only image rests on 5 GHz; a standalone C5 rests on
+  // 2.4 GHz.
+#if SENSOR_REMOTE_RADIO
+  bandSelect(WIFI_BAND_MODE_5G_ONLY);
+#else
   bandSelect(WIFI_BAND_MODE_2G_ONLY);
+#endif
 #endif
 #endif  // SENSOR_BLE_ONLY
 }

@@ -9,10 +9,12 @@ package dev.skyward.rf.core
  * a `+gps` suffix - so it survives the BLE link, the settings file and a display label without
  * a dozen enums.
  *
- * A board carries two radios, so the modes that mean anything are the four a board can actually
- * be given: BLE on its own, 2.4 GHz Wi-Fi, both Wi-Fi bands, and BLE alongside both bands. 5 GHz
- * alone is not one of them: a board that hears 5 GHz hears 2.4 GHz as well, so a 5-only
- * assignment would be a way to miss networks it was already hearing.
+ * A board carries two radios, so the modes that mean anything are the ones a board can actually
+ * be given: BLE on its own, 2.4 GHz Wi-Fi, BLE alongside 2.4 GHz, both Wi-Fi bands, and BLE
+ * alongside both bands. 5 GHz alone is not one of them: a board that hears 5 GHz hears 2.4 GHz as
+ * well, so a 5-only assignment would be a way to miss networks it was already hearing. The C3
+ * host of the two-chip rig does BLE and 2.4 GHz, so `w24+ble` is its full local assignment; the
+ * C5 radio adds 5 GHz over the wire.
  *
  * These belong to a board on the cable, and to nothing else: a peer link does not assign work
  * to another phone - both ends sweep with their own radios and share what they find.
@@ -56,6 +58,7 @@ object ScanPlan {
     fun bandOptions(dualBand: Boolean, ble: Boolean): List<String> = buildList {
         if (ble) add(BLE)
         add(W24)
+        if (ble) add(W24 + BLE_SUFFIX)
         if (dualBand) {
             add(DUAL)
             if (ble) add(DUAL + BLE_SUFFIX)
@@ -78,11 +81,18 @@ object ScanPlan {
     }
 
     /**
-     * What a board nobody has assigned sweeps: the Wi-Fi bands it can hear.
+     * What a board nobody has assigned sweeps: the Wi-Fi bands it can hear, and BLE when the
+     * firmware has shown it sweeps BLE.
      *
-     * BLE is never the default. A card that has not been touched has to be doing the sweep that
-     * puts networks on the map; defaulting a board to BLE left it hearing nothing but advertisers
-     * while its card said it was scanning, which reads as the scans never having run.
+     * A board that sweeps BLE defaults to both radios. BLE on its own is never the default: a
+     * card that has not been touched has to be doing the sweep that puts networks on the map, and
+     * defaulting a board to BLE alone left it hearing nothing but advertisers while its card said
+     * it was scanning.
      */
-    fun defaultBand(dualBand: Boolean): String = if (dualBand) DUAL else W24
+    fun defaultBand(dualBand: Boolean, ble: Boolean = false): String = when {
+        dualBand && ble -> DUAL + BLE_SUFFIX
+        dualBand -> DUAL
+        ble -> W24 + BLE_SUFFIX
+        else -> W24
+    }
 }

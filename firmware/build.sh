@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Builds the two sensor images for a bare C3/C5 board from the ESP-IDF project in
+# Builds the sensor images for a bare C3/C5 board from the ESP-IDF project in
 # firmware/SignalSensor. The app does not flash them - a board arrives running Marauder or
 # GhostESP - so the output stays out of the app.
 #
-#   firmware/build.sh            both chips
-#   firmware/build.sh c3         one chip
+# The two-chip rig is a C3 host (BLE, 2.4 GHz Wi-Fi, GPS) wired to a C5 radio (5 GHz only), so
+# the default build is c3 + c5-radio.
+#
+#   firmware/build.sh            the rig: C3 host and C5 radio
+#   firmware/build.sh c3         the C3 host image
 #   firmware/build.sh c3-ble     the C3 image with Wi-Fi compiled out (BLE sweeps only)
+#   firmware/build.sh c5         a standalone dual-band C5 (2.4 + 5 GHz, no host)
 #   firmware/build.sh c5-radio   the C5 image that is only a radio, for the two-chip rig
 #
 # Needs an ESP-IDF checkout on IDF_PATH (v5.5 or newer; the C5 and its band mode arrived there)
@@ -45,7 +49,7 @@ fi
 
 targets=("$@")
 if [ ${#targets[@]} -eq 0 ]; then
-  targets=(c3 c5)
+  targets=(c3 c5-radio)
 fi
 
 for chip in "${targets[@]}"; do
@@ -79,8 +83,8 @@ done
 python - "$out" "$here" <<'PY'
 import hashlib, json, os, sys, datetime
 out, here = sys.argv[1], sys.argv[2]
-manifest = {"version": "1.4.0", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
-for chip, name in (("c3", "esp32c3.bin"), ("c3-ble", "esp32c3-ble.bin"), ("c5", "esp32c5.bin")):
+manifest = {"version": "1.5.5", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
+for chip, name in (("c3", "esp32c3.bin"), ("c3-ble", "esp32c3-ble.bin"), ("c5", "esp32c5.bin"), ("c5-radio", "esp32c5-radio.bin")):
     path = os.path.join(out, name)
     if not os.path.exists(path):
         continue

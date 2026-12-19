@@ -223,7 +223,7 @@ class SensorHost(
             identity = identity,
             // The band menu follows silicon. A board that has just named itself gets the sweep a
             // board nobody assigned should be doing, instead of being left on a stale default.
-            plan = if (base.identity == null && identity != null) ScanPlan.defaultBand(identity.dualBand) else base.plan,
+            plan = if (base.identity == null && identity != null) ScanPlan.defaultBand(identity.dualBand, identity.hasBle) else base.plan,
             reading = base.reading.merge(reading),
             // An empty listing means the board had nothing to say this cycle, not that the
             // networks left: only a sweep that named something replaces the table.
@@ -252,8 +252,11 @@ class SensorHost(
     }
 
     companion object {
-        /** Long enough for a dual-band C5 pass, which is two scans with a deadline each. */
-        const val SWEEP_READ_MS: Long = 6_000
+        /**
+         * Long enough for the C3 host's poll: its own 2.4 GHz pass plus the BLE sweep, and the
+         * standalone C5's two bands with a deadline each.
+         */
+        const val SWEEP_READ_MS: Long = 9_000
 
         const val MANUAL_READ_MS: Long = 2_000
 
