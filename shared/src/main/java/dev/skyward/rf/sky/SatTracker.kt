@@ -3,6 +3,7 @@ package dev.skyward.rf.sky
 import dev.skyward.rf.core.FileStore
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.LatLon
+import dev.skyward.rf.core.SatFix
 import dev.skyward.rf.core.SatView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -311,10 +312,17 @@ class SatTracker(
             for (tle in cache.sats) {
                 if (gpsOnly && !isGpsName(tle.name)) continue
                 val prop = propagatorFor(tle) ?: continue
-                val pv = runCatching { prop.propagate(date) }.getOrNull() ?: continue
+                val pv = runCatching { prop.propagate(date).pvCoordinates }.getOrNull() ?: continue
                 val pos = runCatching { pv.position }.getOrNull() ?: continue
                 val ecef = OrbitMath.temeToEcef(pos.x, pos.y, pos.z, nowMs)
                 val geo = OrbitMath.ecefToGeodetic(ecef[0], ecef[1], ecef[2])
+                // Velocity is carried with the position so the map can draw this satellite
+                // moving every frame instead of stepping once per tick.
+                val vel = runCatching { pv.velocity }.getOrNull()
+                val fix = if (vel != null) {
+                    val ve = OrbitMath.temeVelocityToEcef(pos.x, pos.y, vel.x, vel.y, vel.z, nowMs)
+                    SatFix(ecef[0], ecef[1], ecef[2], ve[0], ve[1], ve[2], nowMs)
+                } else null
                 val el: Double
                 val az: Double
                 val range: Double
@@ -339,6 +347,7 @@ class SatTracker(
                         azimuth = az,
                         rangeKm = range,
                         score = Geo.satelliteScore(el),
+                        fix = fix,
                     ),
                 )
             }

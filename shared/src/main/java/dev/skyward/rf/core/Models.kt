@@ -220,6 +220,23 @@ data class IncidentView(
     val roads: String = "",
 )
 
+/**
+ * ECEF position and velocity at the moment an element set was propagated.
+ *
+ * The map carries the satellite forward from this point between ticks, so it moves every
+ * frame instead of stepping once per propagation. Position is in kilometres, velocity in
+ * kilometres per second, both in the rotating Earth frame.
+ */
+data class SatFix(
+    val xKm: Double,
+    val yKm: Double,
+    val zKm: Double,
+    val vxKms: Double,
+    val vyKms: Double,
+    val vzKms: Double,
+    val atMs: Long,
+)
+
 data class SatView(
     val noradId: String,
     val name: String,
@@ -232,6 +249,8 @@ data class SatView(
     /** 0..100 estimated signal quality (elevation driven), used for the logged readout. */
     val score: Int,
     val logged: Boolean = false,
+    /** Position and velocity at the tick, for the map's dead reckoning between ticks. */
+    val fix: SatFix? = null,
 )
 
 data class AircraftView(

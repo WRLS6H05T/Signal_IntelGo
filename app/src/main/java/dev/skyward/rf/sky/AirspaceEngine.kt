@@ -131,6 +131,9 @@ class AirspaceEngine(
     private var incidentJob: Job? = null
     private var started = false
 
+    /** Whether the satellite layer was being propagated on the previous tick. */
+    private var satLayerWasOn = false
+
     /**
      * Whether a layer is on screen, so a feed nobody is looking at is not polled.
      *
@@ -346,42 +349,67 @@ class AirspaceEngine(
             // A Starlink shell is thousands of element sets. Propagating all of them at the
             // interval meant for a few hundred objects is what would make the globe crawl,
             // so the sky tick stretches while the catalogue is that large.
-            val satMs = if (sat.cachedCount() > 2_000) maxOf(cfg.refreshSatMs, 20_000L) else cfg.refreshSatMs
-            if (now - lastSat >= satMs) {
-                lastSat = now
-                val sats = sat.positions(obs, now, gpsOnly = cfg.offlineMode).map { s ->
-                    s.copy(logged = logged.contains(Layer.SATELLITE, s.noradId))
+            //
+            // Propagate only while the SAT layer is on screen or a drive is recording: SGP4 over
+            // eleven thousand element sets is the heaviest work in the app, and with the layer off
+            // nobody draws the result. Turning the layer on propagates at once, not after a wait.
+            val satsWanted = layerOn(Layer.SATELLITE) || loggingActive()
+            if (!satsWanted) {
+                satLayerWasOn = false
+                lastSat = 0L
+                if (_state.value.sats.isNotEmpty()) {
+                    _state.value = _state.value.copy(
+                        sats = emptyList(),
+                        satStatus = FeedStatus(false, "satellite layer off", now, 0),
+                        tleCount = sat.cachedCount(),
+                        tleAgeMs = sat.cacheAgeMs(now),
+                    )
                 }
-                // Inside 150 miles is an entity from the moment it is up, whether or not a drive
-                // is recording, and nothing ever removes it: the registry keeps the sighting, so
-                // a satellite once caught stays marked after it has moved away.
-                if (obs != null) {
-                    val overhead = sats.filter {
-                        OrbitMath.groundDistanceKm(obs.lat, obs.lon, it.lat, it.lon) <= SAT_RANGE_KM
-                    }
-                    if (overhead.isNotEmpty()) {
-                        logged.logBatch(
-                            System.currentTimeMillis(),
-                            overhead.map { s ->
-                                LoggedRegistry.Sighting(Layer.SATELLITE, s.noradId, s.name, s.lat, s.lon)
-                            },
-                        )
-                    }
+            } else {
+                if (!satLayerWasOn) {
+                    lastSat = 0L
+                    satLayerWasOn = true
                 }
-                val status = FeedStatus(
-                    ok = sats.isNotEmpty() || sat.cachedCount() > 0,
-                    detail = sat.error() ?: "${sat.cachedCount()} elements",
-                    at = now,
-                    count = sats.size,
-                )
-                _state.value = _state.value.copy(
-                    sats = sats,
-                    satStatus = status,
-                    tleCount = sat.cachedCount(),
-                    tleAgeMs = sat.cacheAgeMs(now),
-                    lastTick = now,
-                    observer = obs,
-                )
+                val satMs = if (sat.cachedCount() > 2_000) maxOf(cfg.refreshSatMs, 20_000L) else cfg.refreshSatMs
+                if (now - lastSat >= satMs) {
+                    lastSat = now
+                    val sats = sat.positions(obs, now, gpsOnly = cfg.offlineMode).map { s ->
+                        s.copy(logged = logged.contains(Layer.SATELLITE, s.noradId))
+                    }
+                    // Inside 150 miles is an entity from the moment it is up, whether or not a drive
+                    // is recording, and nothing ever removes it: the registry keeps the sighting, so
+                    // a satellite once caught stays marked after it has moved away. Only ids the
+                    // registry does not hold are written: re-logging the overhead pass every tick
+                    // re-copied and republished the whole registry for nothing.
+                    if (obs != null) {
+                        val overhead = sats.filter {
+                            OrbitMath.groundDistanceKm(obs.lat, obs.lon, it.lat, it.lon) <= SAT_RANGE_KM &&
+                                !logged.contains(Layer.SATELLITE, it.noradId)
+                        }
+                        if (overhead.isNotEmpty()) {
+                            logged.logBatch(
+                                System.currentTimeMillis(),
+                                overhead.map { s ->
+                                    LoggedRegistry.Sighting(Layer.SATELLITE, s.noradId, s.name, s.lat, s.lon)
+                                },
+                            )
+                        }
+                    }
+                    val status = FeedStatus(
+                        ok = sats.isNotEmpty() || sat.cachedCount() > 0,
+                        detail = sat.error() ?: "${sat.cachedCount()} elements",
+                        at = now,
+                        count = sats.size,
+                    )
+                    _state.value = _state.value.copy(
+                        sats = sats,
+                        satStatus = status,
+                        tleCount = sat.cachedCount(),
+                        tleAgeMs = sat.cacheAgeMs(now),
+                        lastTick = now,
+                        observer = obs,
+                    )
+                }
             }
 
             updateDronesAndMesh(now)
@@ -403,11 +431,13 @@ class AirspaceEngine(
                 // Every contact heard inside the ring becomes an entity straight away, not
                 // only while a drive is recording. That is what keeps it on the map, haloed
                 // as logged, after it has flown back out of range.
-                val heard = merged.filter { it.distanceKm <= AircraftSource.RANGE_KM }
-                if (heard.isNotEmpty()) {
+                // Only contacts the registry does not hold yet are written: re-logging every
+                // aircraft in the ring on every poll re-copied the whole registry and republished it.
+                val unheard = merged.filter { it.distanceKm <= AircraftSource.RANGE_KM && !it.logged }
+                if (unheard.isNotEmpty()) {
                     logged.logBatch(
                         System.currentTimeMillis(),
-                        heard.map { a ->
+                        unheard.map { a ->
                             LoggedRegistry.Sighting(
                                 Layer.AIRCRAFT,
                                 a.hex,
@@ -468,7 +498,8 @@ class AirspaceEngine(
         // Offline is a picture of the sky, not of the street: only the GPS constellation reaches
         // the globe, so nothing else is published for the map to draw or count.
         if (settings.current.offlineMode) {
-            _state.value = _state.value.copy(
+            val old = _state.value
+            val next = old.copy(
                 drones = emptyList(),
                 mesh = emptyList(),
                 cells = emptyList(),
@@ -484,6 +515,7 @@ class AirspaceEngine(
                 observer = observer.value,
                 lastTick = now,
             )
+            if (changedBeyondClock(next, old)) _state.value = next
             return
         }
         val snap = rf.snapshot()
@@ -625,7 +657,8 @@ class AirspaceEngine(
         val watch = placed.map { it.copy(logged = logged.contains(Layer.WATCH, watchKey(it))) }
 
         _rf.value = snap
-        _state.value = _state.value.copy(
+        val old = _state.value
+        val next = old.copy(
             drones = drones,
             mesh = meshNodes,
             cells = cells,
@@ -635,47 +668,67 @@ class AirspaceEngine(
             observer = obs,
             lastTick = now,
         )
+        if (changedBeyondClock(next, old)) _state.value = next
     }
+
+    /**
+     * True when [next] differs from [old] in more than the tick clock or the "checked at"
+     * stamp on a feed status. The 2-second tick runs whether or not any feed moved; publishing
+     * it anyway recomposed the map and rebuilt its markers for nothing.
+     */
+    private fun changedBeyondClock(next: SkyState, old: SkyState): Boolean = next.copy(
+        lastTick = old.lastTick,
+        satStatus = next.satStatus.copy(at = old.satStatus.at),
+        acStatus = next.acStatus.copy(at = old.acStatus.at),
+        meshStatus = next.meshStatus.copy(at = old.meshStatus.at),
+        camStatus = next.camStatus.copy(at = old.camStatus.at),
+        kiwiStatus = next.kiwiStatus.copy(at = old.kiwiStatus.at),
+        incidentStatus = next.incidentStatus.copy(at = old.incidentStatus.at),
+    ) != old
 
     private fun watchKey(w: WatchView): String = "${w.kind.name}:${w.id}"
 
     /** Marks everything currently in range as logged for this drive. */
     private fun capture(now: Long) {
         val st = _state.value
-        // Collected then written in one batch: logging entity by entity republished - and
-        // re-allocated - the whole registry once per sighting, every tick, on a table that
-        // keeps growing. That cost is what made a long session slow down.
-        val batch = ArrayList<LoggedRegistry.Sighting>(st.sats.size + 64)
+        // Collected then written in one batch. Only ids the registry does not hold yet are
+        // added: putting the whole sky back every two seconds copied and republished the whole
+        // registry every tick, which is what made a drive get heavier the longer it ran.
+        val batch = ArrayList<LoggedRegistry.Sighting>(64)
         var sats = 0
         for (s in st.sats) {
             // The same fixed ring the engine marks overhead, so the number on screen and the
             // number in the registry cannot disagree.
             if (s.elevation < 0 || s.rangeKm > SAT_RANGE_KM) continue
-            batch.add(LoggedRegistry.Sighting(Layer.SATELLITE, s.noradId, s.name, s.lat, s.lon))
             sats++
+            if (!logged.contains(Layer.SATELLITE, s.noradId)) {
+                batch.add(LoggedRegistry.Sighting(Layer.SATELLITE, s.noradId, s.name, s.lat, s.lon))
+            }
         }
         var aircraft = 0
         for (a in st.aircraft) {
             // The same ring the map draws: only traffic inside it is captured.
             if (a.distanceKm <= AircraftSource.RANGE_KM) {
-                batch.add(
-                    LoggedRegistry.Sighting(
-                        Layer.AIRCRAFT,
-                        a.hex,
-                        a.callSign.ifBlank { a.reg.ifBlank { a.hex } },
-                        a.lat,
-                        a.lon,
-                        a.type.ifBlank { a.category },
-                    ),
-                )
                 aircraft++
+                if (!logged.contains(Layer.AIRCRAFT, a.hex)) {
+                    batch.add(
+                        LoggedRegistry.Sighting(
+                            Layer.AIRCRAFT,
+                            a.hex,
+                            a.callSign.ifBlank { a.reg.ifBlank { a.hex } },
+                            a.lat,
+                            a.lon,
+                            a.type.ifBlank { a.category },
+                        ),
+                    )
+                }
             }
         }
         val drones = st.drones.size
         st.drones.forEach { d ->
             val lat = d.lat
             val lon = d.lon
-            if (lat != null && lon != null) {
+            if (lat != null && lon != null && !logged.contains(Layer.DRONE, d.mac)) {
                 batch.add(LoggedRegistry.Sighting(Layer.DRONE, d.mac, d.uasId, lat, lon))
             }
         }
@@ -683,17 +736,19 @@ class AirspaceEngine(
         st.mesh.forEach { n ->
             val lat = n.lat
             val lon = n.lon
-            if (lat != null && lon != null) {
+            if (lat != null && lon != null && !logged.contains(Layer.MESH, n.id)) {
                 batch.add(LoggedRegistry.Sighting(Layer.MESH, n.id, n.name, lat, lon))
             }
         }
         st.cells.forEach { c ->
-            batch.add(LoggedRegistry.Sighting(Layer.CELL, c.key, "${c.radio} ${c.mcc}-${c.mnc}", c.lat, c.lon))
+            if (!logged.contains(Layer.CELL, c.key)) {
+                batch.add(LoggedRegistry.Sighting(Layer.CELL, c.key, "${c.radio} ${c.mcc}-${c.mnc}", c.lat, c.lon))
+            }
         }
         st.esp32.forEach { b ->
             val lat = b.lat
             val lon = b.lon
-            if (lat != null && lon != null) {
+            if (lat != null && lon != null && !logged.contains(Layer.ESP32, b.id)) {
                 // The chip, so two boards on one cable - a dual-ESP32 board - read apart.
                 batch.add(
                     LoggedRegistry.Sighting(

@@ -58,6 +58,31 @@ class OrbitMathTest {
     }
 
     @Test
+    fun temeVelocityMatchesEcefFiniteDifference() {
+        // The ECEF velocity used for satellite dead reckoning must be the time derivative of
+        // the TEME->ECEF position, including the rotating-frame term.
+        val propagator = TLEPropagator.selectExtrapolator(TLE(line1, line2, TimeScalesFactory.getTAI()))
+        val dt = 0.5
+        val pv = propagator.propagate(AbsoluteDate(Date(epochMs), TimeScalesFactory.getTAI())).pvCoordinates
+        val p = pv.position
+        val v = pv.velocity
+        val vel = OrbitMath.temeVelocityToEcef(p.x, p.y, v.x, v.y, v.z, epochMs)
+
+        val laterMs = epochMs + (dt * 1000.0).toLong()
+        val pv2 = propagator.propagate(AbsoluteDate(Date(laterMs), TimeScalesFactory.getTAI())).pvCoordinates
+        val p2 = pv2.position
+        val a = OrbitMath.temeToEcef(p.x, p.y, p.z, epochMs)
+        val b = OrbitMath.temeToEcef(p2.x, p2.y, p2.z, laterMs)
+        for (i in 0..2) {
+            val finite = (b[i] - a[i]) / dt
+            assertTrue(
+                "axis $i: ${vel[i]} km/s vs $finite km/s",
+                abs(vel[i] - finite) < 0.01,
+            )
+        }
+    }
+
+    @Test
     fun sgp4ChainMatchesSatelliteJs() {
         // Same convention as the app: UTC wall clock read in the TAI scale (no IERS data).
         val propagator = TLEPropagator.selectExtrapolator(TLE(line1, line2, TimeScalesFactory.getTAI()))

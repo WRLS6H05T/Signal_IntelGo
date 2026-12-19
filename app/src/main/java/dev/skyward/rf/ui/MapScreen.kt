@@ -91,10 +91,12 @@ import dev.skyward.rf.scan.Esp32Console
 import dev.skyward.rf.scan.UsbBoards
 import dev.skyward.rf.sky.AircraftEase
 import dev.skyward.rf.sky.SatTracker
+import dev.skyward.rf.sky.SatelliteEase
 import dev.skyward.rf.core.Layer
 import dev.skyward.rf.core.LoggedEntity
 import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.meshcore.MeshCore
+import dev.skyward.rf.core.SatFix
 import dev.skyward.rf.core.SatView
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.ScanPlan
@@ -166,6 +168,8 @@ data class MapMarker(
     /** Ground speed in knots and the time of the reported fix: aircraft are carried forward between polls. */
     val speedKt: Double = 0.0,
     val seenAtMs: Long = 0L,
+    /** Satellite position and velocity at the tick: carried forward between ticks like aircraft. */
+    val satFix: SatFix? = null,
 )
 
 /**
@@ -581,6 +585,7 @@ fun buildMarkers(
                 score = s.score,
                 logged = s.logged,
                 altM = s.altKm * 1000.0,
+                satFix = s.fix,
                 lines = listOfNotNull(
                     if (s.noradId == SatTracker.ISS_NORAD) "Catalog" to SatTracker.ISS_DESIGNATOR else null,
                     // The one fact the element sets cannot give. A dash until the roster answers,
@@ -1086,9 +1091,17 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     // Who is aboard the station, for the ISS card; refreshed when the roster is a day old.
     val crew by c.issCrew.state.collectAsState()
     // The registry is the map's memory for mesh: an entity outlives the feed that found it.
-    val loggedEntities by c.logged.state.collectAsState()
-    val loggedMesh = remember(loggedEntities) {
-        loggedEntities.values.filter { it.layer == Layer.MESH }
+    // Collect only the mesh slice: the table also holds every logged satellite and aircraft,
+    // and collecting the whole map recomposed this screen on every registry publish. An
+    // unchanged mesh list is not written to state, so it does not recompose either.
+    val loggedState = c.logged.state
+    val loggedMesh by produceState(initialValue = emptyList<LoggedEntity>(), loggedState) {
+        loggedState.collectLatest { map ->
+            val mesh = withContext(Dispatchers.Default) {
+                map.values.filter { it.layer == Layer.MESH }
+            }
+            if (mesh != value) value = mesh
+        }
     }
 
     // Built off the frame thread. A sky tick lands about once a second, and the list formats the
@@ -1099,7 +1112,12 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     // data, so only the finished list crosses back.
     val markers by produceState(
         initialValue = emptyList<MapMarker>(),
-        sky, showSats, showAir, showDrones, showMesh, showCells, showEsp32, showWatch,
+        // Key on the lists that actually make markers, not the whole sky state: the 2-second
+        // tick clock and feed statuses change every tick and must not rebuild thousands of
+        // marker cards with their formatted lines.
+        sky.sats, sky.aircraft, sky.drones, sky.mesh, sky.cells, sky.esp32, sky.watch,
+        sky.cameras, sky.kiwi, sky.incidents,
+        showSats, showAir, showDrones, showMesh, showCells, showEsp32, showWatch,
         showCameras, showKiwi, showWrecks, showMedic, showTraffic,
         settings.dropWeakDots, settings.distanceUnit,
         peerIntel,
@@ -1135,12 +1153,16 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val captures by c.sdrLibrary.state.collectAsState()
     // Same reason as the markers: the log can hold thousands of rows and each one decodes a
     // colour string, and a sweep rewrites the table while it runs.
+    // Five signal colours repeat across thousands of rows: decode each string once instead of
+    // parsing thousands of colour strings on every new signal.
+    val colorCache = remember { java.util.concurrent.ConcurrentHashMap<String, Color>() }
     val signalDots by produceState(initialValue = emptyList<SignalDot>(), loggedSignals) {
         value = withContext(Dispatchers.Default) {
             loggedSignals.take(3000).mapNotNull { s ->
-                val argb = runCatching { android.graphics.Color.parseColor(s.color) }.getOrNull()
-                    ?: return@mapNotNull null
-                SignalDot(s.lat, s.lon, Color(argb), s)
+                val color = colorCache[s.color] ?: runCatching {
+                    Color(android.graphics.Color.parseColor(s.color))
+                }.getOrNull()?.also { colorCache[s.color] = it } ?: return@mapNotNull null
+                SignalDot(s.lat, s.lon, color, s)
             }
         }
     }
@@ -1610,9 +1632,24 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         ) {
             // The header total is the whole logged table - the sky layers plus every network
             // the signal log holds - so it matches the Log tab's total, not just the sky's.
-            val caughtWifi = loggedSignals.count { it.kind == RfKind.WIFI }
-            val caughtBle = loggedSignals.count { it.kind == RfKind.BLE }
-            val caughtSub = loggedSignals.count { it.kind == RfKind.SUBGHZ }
+            // Counted once per new signal table, not three more walks over up to 5,000 rows on
+            // every recomposition of this screen.
+            val caught = remember(loggedSignals) {
+                var wifi = 0
+                var ble = 0
+                var sub = 0
+                for (s in loggedSignals) {
+                    when (s.kind) {
+                        RfKind.WIFI -> wifi++
+                        RfKind.BLE -> ble++
+                        RfKind.SUBGHZ -> sub++
+                    }
+                }
+                Triple(wifi, ble, sub)
+            }
+            val caughtWifi = caught.first
+            val caughtBle = caught.second
+            val caughtSub = caught.third
             val caughtTotal = sky.loggedSats + sky.loggedAircraft + sky.loggedDrones +
                 sky.loggedMesh + sky.loggedCells + sky.loggedEsp32 + sky.loggedWatch +
                 caughtWifi + caughtBle + caughtSub
@@ -2414,26 +2451,39 @@ private fun TacticalMap(
     // from the drawn spot to the corrected one, so turns and late fixes ease instead of
     // snapping. The clock is read only in the draw phase.
     val ease = remember { AircraftEase() }
+    // Satellites are carried forward the same way, with their own short slide onto a new fix.
+    val satEase = remember { SatelliteEase() }
+    // One reusable three-slot output for the moved satellite position: no allocation per frame.
+    val satScratch = remember { DoubleArray(3) }
     SideEffect {
         val keys = HashSet<String>()
+        val satKeys = HashSet<String>()
         val now = System.currentTimeMillis()
         for (m in markers) {
-            if (m.layer != Layer.AIRCRAFT) continue
-            val key = m.key.removePrefix("AIR:")
-            keys.add(key)
-            ease.onUpdate(
-                key, m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
-                m.speedKt, m.seenAtMs, now,
-            )
+            if (m.layer == Layer.AIRCRAFT) {
+                val key = m.key.removePrefix("AIR:")
+                keys.add(key)
+                ease.onUpdate(
+                    key, m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                    m.speedKt, m.seenAtMs, now,
+                )
+            } else if (m.layer == Layer.SATELLITE && m.satFix != null) {
+                val key = m.key.removePrefix("SAT:")
+                satKeys.add(key)
+                satEase.onUpdate(key, m.satFix, m.lat, m.lon, now)
+            }
         }
         ease.retain(keys)
+        satEase.retain(satKeys)
     }
-    val hasMovingAir = markers.any {
-        it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L
+    // Aircraft and satellites move every frame from their last reported fix. The clock is
+    // read only in the draw phase, so it repaints the Canvas without recomposing the screen.
+    val hasMoving = markers.any {
+        (it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L) || it.satFix != null
     }
     var airClockMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(hasMovingAir) {
-        if (!hasMovingAir) return@LaunchedEffect
+    LaunchedEffect(hasMoving) {
+        if (!hasMoving) return@LaunchedEffect
         while (true) {
             withFrameNanos { airClockMs = System.currentTimeMillis() }
         }
@@ -2585,17 +2635,23 @@ private fun TacticalMap(
                         var bestDist = 34f * density
                         val tapNow = System.currentTimeMillis()
                         for (m in latestMarkers) {
-                            val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L) {
-                                ease.position(
-                                    m.key.removePrefix("AIR:"),
-                                    m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
-                                    m.speedKt, m.seenAtMs, tapNow,
-                                )
-                            } else null
-                            val pp = if (moving != null) {
-                                vp.elevated(moving.lat, moving.lon, m.altM)
-                            } else {
-                                vp.elevated(m.lat, m.lon, m.altM)
+                            val pp = when {
+                                m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L -> {
+                                    val moved = ease.position(
+                                        m.key.removePrefix("AIR:"),
+                                        m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                                        m.speedKt, m.seenAtMs, tapNow,
+                                    )
+                                    vp.elevated(moved.lat, moved.lon, m.altM)
+                                }
+                                m.satFix != null -> {
+                                    // Tap the spot the satellite is drawn at, not the tick spot.
+                                    satEase.positionInto(
+                                        m.key.removePrefix("SAT:"), m.lat, m.lon, m.satFix, tapNow, satScratch,
+                                    )
+                                    vp.elevated(satScratch[0], satScratch[1], m.altM)
+                                }
+                                else -> vp.elevated(m.lat, m.lon, m.altM)
                             }
                             if (gt > 0.5f && pp.front < 0.2f) continue
                             // The ball does not draw every layer, so it must not answer a tap
@@ -2817,13 +2873,6 @@ private fun TacticalMap(
 
             // ---- entities: lifted off the globe by their own altitude ----
             for (m in markers) {
-                val moving = if (m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L) {
-                    ease.position(
-                        m.key.removePrefix("AIR:"),
-                        m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
-                        m.speedKt, m.seenAtMs, airNow,
-                    )
-                } else null
                 // Aircraft belong to the flat map. They are the densest layer by far, and on the
                 // ball a few hundred airliner triangles are indistinguishable from the logged
                 // rings they sit among - while each still costs a projection and a glyph. The
@@ -2832,10 +2881,22 @@ private fun TacticalMap(
                 // that is not on screen must not answer a tap, and a layer that is skipped
                 // here is a layer that quietly leaves the map when the view is pinched out.
                 if (cull && !drawnOnGlobe(m.layer)) continue
-                if (moving != null) {
-                    vp.elevatedInto(moving.lat, moving.lon, m.altM, pa)
-                } else {
-                    vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
+                when {
+                    m.layer == Layer.AIRCRAFT && m.seenAtMs > 0L -> {
+                        val moved = ease.position(
+                            m.key.removePrefix("AIR:"),
+                            m.lat, m.lon, m.headingDeg?.toDouble() ?: 0.0,
+                            m.speedKt, m.seenAtMs, airNow,
+                        )
+                        vp.elevatedInto(moved.lat, moved.lon, m.altM, pa)
+                    }
+                    m.satFix != null -> {
+                        satEase.positionInto(
+                            m.key.removePrefix("SAT:"), m.lat, m.lon, m.satFix, airNow, satScratch,
+                        )
+                        vp.elevatedInto(satScratch[0], satScratch[1], m.altM, pa)
+                    }
+                    else -> vp.elevatedNormInto(m.lat, m.nx, m.ny, m.altM, pa)
                 }
                 // whatever has rotated round the back of the sphere is not drawn
                 if (cull && pa.front <= 0.02f) continue

@@ -93,12 +93,14 @@ class SignalLog(private val store: FileStore) {
         if (lat == null || lon == null) return
         if (!lat.isFinite() || !lon.isFinite()) return
         synchronized(lock) {
+            var changed = false
             for (o in observations) {
                 if (o.id.isBlank()) continue
                 val score = Geo.rssiToScore(o.rssi)
                 val key = keyOf(o.kind, o.id)
                 val previous = table[key]
                 if (previous != null && previous.score >= score) continue
+                changed = true
                 table[key] = LoggedSignal(
                     id = o.id,
                     kind = o.kind,
@@ -124,8 +126,12 @@ class SignalLog(private val store: FileStore) {
             while (table.size > MAX) {
                 val oldest = table.keys.firstOrNull() ?: break
                 table.remove(oldest)
+                changed = true
             }
-            publish()
+            // A sweep that found nothing stronger changes nothing. Publishing anyway copied the
+            // whole table - up to 5,000 rows - and recomposed the map and its signal dots for
+            // every record call, which is what made a long drive get heavier.
+            if (changed) publish()
         }
     }
 

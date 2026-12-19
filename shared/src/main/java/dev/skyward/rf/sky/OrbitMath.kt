@@ -54,15 +54,34 @@ object OrbitMath {
         return doubleArrayOf(x * c + y * s, -x * s + y * c, z)
     }
 
+    /** Earth rotation rate in radians per second (sidereal), for the ECEF velocity term. */
+    private const val EARTH_ROT_RAD_S = 7.292115146706979e-5
+
     /** WGS-84 geodetic from ECEF kilometres: (latDeg, lonDeg, altKm). */
     fun ecefToGeodetic(x: Double, y: Double, z: Double): DoubleArray {
+        val out = DoubleArray(3)
+        ecefToGeodeticInto(x, y, z, out)
+        return out
+    }
+
+    /**
+     * [ecefToGeodetic] into a reusable three-slot array: (latDeg, lonDeg, altKm).
+     * The satellite draw loop converts one point per marker per frame, so this must not
+     * allocate a fresh array each time.
+     */
+    fun ecefToGeodeticInto(x: Double, y: Double, z: Double, out: DoubleArray) {
         val lon = atan2(y, x)
         val r = sqrt(x * x + y * y)
-        if (r < 1e-9) return doubleArrayOf(if (z >= 0) 90.0 else -90.0, 0.0, abs(z) - WGS84_A * (1 - WGS84_F))
+        if (r < 1e-9) {
+            out[0] = if (z >= 0) 90.0 else -90.0
+            out[1] = 0.0
+            out[2] = abs(z) - WGS84_A * (1 - WGS84_F)
+            return
+        }
 
         var lat = atan2(z, r * (1.0 - WGS84_E2))
         var alt = 0.0
-        var n = WGS84_A
+        var n: Double
         for (i in 0 until 8) {
             n = WGS84_A / sqrt(1.0 - WGS84_E2 * sin(lat) * sin(lat))
             alt = r / cos(lat) - n
@@ -73,7 +92,34 @@ object OrbitMath {
             }
             lat = next
         }
-        return doubleArrayOf(lat * DEG, lon * DEG, alt)
+        out[0] = lat * DEG
+        out[1] = lon * DEG
+        out[2] = alt
+    }
+
+    /**
+     * TEME position and velocity (metres, metres per second) -> ECEF velocity (km/s).
+     *
+     * The rotating frame adds omega x r to the rotated TEME velocity, which is what makes
+     * the velocity the ground-relative one: carrying the ECEF point along it tracks the
+     * satellite across the map instead of leaving it behind the turning Earth.
+     */
+    fun temeVelocityToEcef(
+        xm: Double,
+        ym: Double,
+        vxm: Double,
+        vym: Double,
+        vzm: Double,
+        epochMillis: Long,
+    ): DoubleArray {
+        val theta = gmst(epochMillis)
+        val c = cos(theta)
+        val s = sin(theta)
+        val xe = xm * c + ym * s
+        val ye = -xm * s + ym * c
+        val vx = vxm * c + vym * s + EARTH_ROT_RAD_S * ye
+        val vy = -vxm * s + vym * c - EARTH_ROT_RAD_S * xe
+        return doubleArrayOf(vx / 1000.0, vy / 1000.0, vzm / 1000.0)
     }
 
     /** Geodetic -> ECEF kilometres. */
