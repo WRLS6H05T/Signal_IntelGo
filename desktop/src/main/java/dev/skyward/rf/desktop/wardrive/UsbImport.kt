@@ -132,7 +132,7 @@ class UsbImport(
         if (!folder.isDirectory) return 0
         val files = buildList {
             val inner = File(folder, "wardrives")
-            addAll((if (inner.isDirectory) inner else folder).listFiles { f -> f.isFile && f.name.endsWith(".json") }?.toList().orEmpty())
+            addAll((if (inner.isDirectory) inner else folder).listFiles { f -> f.isFile && f.name.endsWith(".json", ignoreCase = true) }?.toList().orEmpty())
         }
         var imported = 0
         for (file in files) {

@@ -101,6 +101,7 @@ import dev.skyward.rf.core.SatView
 import dev.skyward.rf.core.RfKind
 import dev.skyward.rf.core.ScanPlan
 import dev.skyward.rf.core.SignalScale
+import dev.skyward.rf.core.TrafficKind
 import dev.skyward.rf.core.Units
 import dev.skyward.rf.core.WatchKind
 import dev.skyward.rf.core.WatchView
@@ -442,8 +443,13 @@ private fun markerColor(m: MapMarker, entityRing: Color = Sky.logged): Color = w
     // happening on the road, in the two colours that separate a crash from a medical response.
     m.layer == Layer.WRECK -> Sky.wreck
     m.layer == Layer.MEDIC -> Sky.medic
-    // A road condition is neither of those: it is the road itself, in the cone's sand.
-    m.layer == Layer.TRAFFIC -> Sky.traffic
+    // Each road report wears its own colour as well as its own shape: red for a slowdown,
+    // warning orange for a closed road or lane, cone sand for roadworks.
+    m.layer == Layer.TRAFFIC -> when (m.incident?.trafficKind ?: TrafficKind.SLOWDOWN) {
+        TrafficKind.SLOWDOWN -> Sky.danger
+        TrafficKind.ROAD_CLOSED -> Sky.warn
+        TrafficKind.CONSTRUCTION -> Sky.traffic
+    }
     m.layer == Layer.WATCH -> when (m.watch) {
         WatchKind.FLOCK -> Sky.watchFlock
         WatchKind.AXON -> Sky.watchAxon
@@ -1243,7 +1249,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         }
         var espOpen by remember { mutableStateOf(false) }
         var meshOpen by remember { mutableStateOf(false) }
-        // ---- status stack: top left, PEER then ESP32 then MESH ----
+        // ---- status stack: top left, ESP32 then PEER then MESH ----
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
         // the table flows over these cards rather than shoving them aside.
@@ -1269,109 +1275,12 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         Column(
             Modifier
                 .align(Alignment.TopStart)
+                // Above the INTEL table and map cards, so the ESP32 card stays on top on a
+                // short screen; below the dongle panel (zIndex 1) whose menu must stay readable.
+                .zIndex(0.5f)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (peer.running) {
-                StatusCard(title = "PEER", accent = Sky.cyan, modifier = Modifier.width(StatusCardWidth)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            peer.peerName.ifBlank { "BLE peer" },
-                            color = Sky.text,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            if (peer.connected) "linked" else "searching",
-                            color = Sky.textDim,
-                            fontSize = 9.sp,
-                        )
-                    }
-                    // What the other radio holds. Its screen is its own business: the link
-                    // carries data, so the card claims nothing about what it is showing.
-                    Text(
-                        "wifi " + peer.peerWifiTotal + " \u00b7 ble " + peer.peerBleTotal,
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                    Text(
-                        "gps " + (if (peer.peerGps) "yes" else "no") +
-                            " \u00b7 cell " + (if (peer.peerCell) "yes" else "no"),
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                    // The other phone's cable intel, and whether a drive is running there:
-                    // both are things that can only be seen from over here.
-                    if (peer.peerBoardWifi > 0 || peer.peerBoardBle > 0) {
-                        Text(
-                            "board wifi " + peer.peerBoardWifi + " \u00b7 ble " + peer.peerBoardBle,
-                            color = Sky.esp32,
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                        )
-                    }
-                    if (peer.peerRecording) {
-                        Text("peer recording", color = Sky.cyan, fontSize = 9.sp, maxLines = 1)
-                    }
-                    // The intel the other phone has shared, which is the point of the link.
-                    Text(
-                        "intel " + peer.peerEntityTotal + " entities",
-                        color = Sky.cyan,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                    Text(
-                        if (settings.peerShareMode == PeerProtocol.SHARE_FRIEND) {
-                            "a friend \u00b7 intel only"
-                        } else {
-                            "own devices \u00b7 full share"
-                        },
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                    // Two ends on different choices used to trade tables anyway while this card
-                    // said "intel only". The table now follows a matched setting, so name the
-                    // mismatch rather than leave the other phone's intel looking stuck.
-                    if (peer.connected && peer.peerShare.isNotBlank() &&
-                        peer.peerShare != settings.peerShareMode
-                    ) {
-                        Text(
-                            "the other device is on " +
-                                (if (peer.peerShare == PeerProtocol.SHARE_FRIEND) "a friend" else "own devices"),
-                            color = Sky.warn,
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                        )
-                    }
-                    // One readout per link, and only while there are links. These four numbers
-                    // separate a peer with nothing to offer from a direction that is dead: a
-                    // link that has sent eleven messages and heard none is a phone that cannot
-                    // hear, and a peripheral showing `sub no` is one that cannot be heard. Each
-                    // link's own figures, so a tablet in a chain shows which of its two is quiet.
-                    peer.diag.forEach { link ->
-                        Text(
-                            (if (link.central) "via " else "from ") + link.name.take(12) +
-                                " \u00b7 mtu " + link.mtu +
-                                " \u00b7 sub " +
-                                (link.subscribed?.let { if (it) "yes" else "no" } ?: "n/a"),
-                            color = if (link.subscribed == false) Sky.warn else Sky.textDim,
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                        )
-                        Text(
-                            "sent " + link.sent + " \u00b7 heard " + link.heard,
-                            color = Sky.textDim,
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
             // Attached hardware: ESP32 boards on a cable and Meshtastic radios heard over BLE.
             if (hardware.isNotEmpty()) {
                 StatusCard(
@@ -1492,6 +1401,106 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (peer.running) {
+                StatusCard(title = "PEER", accent = Sky.cyan, modifier = Modifier.width(StatusCardWidth)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            peer.peerName.ifBlank { "BLE peer" },
+                            color = Sky.text,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (peer.connected) "linked" else "searching",
+                            color = Sky.textDim,
+                            fontSize = 9.sp,
+                        )
+                    }
+                    // What the other radio holds. Its screen is its own business: the link
+                    // carries data, so the card claims nothing about what it is showing.
+                    Text(
+                        "wifi " + peer.peerWifiTotal + " \u00b7 ble " + peer.peerBleTotal,
+                        color = Sky.textDim,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "gps " + (if (peer.peerGps) "yes" else "no") +
+                            " \u00b7 cell " + (if (peer.peerCell) "yes" else "no"),
+                        color = Sky.textDim,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                    // The other phone's cable intel, and whether a drive is running there:
+                    // both are things that can only be seen from over here.
+                    if (peer.peerBoardWifi > 0 || peer.peerBoardBle > 0) {
+                        Text(
+                            "board wifi " + peer.peerBoardWifi + " \u00b7 ble " + peer.peerBoardBle,
+                            color = Sky.esp32,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    if (peer.peerRecording) {
+                        Text("peer recording", color = Sky.cyan, fontSize = 9.sp, maxLines = 1)
+                    }
+                    // The intel the other phone has shared, which is the point of the link.
+                    Text(
+                        "intel " + peer.peerEntityTotal + " entities",
+                        color = Sky.cyan,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        if (settings.peerShareMode == PeerProtocol.SHARE_FRIEND) {
+                            "a friend \u00b7 recording private"
+                        } else {
+                            "own devices \u00b7 full share"
+                        },
+                        color = Sky.textDim,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                    // Two ends on different choices used to trade tables anyway while this card
+                    // said "intel only". The table now follows a matched setting, so name the
+                    // mismatch rather than leave the other phone's intel looking stuck.
+                    if (peer.connected && peer.peerShare.isNotBlank() &&
+                        peer.peerShare != settings.peerShareMode
+                    ) {
+                        Text(
+                            "the other device is on " +
+                                (if (peer.peerShare == PeerProtocol.SHARE_FRIEND) "a friend" else "own devices"),
+                            color = Sky.warn,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    // One readout per link, and only while there are links. These four numbers
+                    // separate a peer with nothing to offer from a direction that is dead: a
+                    // link that has sent eleven messages and heard none is a phone that cannot
+                    // hear, and a peripheral showing `sub no` is one that cannot be heard. Each
+                    // link's own figures, so a tablet in a chain shows which of its two is quiet.
+                    peer.diag.forEach { link ->
+                        Text(
+                            (if (link.central) "via " else "from ") + link.name.take(12) +
+                                " \u00b7 mtu " + link.mtu +
+                                " \u00b7 sub " +
+                                (link.subscribed?.let { if (it) "yes" else "no" } ?: "n/a"),
+                            color = if (link.subscribed == false) Sky.warn else Sky.textDim,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "sent " + link.sent + " \u00b7 heard " + link.heard,
+                            color = Sky.textDim,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -3010,9 +3019,13 @@ private fun TacticalMap(
                         // A crash is a car with an impact burst; a medical call is a cross.
                         Layer.WRECK -> drawWreckIcon(p, r, color)
                         Layer.MEDIC -> drawMedicalIcon(p, r, color)
-                        // A road report is a cone: a jam, a closure and roadworks share one
-                        // shape, and the card names which of them this one is.
-                        Layer.TRAFFIC -> drawTrafficIcon(p, r, color)
+                        // A road report draws what it is: a red road for a slowdown, a striped
+                        // sawhorse for a closed road or lane, and cones for roadworks.
+                        Layer.TRAFFIC -> when (m.incident?.trafficKind ?: TrafficKind.SLOWDOWN) {
+                            TrafficKind.SLOWDOWN -> drawSlowTrafficIcon(p, r, color)
+                            TrafficKind.ROAD_CLOSED -> drawRoadClosedIcon(p, r, color)
+                            TrafficKind.CONSTRUCTION -> drawConstructionIcon(p, r, color)
+                        }
                         // A mapped camera is a camera: the same lens-on-a-bracket the watch
                         // layer uses, in the family's own colour - grey for a CCTV camera, the
                         // plate reader's rose for a Flock unit.

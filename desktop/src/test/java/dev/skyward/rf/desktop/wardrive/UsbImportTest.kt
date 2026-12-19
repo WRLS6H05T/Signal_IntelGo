@@ -55,6 +55,18 @@ class UsbImportTest {
     }
 
     @Test
+    fun `an upper-case JSON extension is still a drive`() {
+        val home = Files.createTempDirectory("usb-import-caps").toFile()
+        val drives = DeskDrives(home)
+        val importer = UsbImport(drives, home)
+        val export = File(home, "SignalIntelGo/wardrives").apply { mkdirs() }
+        File(export, "SESSION_DEF.JSON").writeText(sessionJson("def"))
+
+        assertEquals(1, importer.importFolder(File(home, "SignalIntelGo")))
+        assertEquals(listOf("def"), drives.list().map { it.id })
+    }
+
+    @Test
     fun `a folder with no sessions imports nothing`() {
         val home = Files.createTempDirectory("usb-import-empty").toFile()
         val importer = UsbImport(DeskDrives(home), home)

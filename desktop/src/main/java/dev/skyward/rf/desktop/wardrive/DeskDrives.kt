@@ -1,11 +1,12 @@
 package dev.skyward.rf.desktop.wardrive
 
 import dev.skyward.rf.core.LatLon
+import dev.skyward.rf.core.appJson
+import dev.skyward.rf.wardrive.WardriveImport
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.wardrive.WardriveSession
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
@@ -48,19 +49,19 @@ class DeskDrives(home: File) {
     )
 
     private val dir = File(home, "wardrive").apply { mkdirs() }
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
-    /** Writes [payload] if it parses as a session; null when the link delivered something else. */
+    /**
+     * Writes [payload] if it reads as a drive; null when it does not.
+     *
+     * Validation and encoding go through the phone's own reader and JSON settings, so the desk
+     * refuses a newer build's file and writes the schema field exactly as the phone does.
+     */
     fun save(payload: String, from: String): Row? {
-        val session = runCatching {
-            json.decodeFromString(WardriveSession.serializer(), payload)
-        }.getOrNull() ?: return null
-        val stamped = if (session.from.isBlank() && from.isNotBlank()) session.copy(from = from) else session
+        val session = (WardriveImport.read(payload) as? WardriveImport.Result.Parsed)?.session
+            ?: return null
+        val stamped = if (session.from.isBlank()) session.copy(from = from.take(32)) else session
         val file = File(dir, "peer_${stamped.id}.json")
-        runCatching { file.writeText(json.encodeToString(WardriveSession.serializer(), stamped)) }
+        runCatching { file.writeText(appJson.encodeToString(WardriveSession.serializer(), stamped)) }
             .onFailure { return null }
         return row(stamped)
     }
@@ -75,7 +76,7 @@ class DeskDrives(home: File) {
      * red-to-green scale, so the scores and the radios heard at each fix have to come through.
      */
     fun points(id: String): List<WardrivePoint> = runCatching {
-        json.decodeFromString(WardriveSession.serializer(), File(dir, "peer_$id.json").readText())
+                    appJson.decodeFromString(WardriveSession.serializer(), File(dir, "peer_$id.json").readText())
     }.getOrNull()?.points.orEmpty()
 
     /**
@@ -90,7 +91,7 @@ class DeskDrives(home: File) {
         val best = LinkedHashMap<String, SignalRow>()
         for (file in files) {
             val session = runCatching {
-                json.decodeFromString(WardriveSession.serializer(), file.readText())
+                appJson.decodeFromString(WardriveSession.serializer(), file.readText())
             }.getOrNull() ?: continue
             val sender = session.from.ifBlank { session.name }
             for (fix in session.points) {
@@ -119,7 +120,7 @@ class DeskDrives(home: File) {
     fun list(): List<Row> {
         val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return emptyList()
         return files.mapNotNull { file ->
-            runCatching { json.decodeFromString(WardriveSession.serializer(), file.readText()) }.getOrNull()
+            runCatching { appJson.decodeFromString(WardriveSession.serializer(), file.readText()) }.getOrNull()
         }.map { row(it) }.sortedByDescending { it.startedAt }
     }
 
@@ -128,7 +129,7 @@ class DeskDrives(home: File) {
         val file = File(dir, "peer_$id.json")
         if (!file.isFile) return emptyList()
         val session = runCatching {
-            json.decodeFromString(WardriveSession.serializer(), file.readText())
+            appJson.decodeFromString(WardriveSession.serializer(), file.readText())
         }.getOrNull() ?: return emptyList()
         return session.points.map { LatLon(it.lat, it.lon) }
     }

@@ -169,6 +169,16 @@ data class KiwiSdrView(
 enum class IncidentKind { WRECK, MEDIC, TRAFFIC }
 
 /**
+ * What a road report is about, so a jam, a closure and roadworks do not share one glyph.
+ *
+ * SLOWDOWN is slow or queuing traffic (a jam, a lane reduced, a broken-down vehicle).
+ * ROAD_CLOSED is a closed road or lane, drawn as a barricade. CONSTRUCTION is roadworks,
+ * drawn as cones. Other road conditions the provider publishes (weather, flooding) stay on
+ * the slowdown road so every traffic marker still has one of the three shapes.
+ */
+enum class TrafficKind { SLOWDOWN, ROAD_CLOSED, CONSTRUCTION }
+
+/**
  * A live call from a public dispatch feed: a car wreck or a medical emergency.
  *
  * Nothing here was heard by this phone. These are the positions a dispatch centre published for
@@ -186,6 +196,8 @@ data class IncidentView(
     val lon: Double,
     /** The call type as the centre logged it, code and phrase included. */
     val type: String,
+    /** For [IncidentKind.TRAFFIC]: which road glyph this report draws. */
+    val trafficKind: TrafficKind = TrafficKind.SLOWDOWN,
     /** Where it is, in the centre's words: "NB 110 TORRANCE #1 LN". */
     val place: String = "",
     /** The centre or agency that logged the call. */

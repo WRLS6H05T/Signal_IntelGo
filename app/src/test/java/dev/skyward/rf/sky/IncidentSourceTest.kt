@@ -2,6 +2,7 @@ package dev.skyward.rf.sky
 
 import dev.skyward.rf.core.IncidentKind
 import dev.skyward.rf.core.LatLon
+import dev.skyward.rf.core.TrafficKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -268,6 +269,30 @@ class IncidentSourceTest {
         assertEquals(41.60, line.lat, 0.0001)
         assertEquals(-93.63, line.lon, 0.0001)
         assertTrue(line.detail.contains("One lane closed"))
+    }
+
+    @Test
+    fun `road reports are split into slowdowns, closures and roadworks`() {
+        val body = """
+            {"incidents":[
+              {"geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"jam","iconCategory":6,"events":[{"description":"Jam"}]}},
+              {"geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"lane","iconCategory":7,"events":[{"description":"Lane closed"}]}},
+              {"geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"road","iconCategory":8,"events":[{"description":"Road closed"}]}},
+              {"geometry":{"type":"Point","coordinates":[-93.6091,41.5868]},
+               "properties":{"id":"works","iconCategory":9,"events":[{"description":"Roadworks"}]}}
+            ]}
+        """.trimIndent()
+
+        val rows = source.parseNational(body, LatLon(41.5868, -93.6091)).associateBy { it.id }
+
+        assertEquals(IncidentKind.TRAFFIC, rows.getValue("jam").kind)
+        assertEquals(TrafficKind.SLOWDOWN, rows.getValue("jam").trafficKind)
+        assertEquals(TrafficKind.ROAD_CLOSED, rows.getValue("lane").trafficKind)
+        assertEquals(TrafficKind.ROAD_CLOSED, rows.getValue("road").trafficKind)
+        assertEquals(TrafficKind.CONSTRUCTION, rows.getValue("works").trafficKind)
     }
 
     /**

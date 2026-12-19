@@ -7,10 +7,8 @@ import dev.skyward.rf.core.RfObservation
 import dev.skyward.rf.core.SignalScale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -282,16 +280,11 @@ class WardriveEngine(
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
     fun importSession(json: String, from: String): Import {
-        // Asked as JSON first, and the schema read off it before it is decoded: a drive from a
-        // newer build has fields this one drops on the floor, so it has to be refused as a whole
-        // rather than stored looking complete.
-        val root = runCatching { appJson.parseToJsonElement(json) }.getOrNull()
-        if (root !is JsonObject) return Import.NOT_A_DRIVE
-        val schema = runCatching { root["schema"]?.jsonPrimitive?.intOrNull }.getOrNull() ?: 0
-        if (schema > WardriveSession.SCHEMA) return Import.NEWER_SCHEMA
-        val session = runCatching { appJson.decodeFromString<WardriveSession>(json) }.getOrNull()
-            ?: return Import.NOT_A_DRIVE
-        if (session.id.isBlank()) return Import.NOT_A_DRIVE
+        // The same reader the desk uses, so a file one end accepts is not refused by the other.
+        val session = when (val parsed = WardriveImport.read(json)) {
+            is WardriveImport.Result.Refused -> return parsed.reason
+            is WardriveImport.Result.Parsed -> parsed.session
+        }
         if (loadSession(session.id) != null) return Import.HELD
         val stamped = if (session.from.isBlank()) session.copy(from = from.take(32)) else session
         // A write that did not land is not a drive taken: the caller keeps the file and says so.

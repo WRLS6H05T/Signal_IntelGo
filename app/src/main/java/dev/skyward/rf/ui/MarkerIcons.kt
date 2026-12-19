@@ -484,8 +484,8 @@ fun DrawScope.drawKiwiIcon(at: Offset, r: Float, tint: Color) {
  * has just gone wrong - and the two short skid marks behind it say the same thing twice.
  */
 fun DrawScope.drawWreckIcon(at: Offset, r: Float, tint: Color) {
-    val bodyW = r * 1.62f
-    val bodyH = r * 0.84f
+    val bodyW = r * 1.72f
+    val bodyH = r * 0.88f
     val tailX = at.x - bodyW / 2f
 
     // Skid marks behind the car: the pair a hard stop leaves.
@@ -498,25 +498,52 @@ fun DrawScope.drawWreckIcon(at: Offset, r: Float, tint: Color) {
         )
     }
 
-    drawRoundRect(
-        color = tint,
-        topLeft = Offset(tailX, at.y - bodyH / 2f),
-        size = Size(bodyW, bodyH),
-        cornerRadius = CornerRadius(r * 0.3f),
-    )
-    // The cabin, darker: without it the body is a pill rather than a vehicle.
-    drawRoundRect(
-        color = tint.dim(0.4f),
-        topLeft = Offset(at.x - bodyW * 0.14f, at.y - bodyH * 0.3f),
-        size = Size(bodyW * 0.32f, bodyH * 0.6f),
-        cornerRadius = CornerRadius(r * 0.12f),
-    )
+    // Tilted off straight, with its wheels showing: a crashed car, not a car driving by.
+    withTransform({
+        rotate(-12f, at)
+    }) {
+        for (wheelX in floatArrayOf(-0.32f, 0.32f)) {
+            val cx = at.x + wheelX * bodyW
+            drawRoundRect(
+                color = tint.dim(0.6f),
+                topLeft = Offset(cx - r * 0.25f, at.y - bodyH / 2f - r * 0.16f),
+                size = Size(r * 0.5f, r * 0.22f),
+                cornerRadius = CornerRadius(r * 0.08f),
+            )
+            drawRoundRect(
+                color = tint.dim(0.6f),
+                topLeft = Offset(cx - r * 0.25f, at.y + bodyH / 2f - r * 0.06f),
+                size = Size(r * 0.5f, r * 0.22f),
+                cornerRadius = CornerRadius(r * 0.08f),
+            )
+        }
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(tailX, at.y - bodyH / 2f),
+            size = Size(bodyW, bodyH),
+            cornerRadius = CornerRadius(r * 0.3f),
+        )
+        // The cabin, darker: without it the body is a pill rather than a vehicle.
+        drawRoundRect(
+            color = tint.dim(0.4f),
+            topLeft = Offset(at.x - bodyW * 0.14f, at.y - bodyH * 0.3f),
+            size = Size(bodyW * 0.32f, bodyH * 0.6f),
+            cornerRadius = CornerRadius(r * 0.12f),
+        )
+        // A buckled crease across the nose: the bodywork is bent, not just parked.
+        drawLine(
+            color = tint.dim(0.5f),
+            start = Offset(at.x + bodyW * 0.26f, at.y - bodyH * 0.32f),
+            end = Offset(at.x + bodyW * 0.34f, at.y + bodyH * 0.3f),
+            strokeWidth = r * 0.12f,
+        )
 
-    // The impact burst: three spikes off the nose, which is what makes it a collision.
-    val nose = Offset(at.x + bodyW / 2f, at.y)
-    drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y - r * 0.48f), r * 0.15f)
-    drawLine(tint, nose, Offset(nose.x + r * 0.88f, nose.y), r * 0.15f)
-    drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y + r * 0.48f), r * 0.15f)
+        // The impact burst: three spikes off the nose, which is what makes it a collision.
+        val nose = Offset(at.x + bodyW / 2f, at.y)
+        drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y - r * 0.48f), r * 0.15f)
+        drawLine(tint, nose, Offset(nose.x + r * 0.88f, nose.y), r * 0.15f)
+        drawLine(tint, nose, Offset(nose.x + r * 0.66f, nose.y + r * 0.48f), r * 0.15f)
+    }
 }
 
 /**
@@ -544,36 +571,120 @@ fun DrawScope.drawMedicalIcon(at: Offset, r: Float, tint: Color) {
 }
 
 /**
- * A live road report: the cone that closes a lane.
+ * A slowdown: a red road, tilted, with lane dashes down its middle.
  *
- * A jam, a closure and roadworks are one thing to a driver - traffic is not going through the
- * way it should - so one shape carries all of them, and the card says which one it is in the
- * provider's own words. It is deliberately nothing like the crash glyph: the whole point of the
- * layer is that a jam is read as a jam and not as somebody's wreck.
+ * A jam is not a crash and not roadworks. The red strip with its dashed lane line says "the
+ * road is slow here" and reads differently from the barricade and the cones beside it.
  */
-fun DrawScope.drawTrafficIcon(at: Offset, r: Float, tint: Color) {
-    val baseW = r * 1.66f
-    val top = at.y - r * 1.5f
-    val bottom = at.y + r * 1.05f
-    val cone = Path().apply {
-        moveTo(at.x, top)
-        lineTo(at.x + baseW / 2f, bottom)
-        lineTo(at.x - baseW / 2f, bottom)
-        close()
+fun DrawScope.drawSlowTrafficIcon(at: Offset, r: Float, tint: Color) {
+    val roadW = r * 1.25f
+    val roadH = r * 2.7f
+    withTransform({
+        rotate(-16f, at)
+    }) {
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(at.x - roadW / 2f, at.y - roadH / 2f),
+            size = Size(roadW, roadH),
+            cornerRadius = CornerRadius(r * 0.22f),
+        )
+        // Two pale dashes down the centre: the lane line that makes the strip a road.
+        val dash = Color.White.copy(alpha = 0.85f * tint.alpha)
+        drawLine(
+            color = dash,
+            start = Offset(at.x, at.y - r * 0.95f),
+            end = Offset(at.x, at.y - r * 0.35f),
+            strokeWidth = r * 0.2f,
+        )
+        drawLine(
+            color = dash,
+            start = Offset(at.x, at.y + r * 0.15f),
+            end = Offset(at.x, at.y + r * 0.95f),
+            strokeWidth = r * 0.2f,
+        )
     }
-    drawPath(cone, tint)
-    // The reflective sleeve, darker so the cone reads as a cone and not as a triangle.
+}
+
+/**
+ * A closed road or lane: the striped sawhorse barricade a road crew puts across it.
+ *
+ * Two splayed legs carry the plank across the top; dark diagonal stripes across the plank
+ * make it a hazard board instead of a fence. The shape is unmistakable beside the road and
+ * the cones.
+ */
+fun DrawScope.drawRoadClosedIcon(at: Offset, r: Float, tint: Color) {
+    // Legs first, so the board sits in front of them.
     drawLine(
-        color = tint.dim(0.42f),
-        start = Offset(at.x - baseW * 0.29f, at.y - r * 0.12f),
-        end = Offset(at.x + baseW * 0.29f, at.y - r * 0.12f),
+        color = tint.dim(0.8f),
+        start = Offset(at.x - r * 0.62f, at.y - r * 0.3f),
+        end = Offset(at.x - r * 1.0f, at.y + r * 1.22f),
         strokeWidth = r * 0.3f,
     )
-    // The foot it stands on, wider than the cone so the shape has a base at five pixels.
-    drawRoundRect(
-        color = tint.dim(0.25f),
-        topLeft = Offset(at.x - baseW * 0.72f, bottom - r * 0.08f),
-        size = Size(baseW * 1.44f, r * 0.26f),
-        cornerRadius = CornerRadius(r * 0.1f),
+    drawLine(
+        color = tint.dim(0.8f),
+        start = Offset(at.x + r * 0.62f, at.y - r * 0.3f),
+        end = Offset(at.x + r * 1.0f, at.y + r * 1.22f),
+        strokeWidth = r * 0.3f,
     )
+    // The barricade plank across the top.
+    val boardW = r * 2.56f
+    val boardH = r * 0.84f
+    val boardTop = at.y - r * 0.98f
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(at.x - boardW / 2f, boardTop),
+        size = Size(boardW, boardH),
+        cornerRadius = CornerRadius(r * 0.14f),
+    )
+    // Hazard stripes: dark slashes across the plank.
+    val stripe = tint.dim(0.25f)
+    for (i in -1..1) {
+        val cx = at.x + i * r * 0.72f
+        drawLine(
+            color = stripe,
+            start = Offset(cx - r * 0.24f, boardTop + boardH * 0.08f),
+            end = Offset(cx + r * 0.24f, boardTop + boardH * 0.92f),
+            strokeWidth = r * 0.17f,
+        )
+    }
+}
+
+/** Unit cone, reused so a repaint allocates no path. */
+private object ConeGlyph {
+    val cone: Path = Path().apply {
+        moveTo(0f, -1.5f)
+        lineTo(0.83f, 1.05f)
+        lineTo(-0.83f, 1.05f)
+        close()
+    }
+}
+
+/** One traffic cone at [at]: the shape roadworks are marked with. */
+private fun DrawScope.drawCone(at: Offset, r: Float, tint: Color) {
+    withTransform({
+        translate(at.x, at.y)
+        scale(r, r, Offset.Zero)
+    }) {
+        drawPath(ConeGlyph.cone, tint)
+        // The reflective sleeve, darker so the cone reads as a cone and not as a triangle.
+        drawLine(
+            color = tint.dim(0.42f),
+            start = Offset(-0.48f, -0.12f),
+            end = Offset(0.48f, -0.12f),
+            strokeWidth = 0.3f,
+        )
+        // The foot it stands on, wider than the cone so the shape has a base at five pixels.
+        drawRoundRect(
+            color = tint.dim(0.25f),
+            topLeft = Offset(-1.2f, 0.97f),
+            size = Size(2.4f, 0.26f),
+            cornerRadius = CornerRadius(0.1f),
+        )
+    }
+}
+
+/** Roadworks: a pair of cones, the picture every driver knows as construction ahead. */
+fun DrawScope.drawConstructionIcon(at: Offset, r: Float, tint: Color) {
+    drawCone(Offset(at.x - r * 0.58f, at.y + r * 0.14f), r * 0.78f, tint)
+    drawCone(Offset(at.x + r * 0.52f, at.y - r * 0.12f), r * 0.94f, tint)
 }

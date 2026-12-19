@@ -744,6 +744,10 @@ class BlePeer(private val context: Context) {
         )
         // Per link, so a phone on two of them compares each one's choice on its own.
         if (decoded.share.isNotBlank()) link?.share = decoded.share
+        if (decoded.boardWifi.isNotEmpty() || decoded.boardBle.isNotEmpty()) {
+            onPeerBoard?.invoke(decoded.boardWifi, decoded.boardBle)
+        }
+        if (decoded.entities.isNotEmpty()) onPeerEntities?.invoke(decoded.entities)
         if (decoded.wifi.isNotEmpty() || decoded.ble.isNotEmpty() || fix != null) {
             onRemote?.invoke(decoded.wifi, decoded.ble, fix)
         }

@@ -5,6 +5,7 @@ import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.IncidentKind
 import dev.skyward.rf.core.IncidentView
 import dev.skyward.rf.core.LatLon
+import dev.skyward.rf.core.TrafficKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -662,6 +663,21 @@ class IncidentSource(
         }
     }
 
+    /**
+     * Which road glyph a traffic category draws.
+     *
+     * TomTom's icon categories are the provider's own classification: 6 is a jam, 7 a lane
+     * closed, 8 a road closed, 9 roadworks, 14 a broken-down vehicle, and the rest are weather
+     * on the carriageway. A jam or a lane closure is not roadworks, so they get different
+     * glyphs: the slowdown road, the barricade for closed lanes and roads, and cones for
+     * roadworks. Anything else road-related uses the slowdown road.
+     */
+    internal fun nationalTrafficKind(iconCategory: Int?): TrafficKind = when (iconCategory) {
+        7, 8 -> TrafficKind.ROAD_CLOSED
+        9 -> TrafficKind.CONSTRUCTION
+        else -> TrafficKind.SLOWDOWN
+    }
+
     /** The same read, with the counts the card needs to say what the answer held. */
     internal fun parseNationalAnswer(body: String, observer: LatLon): NationalAnswer {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
@@ -700,6 +716,7 @@ class IncidentSource(
                 IncidentView(
                     id = id,
                     kind = kind,
+                    trafficKind = nationalTrafficKind(props.int("iconCategory")),
                     lat = lat,
                     lon = lon,
                     type = lines.firstOrNull().orEmpty()

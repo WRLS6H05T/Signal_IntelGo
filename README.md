@@ -872,17 +872,19 @@ Setup -> **Two devices** links the phones over BLE. There is no host and no foll
 phone assigns the other a sweep or rewrites its settings: the screen-size split alone decides that
 the larger screen shows the globe and the smaller one the wardriving view.
 
-**Sharing with** says whose phone is on the other end. **MY OWN DEVICES** shares everything below;
-**A FRIEND** shares the radios, the fix, the board intel and the entity table both ways, and keeps
-forwarded Watcher commands on your own devices. Recorded drives are not on this link at all, in
-either direction - a drive is a file, and files go over the cable.
+**Sharing with** says whose phone is on the other end. **MY OWN DEVICES** shares the radios, the fix,
+board intel, recording status and the entity table with another phone on the same setting.
+**A FRIEND** shares the radios, the fix, board intel and the entity table with another phone on the
+same setting, and keeps whether a drive is recording private. Recorded drives are not on this link
+at all, in either direction - a drive is a file, and files go over the cable.
 
 The choice is announced over the link with every message, and the entity table crosses only
 between two devices that made the same one. A phone set to a friend and one set to your own
-devices stay linked and still share the radios and the fix; each PEER card then says the other
-device is on a different setting, instead of the intel quietly stopping.
+devices stay linked and still share the radios, fix and board intel; each PEER card then says the
+other device is on a different setting, instead of the intel quietly stopping. The desk announces
+no choice and still receives the table, matching the phone's setting.
 
-Five things travel, the same way in both directions:
+Four things travel, the same way in both directions:
 
 | What | Why |
 | --- | --- |
@@ -890,9 +892,8 @@ Five things travel, the same way in both directions:
 | the GPS fix | the other phone's position while this one has none |
 | board intel | an ESP32 on one phone's cable is a radio on both |
 | logged entities | satellites, aircraft, drones, mesh nodes and watch hits, drawn cyan as the peer's catch |
-| Watcher commands | a command said to either phone is obeyed by both |
 
-The **PEER** card names the other phone, its screen role, its Wi-Fi/BLE totals, its GPS and
+The **PEER** card names the other phone, its Wi-Fi/BLE totals, its GPS and
 cellular state, its board and whether it is recording, and how many entities it has shared. Its
 catches join the map and the globe in the layer they belong to, coloured cyan and labelled
 `shared by the linked phone`, so the card never claims them as this phone's own.

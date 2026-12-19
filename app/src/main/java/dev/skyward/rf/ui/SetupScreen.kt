@@ -1011,11 +1011,13 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 if (settings.peerShareMode == PeerProtocol.SHARE_FRIEND) {
-                                    "Intel only, both ways: radios, the fix, board intel and the entity table. " +
-                                        "The drive library stays on your own devices."
+                                    "A friend's phone on the same setting shares radios, the fix, board " +
+                                        "intel and the entity table. Whether a drive is recording stays " +
+                                        "private. Drives go by USB cable, not this link."
                                 } else {
-                                    "A second device of yours: everything above, plus your recorded drives " +
-                                        "on request."
+                                    "A second device of yours on the same setting shares radios, the fix, " +
+                                        "board intel, recording status and the entity table. Drives go by " +
+                                        "USB cable, not this link."
                                 },
                                 color = Sky.textDim,
                                 fontSize = 10.sp,

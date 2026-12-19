@@ -154,8 +154,9 @@ data class Settings(
     val peerHost: String = "",
     /**
      * Whose phone is on the other end: "own" for a second device of yours, "friend" for one
-     * someone else is holding. Both share radios, the fix and intel; only your own devices also
-     * share drives, record the same road and forward Watcher commands.
+     * someone else is holding. Radios, the fix and board intel travel either way; the entity
+     * table crosses only between devices that chose the same setting, and a friend setting keeps
+     * whether a drive is recording private. Recorded drives go over the USB cable, not the link.
      */
     val peerShareMode: String = "own",
     /** Scan job per board, keyed by the board's id. See ScanPlan: the peer link assigns none. */

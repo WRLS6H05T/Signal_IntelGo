@@ -1,11 +1,14 @@
 package dev.skyward.rf.desktop.wardrive
 
+import dev.skyward.rf.core.appJson
+import dev.skyward.rf.wardrive.WardriveImport
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.wardrive.WardriveSession
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
@@ -69,7 +72,33 @@ class DeskDrivesTest {
         val store = DeskDrives(home)
 
         assertEquals(null, store.save("{\"not\":\"a drive\"}", "pixel"))
+        // A blank id used to write peer_.json, a drive no list or track could ever name.
+        assertEquals(null, store.save("{\"schema\":1,\"id\":\" \",\"name\":\"blank\",\"startedAt\":1}", "pixel"))
         assertEquals(0, store.list().size)
         assertEquals(0, store.track("missing").size)
+    }
+
+    @Test
+    fun `a drive from a newer build is refused, and a saved drive keeps the phone's schema`() {
+        val home = Files.createTempDirectory("desk-drives-schema").toFile()
+        val store = DeskDrives(home)
+        // Encoded as the phone encodes it, schema field included.
+        val json = appJson.encodeToString(WardriveSession.serializer(), session())
+        val future = json.replace(
+            "\"schema\":${WardriveSession.SCHEMA}",
+            "\"schema\":${WardriveSession.SCHEMA + 1}",
+        )
+
+        assertEquals("newer format, dropped whole", null, store.save(future, "pixel"))
+        assertEquals(0, store.list().size)
+
+        val row = store.save(json, "pixel")
+        assertNotNull(row)
+        val file = java.io.File(home, "wardrive/peer_abc.json")
+        assertTrue(
+            "desktop writes the schema field the phone writes",
+            file.readText().contains("\"schema\":${WardriveSession.SCHEMA}"),
+        )
+        assertTrue("the phone reader accepts what the desk stored", WardriveImport.read(file.readText()) is WardriveImport.Result.Parsed)
     }
 }

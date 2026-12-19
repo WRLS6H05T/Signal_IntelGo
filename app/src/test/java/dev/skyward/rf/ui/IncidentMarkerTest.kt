@@ -3,6 +3,7 @@ package dev.skyward.rf.ui
 import dev.skyward.rf.core.IncidentKind
 import dev.skyward.rf.core.IncidentView
 import dev.skyward.rf.core.Layer
+import dev.skyward.rf.core.TrafficKind
 import dev.skyward.rf.sky.AirspaceEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,9 +25,11 @@ class IncidentMarkerTest {
         medical: Boolean = false,
         lat: Double = 34.05,
         lon: Double = -118.24,
+        trafficKind: TrafficKind = TrafficKind.SLOWDOWN,
     ) = IncidentView(
         id = id,
         kind = kind,
+        trafficKind = trafficKind,
         lat = lat,
         lon = lon,
         type = when {
@@ -149,6 +152,23 @@ class IncidentMarkerTest {
         // Units and the ambulance line are dispatch facts; a jam has neither of them.
         assertTrue(!lines.containsKey("Units"))
         assertTrue(!lines.containsKey("Ambulance"))
+    }
+
+    @Test
+    fun `each road report keeps its kind for its own glyph`() {
+        val calls = listOf(
+            call("slow", IncidentKind.TRAFFIC, lat = 34.05),
+            call("closed", IncidentKind.TRAFFIC, lat = 34.06, trafficKind = TrafficKind.ROAD_CLOSED),
+            call("works", IncidentKind.TRAFFIC, lat = 34.07, trafficKind = TrafficKind.CONSTRUCTION),
+        )
+
+        val out = markers(calls).associateBy { it.incident?.id }
+        assertEquals(TrafficKind.SLOWDOWN, out.getValue("slow").incident?.trafficKind)
+        assertEquals(TrafficKind.ROAD_CLOSED, out.getValue("closed").incident?.trafficKind)
+        assertEquals(TrafficKind.CONSTRUCTION, out.getValue("works").incident?.trafficKind)
+        assertEquals(Layer.TRAFFIC, out.getValue("slow").layer)
+        assertEquals(Layer.TRAFFIC, out.getValue("closed").layer)
+        assertEquals(Layer.TRAFFIC, out.getValue("works").layer)
     }
 
     @Test

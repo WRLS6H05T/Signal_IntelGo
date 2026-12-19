@@ -626,8 +626,9 @@ class Container(context: Context) {
     /**
      * Whether the phone on the other end is a friend rather than a second device of yours.
      *
-     * A friend's phone shares the radio picture and the entity table, and nothing that is about
-     * this phone: the drive library stays here.
+     * A friend's phone shares the radio picture and the entity table with another phone on the
+     * same setting; whether a drive is recording stays private. Drives themselves always go over
+     * the USB cable, never this link.
      */
     fun sharingWithFriend(): Boolean =
         settingsStore.current.peerShareMode == PeerProtocol.SHARE_FRIEND
