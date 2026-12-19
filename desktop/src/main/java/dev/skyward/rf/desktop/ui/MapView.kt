@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +60,7 @@ import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.SatView
-import dev.skyward.rf.sky.AircraftMotion
+import dev.skyward.rf.sky.AircraftEase
 import dev.skyward.rf.sky.SatTracker
 import dev.skyward.rf.desktop.hardware.BoardState
 import kotlin.math.abs
@@ -252,6 +253,10 @@ fun MapView(
     // Planes are carried forward from their last reported fix on every frame. The feed answers
     // every ten seconds; redrawing only then left them standing still in between, while a frame
     // clock lets them glide along their own heading and speed at the map's refresh rate.
+    // Each new feed list also starts a short slide from the drawn spot to the corrected one, so
+    // a turn or a late fix eases into place instead of snapping.
+    val ease = remember { AircraftEase() }
+    SideEffect { ease.onUpdate(aircraft, System.currentTimeMillis()) }
     var airClockMs by remember { mutableStateOf(0L) }
     val hasMovingAir = layers.aircraft && aircraft.isNotEmpty()
     LaunchedEffect(hasMovingAir) {
@@ -358,6 +363,7 @@ fun MapView(
                 tiles = tiles,
                 generation = generation,
                 airNowMs = airClockMs,
+                ease = ease,
                 camLat = camLat,
                 camLon = camLon,
                 zoom = zoom,
@@ -460,6 +466,7 @@ private fun DrawScope.drawMap(
     tiles: TileStore,
     generation: Int,
     airNowMs: Long,
+    ease: AircraftEase,
     camLat: Double,
     camLon: Double,
     zoom: Double,
@@ -716,14 +723,14 @@ private fun DrawScope.drawMap(
     // ---- aircraft ----
     aircraft.forEach { plane ->
         val lift = (ln(1.0 + ((plane.altFt ?: 0) * 0.3048) / 500.0) * 0.022).coerceIn(0.0, 0.30)
-        val at_ = AircraftMotion.position(plane, airNowMs)
+        val at_ = ease.position(plane, airNowMs)
         if (!place(at_.lat, at_.lon, lift)) return@forEach
         val at = Offset(pt[0], pt[1])
         if (t > 0.5f && place(at_.lat, at_.lon, 0.0)) {
             drawLine(Desk.text.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
         }
         drawCircle(Desk.text, radius = 1.8.dp.toPx(), center = at)
-        val heading = Math.toRadians(plane.trackDeg)
+        val heading = Math.toRadians(ease.headingDeg(plane, airNowMs))
         drawLine(
             Desk.text.copy(alpha = 0.8f),
             at,
