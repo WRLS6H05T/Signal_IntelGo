@@ -58,9 +58,9 @@ object PeerProtocol {
     /**
      * One entity this phone has logged, offered to the other one.
      *
-     * [layer] is the Layer name, so a satellite arrives as a satellite and an aircraft as an
-     * aircraft: the receiving phone plots it in the same layer it would have plotted its own
-     * catch, tagged as the peer's. The position is where it was caught, not where it is now.
+     * [layer] is the Layer name. The position is where it was caught, not where the object is
+     * now, so the receiver plots only fixed catches. Satellite, aircraft and drone catches stay
+     * in the shared intel table and are passed on, but are not drawn at the catch spot.
      */
     @Serializable
     data class Entity(

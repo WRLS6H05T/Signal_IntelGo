@@ -549,11 +549,14 @@ fun buildMarkers(
     // NORAD 25544 is one index in ten thousand, so whether it survived depended on the stride.
     // The ISS is the one object everyone looks for, so it is always plotted.
     val plottedSats: List<SatView> = if (showSats) sampleSats(sky.sats, maxSats) else emptyList()
-    // What the other phone caught, where it caught it. Drawn in the layer the entity belongs
-    // to, so a friend's aircraft is a plane and their satellite is a satellite, but coloured
-    // cyan and labelled as theirs: it is not this phone's catch.
+    // What the other phone caught, where it caught it. Fixed things are drawn in the layer the
+    // entity belongs to, coloured cyan and labelled as theirs: it is not this phone's catch.
+    // Moving catches are not plotted: a satellite or aircraft catch stores the spot where the
+    // other phone heard it, not where the object is now, so plotting them left a pile of stale
+    // satellite marks around one place. They stay in the shared intel table and are passed on.
     for (e in peerEntities) {
         val layer = runCatching { Layer.valueOf(e.layer) }.getOrNull() ?: continue
+        if (layer == Layer.SATELLITE || layer == Layer.AIRCRAFT || layer == Layer.DRONE) continue
         out.add(
             MapMarker(
                 key = "PEER:" + e.key,

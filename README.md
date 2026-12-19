@@ -891,12 +891,14 @@ Four things travel, the same way in both directions:
 | Wi-Fi and BLE sweeps | each phone's own radios, merged into both tables at the fix they were heard |
 | the GPS fix | the other phone's position while this one has none |
 | board intel | an ESP32 on one phone's cable is a radio on both |
-| logged entities | satellites, aircraft, drones, mesh nodes and watch hits, drawn cyan as the peer's catch |
+| logged entities | satellites, aircraft, drones, mesh nodes and watch hits; fixed catches are drawn cyan on the map |
 
 The **PEER** card names the other phone, its Wi-Fi/BLE totals, its GPS and
 cellular state, its board and whether it is recording, and how many entities it has shared. Its
-catches join the map and the globe in the layer they belong to, coloured cyan and labelled
-`shared by the linked phone`, so the card never claims them as this phone's own.
+fixed catches join the map and the globe in the layer they belong to, coloured cyan and labelled
+`shared by the linked phone`, so the card never claims them as this phone's own. Satellite,
+aircraft and drone catches stay in the shared table but are not placed on the map: their stored
+position is where the other phone caught them, not where they are now.
 
 A board's sweep is the one thing still assigned by hand: in each board's expanded **ESP32** card a
 **SCAN** drop-down picks the band, and **GPS** is a separate switch because it applies to any band.
