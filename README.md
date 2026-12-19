@@ -69,20 +69,20 @@ Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_Inte
 
 ## Screenshots
 
-| Map | LIVE |
+| Globe with the ESP32 board | LIVE |
 | --- | --- |
-| ![Map with the PEER, ESP32 and INTEL boxes](docs/screenshots/signal-intelgo-1.png) | ![The LIVE strip and signal distribution](docs/screenshots/signal-intelgo-2.png) |
-| Three sources on one screen: the PEER box carries the linked handset's own scan and fix, the ESP32 box the board on the USB lead, and the INTEL tab the 1511 entries behind them, over a greyscale basemap that leaves RF colour as the only colour meaning anything. | Points, distance, best level, networks and devices heard, what is logged, and the five bins that fill as a drive goes on. |
+| ![Globe with entity markers, live aircraft and the ESP32 box](docs/screenshots/signal-intelgo-1.png) | ![The LIVE strip and signal distribution](docs/screenshots/signal-intelgo-2.png) |
+| Zoomed out the map is the lit globe: entities heard in this session ring the continents with their halos, live aircraft cross between them, the collapsed ESP32 box names the SignalSensor v1.5.5 board on a USB cable, and INTEL counts 6,651 entries. | WARDRIVE IDLE waits for a tap, then points, distance, best level, networks and devices heard and what is logged fill in, above the five bins that fill as a drive goes on. |
 
-| Globe | Setup: satellites |
+| ESP32 board details | Sensor board |
 | --- | --- |
-| ![Globe zoom](docs/screenshots/signal-intelgo-3.png) | ![Satellite groups and entity colour](docs/screenshots/signal-intelgo-4.png) |
-| Zoomed out the map becomes the lit sphere: satellites sky blue, logged entities violet with a halo, the phone's own fix a ringed marker, and SPIN stepping the orbit. | The data folder printed as a plain path so a drive can be copied off, 11,090 Celestrak element sets with a switch per group, and the entity palette. |
+| ![The ESP32 card open over the globe](docs/screenshots/signal-intelgo-3.png) | ![ESP32 sensor board in a white case with antenna and USB cable](docs/screenshots/esp32-sensor-board.jpg) |
+| The ESP32 card opened over the map: the C5 board on the cable, its firmware, the cable link, its own GPS state and position, the scans picked for it and the baud rate. | The board in its case: an ESP32 with a GPS module and an antenna, on a USB cable. It sends its Wi-Fi, BLE and fix to the phone over the wire. |
 
-| Two devices | Logged |
+| Setup: app and devices | Setup: data, satellites and mesh |
 | --- | --- |
-| ![Two devices over BLE](docs/screenshots/signal-intelgo-5.png) | ![Logged entities and signals](docs/screenshots/signal-intelgo-6.png) |
-| The phone set to HOST keeps the globe and pushes its scan, map and layer settings to the linked handset, which wardrives on its own; permissions sit underneath. | What a session adds up to: 2,266 entities and 120 placed signals, with CSV, GeoJSON and WIGLE KML going out. |
+| ![Setup side by side: app, location, offline mode, MQTT, ESP32 sensors](docs/screenshots/signal-intelgo-4.png) | ![Setup side by side: data folder, satellite groups, Meshtastic, WADAMESH, MeshCore](docs/screenshots/signal-intelgo-5.png) |
+| Setup in the side-by-side split. On the left: the community aircraft feed, Phone GPS and offline mode. On the right: the MQTT broker and password, and the switches for ESP32 boards, board GPS fallback, MQTT ingest, USB boards and Sub-GHz. | The other half of Setup: the data folder printed as a plain path so a drive can be copied off, 10,994 CelesTrak element sets with a switch per group, and the switches for Meshtastic MQTT, WADAMESH direct transfer and radio, and the MeshCore observer bridge. |
 
 ---
 
