@@ -1,0 +1,157 @@
+# Signal IntelGo Field (Freenove CYD 2.8, FNK0103)
+
+Firmware for the Freenove ESP32 Display 2.8 (FNK0103, classic ESP32-WROOM-32E).
+It sweeps Wi-Fi 2.4 GHz and BLE, shows the findings on the 320x240 touch
+screen, and sends the same transcript to the Android app and the desktop app.
+
+## Board variants
+
+Both 2.8-inch FNK0103 variants are 240x320, BGR, no inversion, with an XPT2046
+resistive touch controller.
+
+| Variant | Display driver | PlatformIO env |
+| --- | --- | --- |
+| **FNK0103F** | ILI9341 | `freenove_cyd_2_8` (default) |
+| **FNK0103B** | ST7789 | `freenove_cyd_2_8_st7789` |
+
+If the screen is blank or white after flashing, build and flash the other env.
+The display pins, setup values and touch calibration come from Freenove's
+`Freenove_ESP32_Display` documentation and board support files.
+
+## Touch controls
+
+- Tap a filter chip: ALL / AP / BLE. The AP chip shows access points and clients.
+- Tap a list row: open its detail page.
+- Footer on list: `SCAN`, `PREV`, `NEXT`, `SETUP`.
+- Footer on status: `SCAN`, `SETUP`, `TOOLS`, `LIST`.
+- Footer on detail: `PREV`, `NEXT`, `LIST`, `HUNT`; Wi-Fi signals add `MON`, BLE
+  signals add `ENUM`.
+- GATT enum: tap `ENUM` on a BLE signal. The board connects and lists services,
+  characteristics (with `R` when readable), descriptor UUIDs, and hex values
+  for readable characteristics. Footer: `BACK`, `PREV`, `NEXT`, `LIST`.
+- BLE detail shows `connectable` or `adv only`. Advertising-only devices do not
+  accept a GATT link, so ENUM shows a note instead of trying to connect.
+- The list keeps one row per MAC. A repeated MAC is merged, not shown twice.
+- Fox hunt: tap `HUNT` on a selected signal. The board repeats sweeps for that
+  signal and shows live RSSI, trend (HOTTER/COLDER/STEADY), peak and a meter.
+  The RGB LED shows strength: green strong, amber medium, red weak.
+  Footer: `BACK`, `LIST`, `RESET` (peak), `SCAN`.
+- Wi-Fi client scan: every normal sweep also listens on Wi-Fi channels 1-13
+  for probe requests and data frames and lists client MACs with a green `C`
+  icon. The console verb `clientscan` prints the same client list.
+- AP filter lists each access point with its known clients below it. Clients
+  with no known access point go at the bottom. The ALL view also puts clients
+  with no known access point at the bottom.
+- Footer on settings: `SCAN`, `LIST`, `STATUS`, `ROTATE`.
+- Settings page: color theme, landscape/portrait orientation and a `TOOLS >`
+  button, saved in flash.
+  Themes: CLASSIC, AMBER, GREEN, VIOLET, WATERMELON, BUBBLEGUM, ICE and FIRE.
+- RGB LED: smooth blue-to-green fade while a sweep runs. On the list, the AP
+  chip sets steady green and the BLE chip sets steady blue. Fox hunt strength
+  keeps priority.
+- BOOT button (GPIO 0): start a new sweep.
+- Footer buttons match the top filter chips: both use the same height, corner
+  radius, text size and gap. The header loading bar fills the full header width
+  while a sweep runs.
+
+## Recon tools
+
+Tap `TOOLS` on the status footer or `TOOLS >` on the settings page to open the
+tool menu. The Signal IntelGo rounded panels, header, footer and list style stay
+the same.
+
+| Row | Tool | What it shows | Footer |
+| --- | --- | --- | --- |
+| 1 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count | `BACK`, `SCAN`, `STATUS`, `LIST` |
+| 2 | Probe watch | Clients that sent probe requests, by count and maker | `BACK`, `PREV`, `NEXT`, `LIST` |
+| 3 | WPS survey | APs with WPS IE, locked/configured state, channel, maker | `BACK`, `PREV`, `NEXT`, `LIST` |
+| 4 | Security survey | Auth suite, PMF (off/cap/req), WPS, weak-first sort | `BACK`, `PREV`, `NEXT`, `LIST` |
+| 5 | Alerts | Passive monitors: deauth flood, beacon flood, evil twin, open bait AP, BLE flood, tool badge, Pwnagotchi, card skimmer | `BACK`, `PREV`, `NEXT`, `LIST` |
+| 6 | Honeypot AP | Phantom open bait AP with a local captive portal, hit counter, client list and editable SSID/BSSID/title | `BACK`, `ON`/`OFF`, `SAVE`, `LIST` |
+| 7 | Save CSV | Writes AP, client and BLE tables to microSD | same menu |
+| 8 | USB capture | Starts/stops 802.11 radiotap PCAP streaming on USB | same menu |
+| 9 | Packet monitor | Live 802.11 frames: rate, totals by type, channel, RSSI, length and MACs | `BACK`, `START`/`STOP`, `RESET`, `LIST` |
+
+Tools notes:
+
+- Anomaly alerts are passive heuristics from captured 802.11 and BLE frames.
+  A new alert flashes the RGB LED red for 1.5 seconds.
+- Honeypot AP is the Phantom open-network honeypot. It uses a bait SSID and a
+  locally-administered BSSID. While it is on, `HIT n` shows in the top bar.
+- Tap the SSID, BSSID or PORTAL line on the Honeypot screen to cycle presets.
+  Presets are saved in NVS. The USB console can set any text:
+  `phantom name X`, `phantom bssid X`, `phantom title X`, `phantom body X`.
+- The captive portal page is local. A file at `/wg_portal.html` on the microSD
+  card overrides the built-in page. Nothing a client sends is read or logged.
+- CSV files on the microSD card: `/wg_recon_aps.csv`, `/wg_recon_clients.csv`,
+  `/wg_recon_ble.csv`. BLE CSV includes vendor, connectable and seen fields.
+  Public BLE addresses use the MAC maker lookup like APs.
+- PCAP mode hops channels 1-13 and streams radiotap records on USB. Custom
+  pcap capture is on the USB serial port, not on the screen.
+- Packet Monitor runs on the screen only. From the Tools row it hops channels
+  1-13 and shows all newest management (M), control (C) and data (D) frames
+  with transmitter and receiver MACs. From a Wi-Fi signal detail page, tap `MON`
+  to lock to that signal's channel and show only frames where its MAC is the
+transmitter, receiver or BSSID. `BACK` returns to the detail page. Tap `STOP`
+  and `START` to pause or restart.
+
+## Build and flash
+
+```sh
+pio run -e freenove_cyd_2_8 -t upload --upload-port COM8
+```
+
+Or write the three classic-ESP32 images with esptool:
+
+```sh
+pio run -e freenove_cyd_2_8
+python -m esptool --chip esp32 -p COM8 -b 460800 write_flash \
+  0x1000  .pio/build/freenove_cyd_2_8/bootloader.bin \
+  0x8000  .pio/build/freenove_cyd_2_8/partitions.bin \
+  0x10000 .pio/build/freenove_cyd_2_8/firmware.bin
+```
+
+For the ST7789 variant, use `-e freenove_cyd_2_8_st7789` and the matching
+build folder. The partition table is `huge_app.csv` (3 MB app), because Wi-Fi,
+BLE, the screen and the console do not fit the default 1.2 MB OTA slot.
+Flashing erases the board's current firmware. A full 4 MB backup of the
+stock firmware was made before flashing; keep it if you want the miner back.
+
+## App and desktop connection
+
+Plug the board into the phone or computer with a USB data cable. The console
+runs at **115200 8N1** on the CH340 USB-serial bridge. Both apps recognise the
+banner `Signal IntelGo sensor field` and send their normal sensor verbs:
+
+```
+status      banner, counts, board, link, battery
+gps         "GPS: not detected" (this board has no GNSS)
+scanap      AP <mac> RSSI <dbm> CH <n> SSID=<name>
+clientscan  CLIENT <mac> RSSI <dbm> CH <n> [AP=<name>]
+blescan     BLE <addr> RSSI <dbm> NAME=<name>
+stopscan    acknowledged; sweeps are on demand
+dump        status plus AP, client and BLE listings, closed by END
+```
+
+The app polls `status`, `gps`, `scanap`, `blescan`; the desktop SensorHost
+uses the same parser and verbs. These new console verbs add the recon tools:
+
+```
+survey / security        AP auth, AKM suite, PMF bits, WPS bits
+probes                   probe watch clients
+channels                 channel frame rates, AP count, BLE ads
+alerts                   anomaly monitor counters
+csv                      save AP/client/BLE CSV to microSD
+phantom on|off|name X|bssid X|title X|body X   honeypot AP and portal
+pcap on|off              radiotap pcap stream on USB
+hex on|off               text hex stream on USB
+sort [0-3]               sort: 0 RSSI, 1 first heard, 2 channel, 3 busy
+batt                     battery percent and voltage
+dump                     adds client listing to the dump
+gatten [n]               BLE GATT enumeration
+reboot                   restart
+```
+
+The link to both the Android app and the desktop app is USB only. The board
+does not advertise a BLE GATT service; BLE is used only for scanning nearby
+devices. The header and the status page show `USB` after a cable poll.

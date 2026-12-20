@@ -1,0 +1,173 @@
+// The signal table and the two sweeps that fill it.
+//
+// Wi-Fi and BLE share one table because the screen and the console both show
+// one street, not two lists. Entries are keyed by type plus address, merged
+// across sweeps so a device gets stronger and older instead of duplicated.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "board.h"
+
+enum SignalType : uint8_t { SIG_WIFI = 0, SIG_BLE = 1, SIG_WIFI_CLIENT = 2 };
+
+struct FieldSignal {
+    uint8_t type = SIG_WIFI;
+    uint8_t mac[6] = {0};
+    int8_t rssi = -127;
+    int8_t peak = -127;
+    uint8_t channel = 0;   // Wi-Fi only
+    uint8_t auth = 0;      // Wi-Fi only
+    uint8_t addrType = 0;  // BLE: 0 public, 1 random
+    uint8_t connectable = 0;  // BLE: advertisement accepts a connection
+    uint8_t akm = 0;       // Wi-Fi security suite: 1 PSK, 2 SAE, 3 PSK+SAE, 4 enterprise, 5 OWE
+    uint8_t pmf = 0;       // Wi-Fi RSN PMF: bit0 capable, bit1 required
+    uint8_t wps = 0;       // Wi-Fi WPS: bit0 present, bit1 locked, bit2 configured
+    uint16_t probes = 0;   // Wi-Fi client: probe requests seen
+    uint16_t frames = 0;   // Wi-Fi client: frames seen
+    uint8_t alertFlags = 0;  // per-device anomaly detectors already fired
+    uint8_t parentMac[6] = {0};  // Wi-Fi client: associated AP BSSID from data frames
+    bool hasParent = false;
+    uint16_t company = 0;  // BLE SIG company identifier, 0 = none
+    char name[33] = {0};
+    char vendor[32] = {0};  // Wi-Fi: OUI maker; BLE: company/service maker
+    char kind[10] = {0};
+    char hex[125] = {0};   // BLE raw advertisement payload as hex, up to 62 bytes
+    bool advEncrypted = false;  // AD type 0x31 (Encrypted Advertising Data) seen
+    uint32_t firstMs = 0;  // first time this address was heard
+    uint32_t seen = 0;     // sweeps this address was heard in
+    uint32_t lastMs = 0;
+    uint32_t sweepStamp = 0;
+};
+
+namespace radio {
+
+void begin();
+
+/** A blocking Wi-Fi sweep. Returns the number of networks in the table. */
+int wifiSweep();
+/** A blocking BLE sweep of [ms]. Returns the number of advertisers in the table. */
+int bleSweep(uint32_t ms);
+
+/** Non-blocking Wi-Fi sweep: start now, poll until [wifiScanPoll] returns true. */
+bool wifiScanStart();
+bool wifiScanPoll();
+/** Non-blocking BLE sweep: start now, poll until [bleScanPoll] returns true. */
+bool bleScanStart(uint32_t ms);
+bool bleScanPoll();
+
+int wifiCount();
+int bleCount();
+int clientCount();
+
+/**
+ * Orders the table for one view: 0 all, 1 Wi-Fi (APs and clients), 2 BLE,
+ * 3 Wi-Fi APs only, 4 clients only. Strongest first, except that a client
+ * follows its associated AP as a child row.
+ */
+void sortFor(int filter);
+/** AP a Wi-Fi client is associated with, or null when none is in the table. */
+const FieldSignal* apForClient(const FieldSignal* client);
+int orderCount();
+const FieldSignal* at(int index);  // index into the sorted order
+/** Raw table access for recon tools, without changing the list order. */
+int tableCount();
+const FieldSignal* tableAt(int index);
+/** Find one signal by type and MAC, or null when it is not in the table. */
+const FieldSignal* findSignal(uint8_t type, const uint8_t mac[6]);
+
+/** Non-blocking Wi-Fi client sweep (probe requests and data frames). */
+bool clientScanStart();
+bool clientScanPoll();
+
+/** Human strings for the screen and the console. */
+const char* authLabel(uint8_t auth);
+const char* bandLabel(uint8_t channel);
+const char* authSuiteLabel(const FieldSignal* s);
+
+/** 2.4 GHz channel visualizer: last measured frame rate and AP count. */
+int channelFrameRate(uint8_t channel);
+int channelApCount(uint8_t channel);
+/** Advertisements counted in the last BLE scan (BLE noise). */
+uint32_t bleAdvCount();
+
+/** Sort mode: 0 strongest, 1 first heard, 2 channel, 3 busiest. */
+void setSortMode(uint8_t mode);
+uint8_t sortMode();
+
+/** Background anomaly monitors (passive). */
+enum AlertKind : uint8_t {
+    ALERT_DEAUTH = 0,
+    ALERT_BEACON,
+    ALERT_EVIL_TWIN,
+    ALERT_OPEN_BAIT,
+    ALERT_BLE_FLOOD,
+    ALERT_TOOL_BADGE,
+    ALERT_PWNAGOTCHI,
+    ALERT_SKIMMER,
+    ALERT_COUNT
+};
+struct AlertInfo {
+    const char* name;
+    uint16_t hits;
+    uint32_t lastMs;
+    char detail[28];
+};
+int alertCount();
+bool alertAt(int index, AlertInfo& out);
+uint32_t alertSerial();
+
+/** Raw 802.11 monitor stream: 0 off, 1 radiotap pcap, 2 text hex. */
+void streamSet(uint8_t mode);
+uint8_t streamMode();
+bool monitorActive();
+/** Call from the main loop: hops channels and drains captured frames. */
+void monitorPoll();
+
+/** One captured 802.11 frame shown by the on-screen packet monitor. */
+struct PacketInfo {
+    uint8_t type;     // 0 management, 1 control, 2 data
+    uint8_t channel;
+    int8_t rssi;
+    uint16_t len;
+    uint8_t tx[6];    // transmitter (addr2)
+    uint8_t rx[6];    // receiver (addr1)
+    uint32_t ms;
+};
+
+/** On-screen 802.11 packet monitor (channel hop, no USB stream). */
+bool packetMonStart();
+/** Packet monitor for one MAC on one channel, no hopping. */
+bool packetMonStartFiltered(const uint8_t mac[6], uint8_t channel);
+bool packetMonFiltered();
+void packetMonFilterMac(uint8_t out[6]);
+uint8_t packetMonFilterChannel();
+void packetMonStop();
+bool packetMonActive();
+void packetMonReset();
+uint32_t packetMonRate();
+uint32_t packetMonTotal();
+uint32_t packetMonMgmt();
+uint32_t packetMonCtrl();
+uint32_t packetMonData();
+uint8_t packetMonChannel();
+int packetMonCount();
+/** i = 0 is the newest stored frame. */
+bool packetMonPacket(int i, PacketInfo& out);
+
+/** Increments on every sweep; the BLE link publishes when this changes. */
+uint32_t sweepSerial();
+
+/** Turns 6 address bytes into AA:BB:CC:DD:EE:FF. */
+void formatMac(const uint8_t mac[6], char out[18]);
+
+/**
+ * Connects to a BLE device and writes its GATT tree into [out]: services,
+ * characteristics, descriptors and printable characteristic values.
+ * Blocks for the connection and the reads. Returns true when connected.
+ */
+bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap);
+
+}  // namespace radio

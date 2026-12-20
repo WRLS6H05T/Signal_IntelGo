@@ -31,6 +31,7 @@ firmware/build/
 .tools/fw/
 firmware/SignalSensor/build/
 firmware/AttakyField/.pio/
+firmware/CydField/.pio/
 
 # local build and selftest output
 /*.log

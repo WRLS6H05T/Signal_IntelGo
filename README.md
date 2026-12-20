@@ -42,6 +42,7 @@ scale** by how strong the best signal was at each fix.
 - [Known limits](#known-limits)
 - [Verification performed](#verification-performed)
 - [ESP32 sensor boards](#esp32-sensor-boards)
+- [Freenove CYD 2.8 field firmware](#freenove-cyd-28-field-firmware)
 - [Installing and updating without a cable or an SD card](#installing-and-updating-without-a-cable-or-an-sd-card)
 - [F-Droid](#f-droid)
 - [WiGLE](#wigle)
@@ -572,6 +573,33 @@ observation, and age out on the same fifteen-second window.
 **GPS fallback.** While the phone has no fix of its own, a board reporting four or more
 satellites stands in as the observer, so a cold handset still puts the map where you are. The
 first real handset fix takes over again, and the behaviour is a switch.
+
+## Freenove CYD 2.8 field firmware
+
+`firmware/CydField` is a standalone touch-screen field build for the **Freenove ESP32 Display
+2.8 (FNK0103, classic ESP32-WROOM-32E)**. It keeps the Signal IntelGo look on the built-in
+320x240 / 240x320 screen and speaks the same 115200 8N1 USB console to the Android and desktop
+apps.
+
+- **Board variants:** FNK0103F uses the ILI9341 display (PlatformIO env
+  `freenove_cyd_2_8`); FNK0103B uses the ST7789 (`freenove_cyd_2_8_st7789`).
+- **Touch UI:** Wi-Fi 2.4 GHz and BLE sweeps, AP / BLE filter chips, detail pages with `HUNT`,
+  `MON` (packet monitor locked to that Wi-Fi signal) and `ENUM` (BLE GATT), eight colour themes
+  and landscape/portrait rotation.
+- **Recon tools:** channels, probe watch, WPS and security surveys, alerts, Phantom honeypot AP,
+  CSV export to microSD, USB PCAP stream and a live on-screen packet monitor.
+- **Console:** same sensor verbs (`status`, `gps`, `scanap`, `clientscan`, `blescan`, `dump`
+  and the recon verbs), so the existing app and desktop `SensorHost` parsers work without
+  changes.
+
+Build and flash with PlatformIO:
+
+```sh
+cd firmware/CydField
+pio run -e freenove_cyd_2_8 -t upload --upload-port COM8
+```
+
+Full controls, tools and console notes: [`firmware/CydField/README.md`](firmware/CydField/README.md).
 
 ## Installing and updating without a cable or an SD card
 
