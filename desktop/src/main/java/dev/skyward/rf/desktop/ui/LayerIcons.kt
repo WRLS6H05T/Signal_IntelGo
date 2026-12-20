@@ -28,7 +28,7 @@ import kotlin.math.sin
  */
 enum class Glyph {
     SAT, AIR, UAV, MESH, ESP, WIFI, BLE, SPIN, CHEVRON, MAP, BOARD, LOG, SETUP,
-    LINK, SWEEP, RECORD, EXPORT,
+    LINK, SWEEP, RECORD, EXPORT, CAM, KIWI, WRECK, MEDIC, TRAFFIC,
 }
 
 @Composable
@@ -219,6 +219,54 @@ private fun DrawScope.drawGlyph(glyph: Glyph, color: Color, filled: Boolean) {
             }
             drawPath(head, color, style = Stroke(width = stroke.width * 0.9f, cap = StrokeCap.Round))
             drawLine(color.copy(alpha = 0.7f), Offset(cx - s * 0.34f, cy + s * 0.34f), Offset(cx + s * 0.34f, cy + s * 0.34f), stroke.width * 0.8f, StrokeCap.Round)
+        }
+
+        // A camera lens on a bracket.
+        Glyph.CAM -> {
+            drawRect(color, topLeft = Offset(cx - s * 0.34f, cy - s * 0.16f), size = Size(s * 0.68f, s * 0.32f), style = stroke)
+            drawCircle(color, radius = s * 0.11f, center = Offset(cx, cy))
+            drawLine(color, Offset(cx, cy + s * 0.16f), Offset(cx, cy + s * 0.4f), stroke.width * 0.8f)
+        }
+
+        // A receiver whip with a signal arc.
+        Glyph.KIWI -> {
+            drawLine(color, Offset(cx, cy + s * 0.42f), Offset(cx, cy - s * 0.34f), stroke.width * 0.9f, StrokeCap.Round)
+            drawCircle(color, radius = s * 0.14f, center = Offset(cx, cy + s * 0.28f))
+            drawArc(color.copy(alpha = 0.7f), startAngle = 220f, sweepAngle = 100f, useCenter = false,
+                topLeft = Offset(cx - s * 0.32f, cy - s * 0.38f), size = Size(s * 0.64f, s * 0.64f),
+                style = Stroke(width = stroke.width * 0.7f, cap = StrokeCap.Round))
+        }
+
+        // A crash burst.
+        Glyph.WRECK -> {
+            for (i in 0 until 4) {
+                val a = i * PI / 4.0
+                drawLine(
+                    color,
+                    Offset(cx - (s * 0.34f * cos(a)).toFloat(), cy - (s * 0.34f * sin(a)).toFloat()),
+                    Offset(cx + (s * 0.34f * cos(a)).toFloat(), cy + (s * 0.34f * sin(a)).toFloat()),
+                    stroke.width * 0.9f,
+                    StrokeCap.Round,
+                )
+            }
+        }
+
+        // A medical cross.
+        Glyph.MEDIC -> {
+            drawLine(color, Offset(cx - s * 0.32f, cy), Offset(cx + s * 0.32f, cy), stroke.width * 1.3f, StrokeCap.Round)
+            drawLine(color, Offset(cx, cy - s * 0.32f), Offset(cx, cy + s * 0.32f), stroke.width * 1.3f, StrokeCap.Round)
+        }
+
+        // A road report triangle.
+        Glyph.TRAFFIC -> {
+            val path = Path().apply {
+                moveTo(cx, cy - s * 0.34f)
+                lineTo(cx + s * 0.38f, cy + s * 0.32f)
+                lineTo(cx - s * 0.38f, cy + s * 0.32f)
+                close()
+            }
+            drawPath(path, color, style = Stroke(width = stroke.width * 0.85f, cap = StrokeCap.Round))
+            drawLine(color, Offset(cx, cy - s * 0.1f), Offset(cx, cy + s * 0.1f), stroke.width * 0.85f, StrokeCap.Round)
         }
 
         // A gear's ring with teeth.

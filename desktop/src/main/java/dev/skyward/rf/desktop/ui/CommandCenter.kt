@@ -78,10 +78,14 @@ import dev.skyward.rf.desktop.wardrive.DeskDrives
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.UsbImport
 import dev.skyward.rf.desktop.wardrive.mergeSignals
+import dev.skyward.rf.peer.PeerProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** The app's own four surfaces, on the desk. */
 enum class DeskTab(val label: String) {
@@ -295,6 +299,11 @@ fun CommandCenter(
                         "ble" -> layers.copy(ble = on)
                         "mesh" -> layers.copy(mesh = on)
                         "uav" -> layers.copy(drones = on)
+                        "cam" -> layers.copy(cameras = on)
+                        "kiwi" -> layers.copy(kiwis = on)
+                        "wreck" -> layers.copy(wrecks = on)
+                        "medic" -> layers.copy(medics = on)
+                        "traffic" -> layers.copy(traffic = on)
                         else -> layers
                     }
                     // The feeds stop being fetched as well as drawn: a layer that is off should
@@ -304,10 +313,15 @@ fun CommandCenter(
                     if (key == "air") sky.setLayer("air", on)
                     if (key == "mesh") sky.setLayer("mesh", on)
                     if (key == "uav") sky.setLayer("uav", on)
+                    if (key in setOf("cam", "kiwi", "wreck", "medic", "traffic")) sky.setLayer(key, on)
                 },
                 active = active,
                 drive = peerDrive,
                 focus = mapFocus,
+                peerState = peerState,
+                peerIntel = remember(peerState.at, peerState.entities, peerState.linked) { peer.sharedIntel() },
+                now = now,
+                onOpenDrive = { tab = DeskTab.LOG },
             )
 
             DeskTab.BOARD -> BoardPane(
@@ -467,57 +481,17 @@ private fun MapPane(
     logged: Map<String, Int>,
     drive: List<WardrivePoint>,
     focus: MapFocus?,
+    peerState: DeskPeer.State,
+    peerIntel: List<PeerProtocol.Entity>,
+    now: Long,
+    onOpenDrive: () -> Unit,
 ) {
-    // The rail and the telemetry column are fixed widths and the map takes what is left. They are
-    // sized from the pane rather than by weight: as weighted siblings the globe took the whole
-    // remainder and pushed the telemetry column past the right edge of the window.
-    BoxWithConstraints(modifier.fillMaxSize()) {
-    val railWidth = 280.dp
-    val panelWidth = if (maxWidth >= 900.dp) 320.dp else 250.dp
-    val mapWidth = maxWidth - railWidth - panelWidth - 2.dp
-    Row(Modifier.fillMaxSize()) {
-        // The rail and the layer panel share one column: the panel is a header that opens over
-        // the sensors, so switching a layer never covers the map being read.
-        var intelOpen by remember { mutableStateOf(false) }
-        Box(Modifier.width(railWidth).fillMaxHeight()) {
-            SensorsRail(
-                modifier = Modifier.fillMaxSize(),
-                ports = ports,
-                boards = boards,
-                activePath = activePath,
-                onSelect = onSelect,
-                host = host,
-            )
-            IntelDropdown(
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-                open = intelOpen,
-                onOpen = { intelOpen = it },
-                layers = layers,
-                onLayer = onLayer,
-                counts = mapOf(
-                    "SAT" to skyState.sats.size,
-                    "AIR" to skyState.aircraft.size,
-                    "UAV" to skyState.drones.size,
-                    "MESH" to skyState.mesh.size,
-                    "ESP" to boards.count { it.connected },
-                    "WIFI" to boards.sumOf { it.aps },
-                    "BLE" to boards.sumOf { it.bles },
-                ),
-                logged = logged,
-                notes = mapOf(
-                    "sat" to skyState.satNote,
-                    "air" to skyState.airNote,
-                    "mesh" to skyState.meshNote,
-                    "uav" to skyState.droneNote,
-                ),
-            )
-        }
-        VerticalHairline()
+    // The tablet's map layout: the map fills the pane and the cards float over it - status
+    // cards down the top-left, INTEL at the bottom-left, the clock at the top-right and the
+    // map's own controls at the bottom-right.
+    Box(modifier.fillMaxSize()) {
         MapView(
-            // Whatever the two fixed columns did not take. A weight here let the globe claim the
-            // whole row and carry the telemetry column off the right edge: inside the row the
-            // compass box stops being the implicit receiver, so the width is computed above.
-            modifier = Modifier.width(mapWidth).fillMaxHeight(),
+            modifier = Modifier.fillMaxSize(),
             sats = skyState.sats,
             aircraft = skyState.aircraft,
             mesh = skyState.mesh,
@@ -530,16 +504,262 @@ private fun MapPane(
             onSpin = onSpin,
             track = drive,
             focus = focus,
+            cameras = skyState.cameras,
+            kiwis = skyState.kiwis,
+            incidents = skyState.incidents,
+            peerEntities = peerIntel,
         )
-        VerticalHairline()
-        Telemetry(
-            modifier = Modifier.width(panelWidth).fillMaxHeight(),
-            board = active,
-            iss = skyState.sats.firstOrNull { it.noradId == SatTracker.ISS_NORAD },
-            crew = skyState.crew,
-            hasObserver = skyState.observer != null,
-        )
+
+        var espOpen by remember { mutableStateOf(false) }
+        var peerOpen by remember { mutableStateOf(false) }
+        var meshOpen by remember { mutableStateOf(false) }
+        Column(
+            Modifier.align(Alignment.TopStart).padding(10.dp).width(280.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (boards.isNotEmpty() || ports.isNotEmpty()) {
+                DeskStatusCard(
+                    title = "ESP32",
+                    accent = Desk.accent,
+                    trailing = "${boards.count { it.connected }}/${boards.size}",
+                    open = espOpen,
+                    onToggle = { espOpen = !espOpen },
+                ) {
+                    if (boards.isEmpty()) {
+                        Text("No serial ports. Plug a board in.", color = Desk.dim, fontSize = 10.sp)
+                    }
+                    boards.forEach { board ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(6.dp).background(if (board.connected) Desk.accent else Desk.dim, RoundedCornerShape(3.dp)))
+                            Spacer(Modifier.width(7.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    board.path + " · " + (board.identity?.name ?: board.chip.ifBlank { "unknown" }),
+                                    color = Desk.text,
+                                    fontSize = 11.sp,
+                                    fontFamily = Desk.mono,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (espOpen) {
+                                    Text(
+                                        board.planLabel + " · ap " + board.aps + " · ble " + board.bles +
+                                            " · 5g " + board.ghz5 +
+                                            (board.reading.lat?.let { " · " + String.format("%.4f, %.4f", it, board.reading.lon ?: 0.0) } ?: ""),
+                                        color = Desk.dim,
+                                        fontSize = 9.sp,
+                                        fontFamily = Desk.mono,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { if (board.connected) host.disconnect(board.path) else host.connect(board.path) },
+                                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    if (board.connected) "STOP" else "LINK",
+                                    color = if (board.connected) Desk.warn else Desk.accent,
+                                    fontSize = 9.sp,
+                                    fontFamily = Desk.mono,
+                                )
+                            }
+                        }
+                    }
+                    if (espOpen && active != null && active.connected) {
+                        val sweepPlan = active.plan
+                        Button(
+                            onClick = {
+                                if (ScanPlan.hasWifi(sweepPlan)) host.send(active.path, "scanap")
+                                if (ScanPlan.hasBle(sweepPlan)) host.send(active.path, "blescan")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Desk.accent, contentColor = Desk.bg),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("SWEEP NOW", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+            if (peerState.enabled) {
+                DeskStatusCard(
+                    title = "PEER",
+                    accent = Desk.cyan,
+                    trailing = if (peerState.linked) "linked" else "searching",
+                    open = peerOpen,
+                    onToggle = { peerOpen = !peerOpen },
+                ) {
+                    Text(
+                        (peerState.name.ifBlank { "BLE peer" }) + " · " + peerState.note,
+                        color = Desk.text,
+                        fontSize = 10.sp,
+                        fontFamily = Desk.mono,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "wifi " + peerState.wifi + " · ble " + peerState.ble + " · sats " + peerState.sats,
+                        color = Desk.dim,
+                        fontSize = 9.sp,
+                        fontFamily = Desk.mono,
+                    )
+                    Text(
+                        "intel " + peerState.entityTotal + " entities · " + peerState.entities + " kept",
+                        color = Desk.cyan,
+                        fontSize = 9.sp,
+                        fontFamily = Desk.mono,
+                    )
+                    if (peerOpen) {
+                        peerState.fix?.let {
+                            Text(
+                                "fix " + String.format("%.4f, %.4f", it.lat, it.lon),
+                                color = Desk.dim,
+                                fontSize = 9.sp,
+                                fontFamily = Desk.mono,
+                            )
+                        }
+                        Text(
+                            "drives kept " + peerState.saved.size + " · frames " + peerState.frames,
+                            color = Desk.dim,
+                            fontSize = 9.sp,
+                            fontFamily = Desk.mono,
+                        )
+                    }
+                }
+            }
+            if (skyState.meshLive || skyState.mesh.isNotEmpty()) {
+                val meshBle = skyState.mesh.count { it.source.equals("ble", ignoreCase = true) }
+                val meshMqtt = skyState.mesh.count { it.source.equals("mqtt", ignoreCase = true) }
+                DeskStatusCard(
+                    title = "MESH",
+                    accent = Color(0xFF7BD88F),
+                    trailing = skyState.mesh.size.toString(),
+                    open = meshOpen,
+                    onToggle = { meshOpen = !meshOpen },
+                ) {
+                    Text(
+                        skyState.meshNote + " · ble " + meshBle + " · mqtt " + meshMqtt,
+                        color = Desk.dim,
+                        fontSize = 9.sp,
+                        fontFamily = Desk.mono,
+                        maxLines = 1,
+                    )
+                    skyState.mesh.take(if (meshOpen) 6 else 2).forEach { n ->
+                        Text(
+                            n.name.ifBlank { n.id }.take(18) + " · " + String.format("%.1f dB", n.snr) +
+                                " · " + n.hops + "hp",
+                            color = Desk.text,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    if (!meshOpen && skyState.mesh.size > 2) {
+                        Text("+" + (skyState.mesh.size - 2) + " more", color = Desk.dim, fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+
+        var intelOpen by remember { mutableStateOf(false) }
+        Box(Modifier.align(Alignment.BottomStart).padding(10.dp).width(250.dp)) {
+            IntelDropdown(
+                open = intelOpen,
+                onOpen = { intelOpen = it },
+                layers = layers,
+                onLayer = onLayer,
+                counts = mapOf(
+                    "SAT" to skyState.sats.size,
+                    "AIR" to skyState.aircraft.size,
+                    "UAV" to skyState.drones.size,
+                    "MESH" to skyState.mesh.size,
+                    "CAM" to skyState.cameras.size,
+                    "KIWI" to skyState.kiwis.size,
+                    "WRECK" to skyState.liveWrecks,
+                    "MEDIC" to skyState.liveMedical,
+                    "TRAFFIC" to skyState.liveTraffic,
+                    "ESP" to boards.count { it.connected },
+                    "WIFI" to boards.sumOf { it.aps },
+                    "BLE" to boards.sumOf { it.bles },
+                ),
+                logged = logged,
+                notes = mapOf(
+                    "sat" to skyState.satNote,
+                    "air" to skyState.airNote,
+                    "mesh" to skyState.meshNote,
+                    "uav" to skyState.droneNote,
+                    "cam" to skyState.camNote,
+                    "kiwi" to skyState.kiwiNote,
+                    "wreck" to skyState.incidentNote,
+                ),
+                onDrive = onOpenDrive,
+            )
+        }
+
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(10.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            Column(
+                Modifier
+                    .background(Desk.panel.copy(alpha = 0.93f), RoundedCornerShape(10.dp))
+                    .border(1.dp, Desk.line, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text(
+                    SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(now)),
+                    color = Desk.text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = Desk.mono,
+                )
+                Text(
+                    SimpleDateFormat("EEE d MMM", Locale.US).format(Date(now)),
+                    color = Desk.dim,
+                    fontSize = 10.sp,
+                    fontFamily = Desk.mono,
+                )
+                skyState.observer?.let {
+                    Text(
+                        String.format("%.4f, %.4f", it.lat, it.lon),
+                        color = Desk.cyan,
+                        fontSize = 9.sp,
+                        fontFamily = Desk.mono,
+                    )
+                }
+            }
+        }
     }
+}
+
+/** One collapsible card in the map's top-left status stack, built like the tablet's cards. */
+@Composable
+private fun DeskStatusCard(
+    title: String,
+    accent: Color,
+    trailing: String,
+    open: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Desk.panel.copy(alpha = 0.94f), RoundedCornerShape(10.dp))
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .clickable { onToggle() }
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, fontFamily = Desk.mono)
+            Spacer(Modifier.weight(1f))
+            Text(trailing, color = Desk.dim, fontSize = 9.sp, fontFamily = Desk.mono)
+            Spacer(Modifier.width(5.dp))
+            Text(if (open) "▲" else "▼", color = Desk.dim, fontSize = 9.sp)
+        }
+        Spacer(Modifier.height(2.dp))
+        content()
     }
 }
 
@@ -1332,6 +1552,7 @@ private fun SetupPane(
 ) {
     var latText by remember { mutableStateOf(skyState.observer?.let { String.format("%.5f", it.lat) } ?: "") }
     var lonText by remember { mutableStateOf(skyState.observer?.let { String.format("%.5f", it.lon) } ?: "") }
+    var tomtomText by remember(cfg.tomtomKey) { mutableStateOf(cfg.tomtomKey) }
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
         SectionLabel("OBSERVER")
@@ -1416,13 +1637,48 @@ private fun SetupPane(
         Text("api.adsb.lol · ${skyState.airNote} (30 mi ring)", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
         Text("Meshtastic + MeshCore · ${skyState.meshNote} · ${skyState.mesh.size} nodes", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
         Text("BLE Remote ID · ${skyState.droneNote} · ${skyState.drones.size} broadcasting", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
+        Text("OpenStreetMap cameras · ${skyState.camNote} · ${skyState.cameras.size} mapped", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
+        Text("KiwiSDR directory · ${skyState.kiwiNote} · ${skyState.kiwis.size} receivers", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
+        Text("Dispatch + road · ${skyState.incidentNote} · ${skyState.incidents.size} calls", color = Desk.text, fontSize = 11.sp, fontFamily = Desk.mono)
         Text("${skyState.sats.size} satellites propagated · ${skyState.aircraft.size} aircraft in the ring", color = Desk.dim, fontSize = 11.sp, fontFamily = Desk.mono)
         Text(
-            "Mesh and Remote ID are switched on from the INTEL panel on the map, so a feed only " +
-                "runs while its layer is being looked at.",
+            "Mesh, Remote ID, cameras, KiwiSDR and the dispatch layers are switched on from the " +
+                "INTEL panel on the map, so a feed only runs while its layer is being looked at.",
             color = Desk.dim,
             fontSize = 11.sp,
         )
+        Spacer(Modifier.height(10.dp))
+        Text("TOMTOM API KEY", color = Desk.dim, fontSize = 10.sp, letterSpacing = 1.2.sp, fontFamily = Desk.mono)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "Paste your TomTom key here for national traffic, wrecks and road closures. Without a key, the free city and CHP feeds still work.",
+            color = Desk.dim,
+            fontSize = 10.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = tomtomText,
+                onValueChange = { tomtomText = it },
+                singleLine = true,
+                placeholder = { Text("optional · keyless city and CHP feeds still work", color = Desk.dim, fontSize = 10.sp) },
+                textStyle = TextStyle(fontFamily = Desk.mono, fontSize = 12.sp, color = Desk.text),
+                modifier = Modifier.width(420.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = { settings.update { it.copy(tomtomKey = tomtomText.trim()) } },
+                colors = ButtonDefaults.buttonColors(containerColor = Desk.accent, contentColor = Desk.bg),
+                shape = RoundedCornerShape(6.dp),
+            ) { Text("SAVE KEY", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            if (cfg.tomtomKey.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = {
+                    tomtomText = ""
+                    settings.update { it.copy(tomtomKey = "") }
+                }) { Text("CLEAR", color = Desk.warn, fontSize = 10.sp, fontFamily = Desk.mono) }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row {
             Button(

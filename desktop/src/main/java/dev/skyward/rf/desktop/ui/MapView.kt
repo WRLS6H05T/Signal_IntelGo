@@ -55,13 +55,22 @@ import dev.skyward.rf.core.WifiSecurity
 import dev.skyward.rf.wardrive.WardrivePoint
 import androidx.compose.ui.unit.sp
 import dev.skyward.rf.core.AircraftView
+import dev.skyward.rf.core.CameraKind
+import dev.skyward.rf.core.CameraView
 import dev.skyward.rf.core.DroneView
+import dev.skyward.rf.core.IncidentKind
+import dev.skyward.rf.core.IncidentView
+import dev.skyward.rf.core.KiwiSdrView
+import dev.skyward.rf.core.Layer
+import dev.skyward.rf.core.TrafficKind
+import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.SatView
 import dev.skyward.rf.sky.AircraftEase
 import dev.skyward.rf.sky.SatTracker
+import dev.skyward.rf.sky.SatelliteEase
 import dev.skyward.rf.desktop.hardware.BoardState
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -83,6 +92,12 @@ data class GlobeLayers(
     val mesh: Boolean = false,
     /** BLE Remote ID costs a scanner process on this machine; also off by default. */
     val drones: Boolean = false,
+    /** Mapped cameras, public receivers and live dispatch feeds: fetched only when switched on. */
+    val cameras: Boolean = false,
+    val kiwis: Boolean = false,
+    val wrecks: Boolean = false,
+    val medics: Boolean = false,
+    val traffic: Boolean = false,
 )
 
 object WorldLand {
@@ -189,6 +204,11 @@ fun MapView(
     track: List<WardrivePoint> = emptyList(),
     /** Where to look when a drive has just been shown; the token changes on every SHOW. */
     focus: MapFocus? = null,
+    cameras: List<CameraView> = emptyList(),
+    kiwis: List<KiwiSdrView> = emptyList(),
+    incidents: List<IncidentView> = emptyList(),
+    /** The other device's shared catches: fixed ones only, moving catches are skipped. */
+    peerEntities: List<PeerProtocol.Entity> = emptyList(),
 ) {
     var camLat by remember { mutableStateOf(20.0) }
     var camLon by remember { mutableStateOf(0.0) }
@@ -256,11 +276,25 @@ fun MapView(
     // Each new feed list also starts a short slide from the drawn spot to the corrected one, so
     // a turn or a late fix eases into place instead of snapping.
     val ease = remember { AircraftEase() }
-    SideEffect { ease.onUpdate(aircraft, System.currentTimeMillis()) }
+    // Satellites use the same ease as the Android map: dead reckoning from the last ECEF fix
+    // between ticks, and a short smooth slide onto each new tick instead of a jump.
+    val satEase = remember { SatelliteEase() }
+    val satKeys = remember { HashSet<String>() }
+    SideEffect {
+        val now = System.currentTimeMillis()
+        ease.onUpdate(aircraft, now)
+        satKeys.clear()
+        for (sat in sats) {
+            satKeys.add(sat.noradId)
+            satEase.onUpdate(sat.noradId, sat.fix, sat.lat, sat.lon, now)
+        }
+        satEase.retain(satKeys)
+    }
     var airClockMs by remember { mutableStateOf(0L) }
-    val hasMovingAir = layers.aircraft && aircraft.isNotEmpty()
-    LaunchedEffect(hasMovingAir) {
-        if (!hasMovingAir) return@LaunchedEffect
+    val hasMoving = (layers.aircraft && aircraft.isNotEmpty()) ||
+        (layers.sats && sats.isNotEmpty())
+    LaunchedEffect(hasMoving) {
+        if (!hasMoving) return@LaunchedEffect
         while (true) {
             withFrameNanos { airClockMs = System.currentTimeMillis() }
         }
@@ -364,6 +398,7 @@ fun MapView(
                 generation = generation,
                 airNowMs = airClockMs,
                 ease = ease,
+                satEase = satEase,
                 camLat = camLat,
                 camLon = camLon,
                 zoom = zoom,
@@ -376,6 +411,10 @@ fun MapView(
                 layers = layers,
                 track = track,
                 hits = hits,
+                cameras = if (layers.cameras) cameras else emptyList(),
+                kiwis = if (layers.kiwis) kiwis else emptyList(),
+                incidents = incidents,
+                peerEntities = peerEntities,
             )
         }
 
@@ -392,7 +431,7 @@ fun MapView(
             color = Desk.dim.copy(alpha = 0.8f),
             fontSize = 9.sp,
             fontFamily = Desk.mono,
-            modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(14.dp),
         )
 
         Row(
@@ -467,6 +506,7 @@ private fun DrawScope.drawMap(
     generation: Int,
     airNowMs: Long,
     ease: AircraftEase,
+    satEase: SatelliteEase,
     camLat: Double,
     camLon: Double,
     zoom: Double,
@@ -479,6 +519,10 @@ private fun DrawScope.drawMap(
     layers: GlobeLayers,
     track: List<WardrivePoint>,
     hits: MutableList<MapHit>,
+    cameras: List<CameraView>,
+    kiwis: List<KiwiSdrView>,
+    incidents: List<IncidentView>,
+    peerEntities: List<PeerProtocol.Entity>,
 ) {
     @Suppress("UNUSED_EXPRESSION")
     generation
@@ -702,6 +746,79 @@ private fun DrawScope.drawMap(
         }
     }
 
+    // ---- fixed catches shared by the linked device: cyan, never a moving catch ----
+    peerEntities.forEach { e ->
+        val layer = runCatching { Layer.valueOf(e.layer) }.getOrNull() ?: return@forEach
+        if (layer == Layer.SATELLITE || layer == Layer.AIRCRAFT || layer == Layer.DRONE) return@forEach
+        if (!place(e.lat, e.lon, 0.0)) return@forEach
+        val at = Offset(pt[0], pt[1])
+        drawCircle(Desk.cyan.copy(alpha = 0.20f), radius = 7.dp.toPx(), center = at)
+        drawCircle(Desk.cyan, radius = 3.dp.toPx(), center = at)
+        drawCircle(Desk.cyan.copy(alpha = 0.8f), radius = 6.dp.toPx(), center = at, style = Stroke(1.dp.toPx()))
+    }
+
+    // ---- mapped surveillance cameras ----
+    cameras.forEach { cam ->
+        if (!place(cam.lat, cam.lon, 0.0)) return@forEach
+        val at = Offset(pt[0], pt[1])
+        val color = if (cam.kind == CameraKind.FLOCK) Color(0xFFF48FB1) else Color(0xFF94A3B8)
+        val s = 4.dp.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(at.x - s, at.y - s * 0.55f),
+            size = Size(s * 2f, s * 1.1f),
+            cornerRadius = CornerRadius(s * 0.3f),
+            style = Stroke(1.2.dp.toPx()),
+        )
+        drawCircle(color, radius = s * 0.35f, center = at)
+    }
+
+    // ---- public KiwiSDR receivers: a mast with a small disc ----
+    kiwis.forEach { k ->
+        if (!place(k.lat, k.lon, 0.0)) return@forEach
+        val at = Offset(pt[0], pt[1])
+        drawLine(Desk.cyan, at, Offset(at.x, at.y - 7.dp.toPx()), 1.2.dp.toPx())
+        drawCircle(Desk.cyan, radius = 2.4.dp.toPx(), center = Offset(at.x, at.y - 7.dp.toPx()))
+    }
+
+    // ---- live dispatch: wrecks, medical calls and the road itself ----
+    incidents.forEach { i ->
+        val wreck = i.kind == IncidentKind.WRECK
+        val traffic = i.kind == IncidentKind.TRAFFIC
+        if (traffic && !layers.traffic) return@forEach
+        if (!traffic && wreck && !layers.wrecks) return@forEach
+        if (!traffic && !wreck && (!i.medical || !layers.medics)) return@forEach
+        if (!place(i.lat, i.lon, 0.0)) return@forEach
+        val at = Offset(pt[0], pt[1])
+        val r = 4.2.dp.toPx()
+        val color = when {
+            traffic -> when (i.trafficKind) {
+                TrafficKind.ROAD_CLOSED -> Desk.warn
+                TrafficKind.CONSTRUCTION -> Color(0xFFD8B26E)
+                else -> Desk.bad
+            }
+            wreck -> Color(0xFFF97316)
+            else -> Color(0xFF7BD88F)
+        }
+        drawCircle(color.copy(alpha = 0.18f), radius = r * 2.2f, center = at)
+        if (traffic) {
+            val tri = Path().apply {
+                moveTo(at.x, at.y - r)
+                lineTo(at.x + r, at.y + r)
+                lineTo(at.x - r, at.y + r)
+                close()
+            }
+            drawPath(tri, color, style = Stroke(1.4.dp.toPx()))
+            drawLine(color, Offset(at.x, at.y - r * 0.25f), Offset(at.x, at.y + r * 0.35f), 1.2.dp.toPx())
+        } else if (wreck) {
+            drawLine(color, Offset(at.x - r, at.y - r), Offset(at.x + r, at.y + r), 1.6.dp.toPx())
+            drawLine(color, Offset(at.x - r, at.y + r), Offset(at.x + r, at.y - r), 1.6.dp.toPx())
+        } else {
+            drawLine(color, Offset(at.x - r, at.y), Offset(at.x + r, at.y), 1.8.dp.toPx())
+            drawLine(color, Offset(at.x, at.y - r), Offset(at.x, at.y + r), 1.8.dp.toPx())
+        }
+    }
+
     // ---- drones: a triangle along its track, plus the operator it is broadcasting ----
     drones.forEach { drone ->
         val lat = drone.lat ?: return@forEach
@@ -756,6 +873,7 @@ private fun DrawScope.drawMap(
     // but one per satellite crossed into a lattice of wires that looked like a checkered texture
     // laid over the map. A share of them carries the same sense of depth with no visible grid.
     val tetherStep = if (every > 1) 5 else 1
+    val satScratch = DoubleArray(3)
     sats.forEach { sat ->
         // The station is a named object, not a sample of a shell. With the Starlink catalogues on,
         // NORAD 25544 is one index in ten thousand, so whether the stride kept it was an accident of
@@ -763,11 +881,20 @@ private fun DrawScope.drawMap(
         val station = sat.noradId == SatTracker.ISS_NORAD
         if (!station && every > 1 && Math.floorMod(sat.noradId.hashCode(), every) != 0) return@forEach
         val lift = (ln(1.0 + sat.altKm * 1000.0 / 500.0) * 0.022).coerceIn(0.0, 0.30)
-        if (!place(sat.lat, sat.lon, lift)) return@forEach
+        var sLat = sat.lat
+        var sLon = sat.lon
+        if (sat.fix != null) {
+            satEase.positionInto(sat.noradId, sat.lat, sat.lon, sat.fix, airNowMs, satScratch)
+            if (satScratch[0].isFinite() && satScratch[1].isFinite()) {
+                sLat = satScratch[0]
+                sLon = satScratch[1]
+            }
+        }
+        if (!place(sLat, sLon, lift)) return@forEach
         val at = Offset(pt[0], pt[1])
         if (station) {
             // A halo and a tether: the eye has to find one mark among hundreds.
-            if (place(sat.lat, sat.lon, 0.0)) {
+            if (place(sLat, sLon, 0.0)) {
                 drawLine(Desk.accent.copy(alpha = 0.4f), Offset(pt[0], pt[1]), at, 1.2f)
             }
             drawCircle(Desk.accent.copy(alpha = 0.16f), radius = 10.dp.toPx(), center = at)
@@ -775,7 +902,7 @@ private fun DrawScope.drawMap(
             return@forEach
         }
         if (t > 0.5f && Math.floorMod(sat.noradId.hashCode(), every * tetherStep) == 0 &&
-            place(sat.lat, sat.lon, 0.0)
+            place(sLat, sLon, 0.0)
         ) {
             drawLine(Desk.cyan.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
         }

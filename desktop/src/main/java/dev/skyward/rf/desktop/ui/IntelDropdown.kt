@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -47,12 +49,19 @@ fun IntelDropdown(
     counts: Map<String, Int>,
     logged: Map<String, Int>,
     notes: Map<String, String>,
+    /** Jump to the drive tab, when the desk can record. */
+    onDrive: (() -> Unit)? = null,
 ) {
     val rows = listOf(
         LayerRow("SAT", "sat", Glyph.SAT, Desk.cyan),
         LayerRow("AIR", "air", Glyph.AIR, Desk.text),
         LayerRow("UAV", "uav", Glyph.UAV, Desk.warn),
         LayerRow("MESH", "mesh", Glyph.MESH, Color(0xFF7BD88F)),
+        LayerRow("CAM", "cam", Glyph.CAM, Color(0xFFF48FB1)),
+        LayerRow("KIWI", "kiwi", Glyph.KIWI, Desk.cyan),
+        LayerRow("WRECK", "wreck", Glyph.WRECK, Desk.bad),
+        LayerRow("MEDIC", "medic", Glyph.MEDIC, Color(0xFF7BD88F)),
+        LayerRow("TRAFFIC", "traffic", Glyph.TRAFFIC, Desk.warn),
         LayerRow("ESP", "boards", Glyph.ESP, Desk.accent),
         LayerRow("WIFI", "wifi", Glyph.WIFI, Desk.warn),
         LayerRow("BLE", "ble", Glyph.BLE, Desk.violet),
@@ -137,6 +146,11 @@ fun IntelDropdown(
                     "air" -> layers.aircraft
                     "uav" -> layers.drones
                     "mesh" -> layers.mesh
+                    "cam" -> layers.cameras
+                    "kiwi" -> layers.kiwis
+                    "wreck" -> layers.wrecks
+                    "medic" -> layers.medics
+                    "traffic" -> layers.traffic
                     "boards" -> layers.boards
                     "wifi" -> layers.wifi
                     "ble" -> layers.ble
@@ -154,7 +168,7 @@ fun IntelDropdown(
             Spacer(Modifier.height(8.dp))
             // Each feed says what it is doing, so an empty layer is never mistaken for a working
             // one: "feed off" and "no BLE radio" are different facts from "nothing in range".
-            listOf("sat", "air", "mesh", "uav").forEach { key ->
+            listOf("sat", "air", "mesh", "uav", "cam", "kiwi", "wreck").forEach { key ->
                 val note = notes[key].orEmpty()
                 if (note.isNotBlank()) {
                     Text(
@@ -166,6 +180,15 @@ fun IntelDropdown(
                         modifier = Modifier.padding(vertical = 1.dp),
                     )
                 }
+            }
+            if (onDrive != null) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = onDrive,
+                    colors = ButtonDefaults.buttonColors(containerColor = Desk.cyan, contentColor = Desk.bg),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("START DRIVE", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
         }
     }

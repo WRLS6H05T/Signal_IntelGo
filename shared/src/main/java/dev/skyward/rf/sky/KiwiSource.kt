@@ -91,13 +91,13 @@ class KiwiSource(private val http: OkHttpClient) {
          * frequency in kHz with the demod mode appended, e.g. `?f=7100lsb`. Nothing else is needed
          * to land on a frequency, and leaving the zoom out keeps the operator's saved session.
          */
-        internal fun tuneUrl(url: String, kHz: Int, mode: String): String {
+        fun tuneUrl(url: String, kHz: Int, mode: String): String {
             val base = url.trim().trimEnd('/')
             return base + "/?f=" + kHz + mode.trim().lowercase(Locale.US)
         }
 
         /** The presets a receiver can actually hear, so the card never offers a dead frequency. */
-        internal fun presetsFor(loHz: Long, hiHz: Long): List<Preset> =
+        fun presetsFor(loHz: Long, hiHz: Long): List<Preset> =
             PRESETS.filter { it.kHz * 1_000L in loHz..hiHz }
     }
 

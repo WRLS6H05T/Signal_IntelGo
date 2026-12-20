@@ -38,8 +38,8 @@ fun main() = application {
     val recorder = remember { SessionRecorder() }
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     val home = remember { File(System.getProperty("user.home"), ".signal-intelgo") }
-    val sky = remember { DeskSky(scope, home) }
     val settings = remember { DeskSettings(home) }
+    val sky = remember { DeskSky(scope, home) { settings.current.tomtomKey } }
     // Drives sent over the link are kept beside the desk's own data, one file per drive.
     val drives = remember { DeskDrives(home) }
     // The phone's side of the link, pulled here: off until Setup says otherwise, as on the phone.
