@@ -469,7 +469,7 @@ jobs:
             ADD="$ADD
 
           **CYD firmware** - Freenove CYD 2.8 field firmware zip with ILI9341 and ST7789 bins
-          and flash offsets inside. See `firmware/CydField/README.md` for the board notes.
+          and flash offsets inside. See \`firmware/CydField/README.md\` for the board notes.
 
           $LIST"
           fi
