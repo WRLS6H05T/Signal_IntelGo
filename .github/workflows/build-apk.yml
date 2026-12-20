@@ -446,14 +446,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          ALL=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          ALL=$(gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json assets --jq '.assets[].name')
           DESK=$(printf '%s\n' "$ALL" | grep -i 'desktop' || true)
           CYD=$(printf '%s\n' "$ALL" | grep -i 'cyd' || true)
           if [ -z "$DESK" ] && [ -z "$CYD" ]; then
             echo "no desk or CYD asset on $TAG - nothing to add"
             exit 0
           fi
-          BODY=$(gh release view "$TAG" --json body --jq .body)
+          BODY=$(gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json body --jq .body)
           ADD=""
           if [ -n "$DESK" ]; then
             LIST=$(printf '%s\n' "$DESK" | sed 's/^/- `/; s/$/`/')
@@ -473,4 +473,4 @@ jobs:
 
           $LIST"
           fi
-          gh release edit "$TAG" --notes "$BODY$ADD"
+          gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --notes "$BODY$ADD"
