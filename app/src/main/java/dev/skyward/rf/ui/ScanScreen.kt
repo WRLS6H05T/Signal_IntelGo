@@ -245,9 +245,16 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
         // ---- colour distribution ----
         item {
             val bins = IntArray(5)
-            wd.points.forEach { bins[SignalScale.binOfScore(it.score)]++ }
+            // Idle drives have no fixes yet, so the live radios fill the bars instead of an
+            // all-zero chart. Once a drive has points, the drive's bins win.
+            val live = wd.points.isEmpty()
+            if (live) {
+                rf.all.forEach { bins[SignalScale.binOfScore(Geo.rssiToScore(it.rssi))]++ }
+            } else {
+                wd.points.forEach { bins[SignalScale.binOfScore(it.score)]++ }
+            }
             val max = bins.maxOrNull()?.coerceAtLeast(1) ?: 1
-            SectionCard(title = "Signal distribution", trailing = "5 bins") {
+            SectionCard(title = "Signal distribution", trailing = if (live) "live" else "5 bins") {
                 Row(
                     Modifier.fillMaxWidth().height(66.dp),
                     verticalAlignment = Alignment.Bottom,
@@ -271,7 +278,8 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Red = weak signal logged, green = strong. Bars count fixes per bin.",
+                    if (live) "Red = weak signal, green = strong. Bars count radios heard now."
+                    else "Red = weak signal logged, green = strong. Bars count fixes per bin.",
                     color = Sky.textDim,
                     fontSize = 10.sp,
                 )

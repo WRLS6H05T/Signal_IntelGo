@@ -41,6 +41,9 @@ import java.util.concurrent.locks.ReentrantLock
  *  - **Biscuit** is headless — it has no serial CLI at all, only ESP-IDF logs — so it is
  *    identified by its hardware signature instead: a Biscuit Pro/Ultra presents two ESP32
  *    serial ports at once (native USB-C5 core plus a WROOM behind a CP210x/CH340 bridge).
+ *  - **CYD firmware** (the Signal IntelGo field tool for the Freenove/ESP32 Cheap Yellow
+ *    Display) prints `Signal IntelGo sensor field vX.Y.Z (Freenove CYD 2.8 ..., ESP32)` and a
+ *    `CYD 2.8:` line on boot, so it is told apart from the bare SignalSensor by the word CYD.
  */
 object UsbBoardMatch {
 
@@ -50,6 +53,7 @@ object UsbBoardMatch {
     private val LABELLED_VERSION = Regex("""(?i)version[^0-9]{0,12}(\d+\.\d+(?:\.\d+)?)""")
     private val ANY_VERSION = Regex("""\b(\d+\.\d+(?:\.\d+)?)\b""")
     private val GHOST_VERBS = listOf("scanap", "bledetect", "badble", "karma", "pineap", "blebridge")
+    private val CYD_WORD = Regex("""\bcyd\b""")
 
     /**
      * [text] is everything the board printed while being probed; [dualPort] is true when two
@@ -64,6 +68,7 @@ object UsbBoardMatch {
         if (d.contains("ghost")) return Hit(BoardFamily.GHOSTESP, versionOf(text))
         if (d.contains("marauder")) return Hit(BoardFamily.MARAUDER, versionOf(text))
         if (d.contains("biscuit")) return Hit(BoardFamily.BISCUIT, versionOf(text))
+        if (d.contains("cyd")) return Hit(BoardFamily.CYD, versionOf(text))
         if (d.contains("signal intelgo")) return Hit(BoardFamily.SIGNALSENSOR, versionOf(text))
         val t = text.trim()
         if (t.isEmpty()) return if (dualPort) Hit(BoardFamily.BISCUIT, "") else null
@@ -73,7 +78,10 @@ object UsbBoardMatch {
         // vocabulary below: its help text lists scanap and bledetect on purpose, so that an app
         // build that predates this family still finds two GhostESP words and polls it.
         if (lower.contains("signal intelgo sensor") || lower.contains("sig-sensor")) {
-            return Hit(BoardFamily.SIGNALSENSOR, versionOf(t))
+            // The CYD field firmware shares the sensor banner and console, and adds CYD to its
+            // first two lines (`Freenove CYD 2.8 FNK0103` / `CYD 2.8: Wi-Fi 2.4 GHz + BLE`).
+            val cyd = CYD_WORD.containsMatchIn(lower)
+            return Hit(if (cyd) BoardFamily.CYD else BoardFamily.SIGNALSENSOR, versionOf(t))
         }
 
         val marauder = lower.contains("@marauder:{") ||
@@ -232,6 +240,9 @@ class UsbBoards(private val context: Context) {
                     Regex("(?i)esp32[- _]?c6\\b").containsMatchIn(text) -> "ESP32-C6"
                     Regex("(?i)esp32[- _]?s3\\b").containsMatchIn(text) -> "ESP32-S3"
                     Regex("(?i)esp32[- _]?c3\\b").containsMatchIn(text) -> "ESP32-C3"
+                    // The CYD firmware prints its board as `(Freenove CYD 2.8 FNK0103, ESP32)`.
+                    Regex("(?i)\\bcyd\\b").containsMatchIn(text) &&
+                        Regex("(?i)\\besp32\\b").containsMatchIn(text) -> "ESP32"
                     else -> ""
                 }
             }
@@ -250,6 +261,7 @@ class UsbBoards(private val context: Context) {
                 BoardFamily.GHOSTESP -> "GhostESP"
                 BoardFamily.BISCUIT -> "Biscuit"
                 BoardFamily.SIGNALSENSOR -> "SignalSensor"
+                BoardFamily.CYD -> "CYD"
                 BoardFamily.ESP32 -> "ESP32"
             }
 
@@ -1069,6 +1081,7 @@ class UsbBoards(private val context: Context) {
             BoardFamily.GHOSTESP -> "GhostESP"
             BoardFamily.BISCUIT -> "Biscuit"
             BoardFamily.SIGNALSENSOR -> "SignalSensor"
+            BoardFamily.CYD -> "CYD"
             BoardFamily.ESP32 -> chip.ifBlank { "ESP32 board" }
         }
         return when {

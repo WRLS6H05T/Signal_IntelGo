@@ -551,8 +551,12 @@ all opened at 115200 8N1 and asked who they are. ESP32 Marauder answers with its
 `@MARAUDER:{"protocol":1,...}`; GhostESP prints `GhostESP` and its verb list (`scanap`,
 `bledetect`, `badble`, `karma`); Biscuit has no serial CLI at all and is identified by its
 hardware signature - a Biscuit Pro/Ultra presents the C5 core and the WROOM module as two
-serial ports at once. A board whose console stays quiet is still listed, as an ESP32 on the
-bridge that was detected. Wired boards never age out; they leave the roster when unplugged.
+serial ports at once. The **CYD** field firmware (the Signal IntelGo field tool for a
+Freenove/ESP32 Cheap Yellow Display) prints `Signal IntelGo sensor field vX.Y.Z (Freenove CYD
+2.8 ..., ESP32)` and a `CYD 2.8:` boot line; the app lists it as **CYD** with its version,
+labels it `CYD` on the board card, and reads its `board:` and `touch:` status lines. A board
+whose console stays quiet is still listed, as an ESP32 on the bridge that was detected. Wired
+boards never age out; they leave the roster when unplugged.
 
 Recognition is not the end of it: a wired board is polled, not just identified. Every few seconds the
 port is reopened, `gps`, `scanap` and the family's BLE verb (`bledetect` on GhostESP, `blescan` on

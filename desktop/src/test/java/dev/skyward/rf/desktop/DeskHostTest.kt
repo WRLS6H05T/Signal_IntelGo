@@ -40,6 +40,19 @@ class DeskHostTest {
     }
 
     @Test
+    fun `the CYD field firmware is its own board, not a bare SignalSensor`() {
+        val banner = "Signal IntelGo sensor field v1.3.0 (Freenove CYD 2.8 FNK0103, ESP32)"
+        val id = SensorIdentity.from(banner)
+        assertNotNull(id)
+        assertEquals(BoardFamily.CYD, id!!.family)
+        assertEquals("CYD", id.name)
+        assertEquals("ESP32", id.chip)
+        assertEquals("1.3.0", id.firmware)
+        assertFalse(id.dualBand)
+        assertTrue(id.hasBle)
+    }
+
+    @Test
     fun `somebody else's firmware is not called a SignalSensor`() {
         val ghost = SensorIdentity.from("GhostESP v2.1 · scanap bledetect badble karma")
         assertEquals(BoardFamily.GHOSTESP, ghost!!.family)

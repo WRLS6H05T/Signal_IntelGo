@@ -292,6 +292,11 @@ private fun buildHardware(
                         String.format("%.5f, %.5f", r.lat, r.lon) else "unknown"),
                     "Battery" to (n?.batteryPct?.takeIf { it >= 0 }?.let { "$it%" } ?: "\u2014"),
                     "Console" to b.raw.ifBlank { "\u2014" },
+                ) + listOfNotNull(
+                    // Printed by the CYD field firmware on its `status` reply; null on every
+                    // other board, which keeps their cards unchanged.
+                    r.boardModel?.let { "Board" to it },
+                    r.touch?.let { "Touch" to it },
                 ),
                 assignKey = b.key,
                 // The board's own chip wins when the node table has no entry for it: a card
@@ -1036,6 +1041,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val settings by c.settingsStore.state.collectAsState()
     val wifiOn by c.rf.wifiEnabled.collectAsState()
     val bleOn by c.rf.bleEnabled.collectAsState()
+    val rfSnap by c.airspace.rfSnapshot.collectAsState()
     val context = LocalContext.current
     val worldRings = remember { WorldOutline.load(context) }
 
@@ -1073,6 +1079,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     // The signal dots are a second kind of thing to tap: they are their own card, because a
     // network is not a marker in any layer.
     var selectedSignal by remember { mutableStateOf<LoggedSignal?>(null) }
+    // The signal being tracked down: its dot stays ringed, and a card shows live bearing,
+    // distance and level until the operator stops the hunt.
+    var foxhunt by remember { mutableStateOf<LoggedSignal?>(null) }
     // A saved SDR capture is a third kind of pin: it belongs to the phone that recorded it, so
     // it is drawn from the capture table rather than from any live sweep.
     var selectedCapture by remember { mutableStateOf<SdrCapture?>(null) }
@@ -1213,7 +1222,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     tileScope.launch { runCatching { c.issCrew.refreshIfStale() } }
                 }
             },
-            selectedSignalKey = selectedSignal?.let { "${it.kind.name}:${it.id}" },
+            selectedSignalKey = (selectedSignal ?: foxhunt)?.let { "${it.kind.name}:${it.id}" },
             onSelectSignal = {
                 selectedSignal = it
                 if (it != null) selected = null
@@ -1327,31 +1336,20 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                                     ) { code -> onAssign(h, code) }
                                 }
                                 Column(Modifier.weight(1f)) {
-                                    // The name stays when the card is shut: the second chip has
-                                    // no port of its own to be listed by, so this line is the
-                                    // only thing that says it is there at all.
-                                    Text("C5 \u00b7 via cable", color = Sky.esp32, fontSize = 11.sp, maxLines = 1)
-                                    if (espOpen) {
-                                        Text(
-                                            "the second chip, down the wire",
-                                            color = Sky.textDim,
-                                            fontSize = 9.sp,
-                                            maxLines = 1,
-                                        )
-                                        if (peerLines.isEmpty()) {
-                                            Text("no answer from it yet", color = Sky.textDim, fontSize = 9.sp)
+                                    // The second chip uses the same block as the first: one name
+                                    // when shut, the same detail rows when open. It stays named
+                                    // when shut because it has no port of its own to be listed by.
+                                    val c5 = HwEntry(
+                                        id = "${h.id}:c5",
+                                        title = "C5",
+                                        detail = "via cable \u00b7 the second chip, down the wire",
+                                        lines = if (peerLines.isEmpty()) {
+                                            listOf("Status" to "no answer from it yet")
                                         } else {
-                                            peerLines.forEach { (k, v) ->
-                                                Text("$k  $v", color = Sky.textDim, fontSize = 9.sp, maxLines = 1)
-                                            }
-                                        }
-                                        Text(
-                                            "5 GHz radio only",
-                                            color = Sky.textDim,
-                                            fontSize = 8.sp,
-                                            maxLines = 1,
-                                        )
-                                    }
+                                            peerLines + ("Radio" to "5 GHz radio only")
+                                        },
+                                    )
+                                    HwEntryBlock(c5, espOpen, assigned = "") { }
                                 }
                             }
                         }
@@ -1969,6 +1967,30 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
                 onClose = { selectedSignal = null },
+                onFoxhunt = {
+                    foxhunt = s
+                    selectedSignal = null
+                    selected = null
+                    selectedCapture = null
+                    camera.centerOn(s.lat, s.lon, 15.0, resumeFollow = false)
+                },
+            )
+        }
+
+        if (foxhunt != null && selectedSignal == null && selected == null && selectedCapture == null) {
+            val target = foxhunt!!
+            val liveRssi = rfSnap.all.firstOrNull {
+                it.kind == target.kind && it.id.equals(target.id, ignoreCase = true)
+            }?.rssi
+            FoxhuntCard(
+                signal = target,
+                observer = observer,
+                liveRssi = liveRssi,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
+                onCenter = { camera.centerOn(target.lat, target.lon, 15.0, resumeFollow = false) },
+                onStop = { foxhunt = null },
             )
         }
 
@@ -2345,7 +2367,12 @@ private fun openFeed(context: android.content.Context, url: String) {
  * other phone belongs to the street that phone was on, not to this one.
  */
 @Composable
-private fun SignalCard(signal: LoggedSignal, modifier: Modifier = Modifier, onClose: () -> Unit) {
+private fun SignalCard(
+    signal: LoggedSignal,
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit,
+    onFoxhunt: () -> Unit = {},
+) {
     val color = runCatching { android.graphics.Color.parseColor(signal.color) }.getOrNull()
         ?.let { Color(it) } ?: Sky.logged
     val heard = remember(signal.at) {
@@ -2407,6 +2434,124 @@ private fun SignalCard(signal: LoggedSignal, modifier: Modifier = Modifier, onCl
             "Position",
             String.format(Locale.US, "%.5f, %.5f", signal.lat, signal.lon),
         )
+        Spacer(Modifier.height(10.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(Sky.cyan)
+                .clickable { onFoxhunt() }
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("FOXHUNT THIS SIGNAL", color = Sky.bg, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** Eight-point compass label for a bearing in degrees. */
+private fun compassPoint(deg: Double): String {
+    val points = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    return points[((((deg % 360.0) + 360.0) % 360.0 + 22.5) / 45.0).toInt() % 8]
+}
+
+/**
+ * The foxhunt card: a live guide to one logged signal.
+ *
+ * Distance and bearing come from the phone's fix to the spot the signal was logged at; the
+ * level is the strongest live reading of the same address, when a radio still hears it.
+ */
+@Composable
+private fun FoxhuntCard(
+    signal: LoggedSignal,
+    observer: LatLon?,
+    liveRssi: Int?,
+    modifier: Modifier = Modifier,
+    onCenter: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val color = runCatching { android.graphics.Color.parseColor(signal.color) }.getOrNull()
+        ?.let { Color(it) } ?: Sky.logged
+    val name = rfLabel(signal.kind, signal.id, signal.name)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Sky.surface)
+            .border(1.dp, Sky.cyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(color, 9)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("FOXHUNT", style = SkywardThemeLabel(), color = Sky.cyan)
+                Text(name, color = Sky.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when (signal.kind) {
+                        RfKind.WIFI -> "Wi-Fi network"
+                        RfKind.BLE -> "Bluetooth device"
+                        RfKind.SUBGHZ -> "Sub-GHz carrier"
+                    },
+                    color = Sky.textDim,
+                    fontSize = 10.sp,
+                )
+            }
+            Text("✕", color = Sky.textDim, modifier = Modifier.clickable { onStop() })
+        }
+        Spacer(Modifier.height(8.dp))
+        if (observer == null) {
+            Text(
+                "No GPS fix yet. Distance and bearing need a fix.",
+                color = Sky.warn,
+                fontSize = 11.sp,
+            )
+        } else {
+            val distM = Geo.distanceM(observer.lat, observer.lon, signal.lat, signal.lon)
+            val bearing = Geo.bearingDeg(observer.lat, observer.lon, signal.lat, signal.lon)
+            KeyValueRow(
+                "Distance",
+                if (distM >= 1000.0) String.format(Locale.US, "%.2f km", distM / 1000.0)
+                else String.format(Locale.US, "%.0f m", distM),
+                color,
+            )
+            KeyValueRow(
+                "Bearing",
+                String.format(Locale.US, "%s · %.0f°", compassPoint(bearing), bearing),
+                color,
+            )
+        }
+        KeyValueRow("Logged level", "${signal.rssi} dBm", color)
+        KeyValueRow(
+            "Live now",
+            liveRssi?.let { "$it dBm" } ?: "not heard now",
+            if (liveRssi != null) Color(SignalScale.colorOfDbm(liveRssi)) else Sky.textDim,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Sky.surfaceHigh)
+                    .clickable { onCenter() }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("CENTER ON TARGET", color = Sky.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Sky.surfaceHigh)
+                    .clickable { onStop() }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("STOP FOXHUNT", color = Sky.textDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

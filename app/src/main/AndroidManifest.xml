@@ -61,7 +61,7 @@
         android:name="android.hardware.location.gps"
         android:required="false" />
 
-    <!-- ESP32 boards (GhostESP, ESP32 Marauder, Biscuit) attached over USB. -->
+    <!-- ESP32 boards (GhostESP, ESP32 Marauder, Biscuit, SignalSensor, CYD) attached over USB. -->
     <uses-feature
         android:name="android.hardware.usb.host"
         android:required="false" />

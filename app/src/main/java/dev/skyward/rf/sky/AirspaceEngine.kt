@@ -43,6 +43,9 @@ import kotlinx.coroutines.launch
  */
 private const val SAT_RANGE_KM = 150.0
 
+/** Aircraft the feed has not reported for this long are dropped from memory. */
+private const val AIRCRAFT_STALE_MS = 60_000L
+
 class AirspaceEngine(
     private val scope: CoroutineScope,
     private val settings: SettingsStore,
@@ -124,6 +127,9 @@ class AirspaceEngine(
      * leaves coverage or a poll fails - the map felt like it was losing traffic.
      */
     private val aircraftMemory = LinkedHashMap<String, AircraftView>()
+
+    /** When each remembered aircraft was last reported by the feed, for stale pruning. */
+    private val aircraftHeardAt = HashMap<String, Long>()
 
     private var tickJob: Job? = null
     private var aircraftJob: Job? = null
@@ -427,7 +433,7 @@ class AirspaceEngine(
             if (!cfg.offlineMode && (cfg.aircraftEnabled || layerOn(Layer.AIRCRAFT)) && obs != null) {
                 // One fixed ring: 30 miles, the traffic that is actually overhead.
                 val result = aircraftSource.fetch(obs, cfg.aircraftEndpoint)
-                val merged = mergeAircraft(result.aircraft, 400)
+                val merged = mergeAircraft(result.aircraft, 400, System.currentTimeMillis())
                 // Every contact heard inside the ring becomes an entity straight away, not
                 // only while a drive is recording. That is what keeps it on the map, haloed
                 // as logged, after it has flown back out of range.
@@ -456,6 +462,7 @@ class AirspaceEngine(
                 // Off means gone, not frozen. Leaving the last snapshot in state is what kept
                 // aeroplanes on the map with the layer switched off: nothing ever removed them.
                 aircraftMemory.clear()
+                aircraftHeardAt.clear()
                 _state.value = _state.value.copy(
                     aircraft = emptyList(),
                     acStatus = FeedStatus(
@@ -480,12 +487,30 @@ class AirspaceEngine(
      * The cap is the only thing that ever removes anything, so a long session cannot grow
      * without bound.
      */
-    private fun mergeAircraft(fresh: List<AircraftView>, cap: Int): List<AircraftView> {
+    private fun mergeAircraft(
+        fresh: List<AircraftView>,
+        cap: Int,
+        now: Long = System.currentTimeMillis(),
+    ): List<AircraftView> {
         fresh.filter { it.distanceKm <= AircraftSource.RANGE_KM }
-            .forEach { aircraftMemory[it.hex] = it }
+            .forEach {
+                aircraftMemory[it.hex] = it
+                aircraftHeardAt[it.hex] = now
+            }
+        // Drop contacts the feed stopped reporting: keeping them at their last fix is what
+        // left old planes on the map long after they left the ring.
+        aircraftMemory.keys.filter { h ->
+            now - (aircraftHeardAt[h] ?: now) > AIRCRAFT_STALE_MS
+        }.forEach { h ->
+            aircraftMemory.remove(h)
+            aircraftHeardAt.remove(h)
+        }
         // Bound the growth on a long drive: insertion order means the oldest go first.
         if (aircraftMemory.size > cap) {
-            aircraftMemory.keys.take(aircraftMemory.size - cap).forEach { aircraftMemory.remove(it) }
+            aircraftMemory.keys.take(aircraftMemory.size - cap).forEach { h ->
+                aircraftMemory.remove(h)
+                aircraftHeardAt.remove(h)
+            }
         }
         // Distance order matters now: the map plots only the nearest slice of an unbounded
         // worldwide feed, so the list has to be sorted here rather than in the draw loop.

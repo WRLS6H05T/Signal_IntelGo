@@ -835,7 +835,7 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("USB boards", color = Sky.text, fontSize = 13.sp)
-                                    Text("GhostESP, ESP32 Marauder, Biscuit, any ESP32 on a cable", color = Sky.textDim, fontSize = 10.sp)
+                                    Text("GhostESP, ESP32 Marauder, Biscuit, SignalSensor, CYD, any ESP32 on a cable", color = Sky.textDim, fontSize = 10.sp)
                                 }
                                 Switch(
                                     checked = settings.esp32UsbEnabled,

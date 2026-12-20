@@ -36,11 +36,15 @@ object Esp32Console {
         val link: String? = null,
         /** Networks the second chip sent down that wire, as the board counted them. */
         val peerAps: Int? = null,
+        /** The board model line, printed by the CYD firmware: `board: CYD 2.8 FNK0103 (ESP32, 4MB)`. */
+        val boardModel: String? = null,
+        /** Touch panel state, printed by the CYD firmware: `touch: ok`. */
+        val touch: String? = null,
     ) {
         /** Nothing worth showing: the poll produced no numbers at all. */
         val isEmpty: Boolean
             get() = wifi == null && ble == null && sats == null && lat == null && lon == null &&
-                link == null
+                link == null && boardModel == null && touch == null
 
         /** Newer values win; a field this poll did not mention keeps its earlier value. */
         fun merge(other: Reading): Reading = Reading(
@@ -57,6 +61,8 @@ object Esp32Console {
             remoteId = other.remoteId ?: remoteId,
             link = other.link ?: link,
             peerAps = other.peerAps ?: peerAps,
+            boardModel = other.boardModel ?: boardModel,
+            touch = other.touch ?: touch,
         )
     }
 
@@ -126,6 +132,11 @@ object Esp32Console {
         // wire to the second chip, and without it the app sees the C5's networks arrive while
         // having no idea whether the link carrying them is alive, lost or silent.
         BoardFamily.SIGNALSENSOR ->
+            listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
+        // The CYD field firmware on a classic ESP32 answers the same console transcript as the
+        // bare sensor, so it is polled with the same verbs: `status` names the board and its
+        // touch panel, `scanap` and `blescan` return the Wi-Fi and BLE listings.
+        BoardFamily.CYD ->
             listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
         // An unidentified board is not a board without a console: it is usually one that was
         // mid-sweep for the whole probe window. It is asked who it is - `status` is answered with
@@ -236,6 +247,12 @@ object Esp32Console {
     /** The `aps N` inside that same line: the networks the second chip contributed, not a sweep. */
     private val LINK_PEER_APS = Regex("""(?i)\blink\s*:[^\n]*?\baps\s*[:=]?\s*(\d+)\b""")
 
+    /** The CYD firmware's own board line: `board: CYD 2.8 FNK0103 (ESP32, 4MB)`. */
+    private val BOARD_MODEL = Regex("""(?i)\bboard\s*[:=]\s*([^\r\n]{1,64})""")
+
+    /** The CYD firmware's touch panel line: `touch: ok`. */
+    private val TOUCH = Regex("""(?i)\btouch\s*[:=]\s*([^\s\r\n,;]{1,24})""")
+
     /** Turns a poll's transcript into a [Reading]; never throws. */
     fun parse(text: String): Reading {
         var out = Reading()
@@ -283,6 +300,8 @@ object Esp32Console {
             // Read from the link line alone: an `aps 21` elsewhere belongs to a sweep total and
             // is already [wifi].
             peerAps = LINK_PEER_APS.find(own)?.groupValues?.getOrNull(1)?.toIntOrNull(),
+            boardModel = BOARD_MODEL.find(own)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() },
+            touch = TOUCH.find(own)?.groupValues?.getOrNull(1)?.lowercase(),
         )
         // A board saying "cc1101" or printing a carrier frequency has the sub-GHz radio fitted.
         // Silence leaves it null: not fitted and never mentioned are different answers.
