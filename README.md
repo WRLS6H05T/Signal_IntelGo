@@ -587,7 +587,9 @@ apps.
   `MON` (packet monitor locked to that Wi-Fi signal) and `ENUM` (BLE GATT), eight colour themes
   and landscape/portrait rotation.
 - **Recon tools:** channels, probe watch, WPS and security surveys, alerts, Phantom honeypot AP,
-  CSV export to microSD, USB PCAP stream and a live on-screen packet monitor.
+  CSV export to microSD, USB PCAP stream, a live on-screen packet monitor and BLE spam (fake
+  Apple, Microsoft, Samsung and Google adverts; packet formats adapted from Ghost ESP and the
+  Flipper Zero ble_spam app authors).
 - **Console:** same sensor verbs (`status`, `gps`, `scanap`, `clientscan`, `blescan`, `dump`
   and the recon verbs), so the existing app and desktop `SensorHost` parsers work without
   changes.

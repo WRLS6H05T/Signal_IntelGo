@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blespam.h"
 #include "hw.h"
 #include "phantom.h"
 #include "radio.h"
@@ -30,6 +31,7 @@ bool known(const char* line) {
                                          "sort", "batt"};
     if (strncmp(line, "gatten", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) return true;
     if (strncmp(line, "phantom ", 8) == 0) return true;
+    if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) return true;
     if (strncmp(line, "pcap", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
     if (strncmp(line, "hex", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) return true;
     if (strncmp(line, "sort", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
@@ -47,6 +49,7 @@ void help() {
     Serial.printf("  blescan / bledetect   a BLE sweep, listed\r\n");
     Serial.printf("  clientscan            a Wi-Fi client sweep (probe/data frames)\r\n");
     Serial.printf("  gatten [n]            GATT enumeration of BLE device n (default 0)\r\n");
+    Serial.printf("  blespam [apple|ms|samsung|google|random|stop]  fake BLE advert spam\r\n");
     Serial.printf("  survey / security     AP auth suite, PMF and WPS survey\r\n");
     Serial.printf("  probes                probe requests by address and maker\r\n");
     Serial.printf("  channels              channel frame rates, AP count and BLE ads\r\n");
@@ -145,6 +148,7 @@ bool handle(char* line) {
         const char* arg = line[7] == ' ' ? line + 8 : "";
         if (strcmp(arg, "on") == 0) {
             if (radio::streamMode() != 0) radio::streamSet(0);
+            if (blespam::isRunning()) blespam::stop();
             bool ok = phantom::start();
             Serial.printf("phantom: %s\r\n", ok ? "on" : "failed");
         } else if (strcmp(arg, "off") == 0) {
@@ -196,6 +200,31 @@ bool handle(char* line) {
                 Serial.print(*p);
             }
             Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
+        }
+    } else if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) {
+        const char* arg = line[7] == ' ' ? line + 8 : "";
+        if (arg[0] == '\0') {
+            Serial.printf("blespam: %s  %s  %lu packets\r\n", blespam::isRunning() ? "on" : "off",
+                          blespam::isRunning() ? blespam::modeName(blespam::mode()) : "-",
+                          (unsigned long)blespam::packets());
+        } else if (strcmp(arg, "stop") == 0 || strcmp(arg, "off") == 0) {
+            blespam::stop();
+            Serial.printf("blespam: off\r\n");
+        } else {
+            blespam::Mode m = blespam::OFF;
+            if (strcmp(arg, "apple") == 0) m = blespam::APPLE;
+            else if (strcmp(arg, "ms") == 0 || strcmp(arg, "microsoft") == 0) m = blespam::MICROSOFT;
+            else if (strcmp(arg, "samsung") == 0) m = blespam::SAMSUNG;
+            else if (strcmp(arg, "google") == 0) m = blespam::GOOGLE;
+            else if (strcmp(arg, "random") == 0) m = blespam::RANDOM;
+            if (m == blespam::OFF) {
+                Serial.printf("usage: blespam apple|ms|samsung|google|random|stop\r\n");
+            } else {
+                if (phantom::active()) phantom::stop();
+                if (radio::streamMode() != 0) radio::streamSet(0);
+                blespam::start(m);
+                Serial.printf("blespam: on (%s)\r\n", blespam::modeName(m));
+            }
         }
     } else if (strcmp(line, "dump") == 0) {
         console::dumpTo(Serial);

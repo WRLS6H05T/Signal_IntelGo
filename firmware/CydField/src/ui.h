@@ -22,7 +22,8 @@ enum UiScreen : uint8_t {
     UI_SECURITY = 10,
     UI_ALERTS = 11,
     UI_PHANTOM = 12,
-    UI_PACKETMON = 13
+    UI_PACKETMON = 13,
+    UI_SPAM = 14
 };
 
 namespace ui {

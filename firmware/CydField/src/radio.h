@@ -34,7 +34,8 @@ struct FieldSignal {
     char name[33] = {0};
     char vendor[32] = {0};  // Wi-Fi: OUI maker; BLE: company/service maker
     char kind[10] = {0};
-    char hex[125] = {0};   // BLE raw advertisement payload as hex, up to 62 bytes
+    uint8_t raw[62] = {0};  // BLE raw advertisement payload, up to 62 bytes
+    uint8_t rawLen = 0;
     bool advEncrypted = false;  // AD type 0x31 (Encrypted Advertising Data) seen
     uint32_t firstMs = 0;  // first time this address was heard
     uint32_t seen = 0;     // sweeps this address was heard in

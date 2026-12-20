@@ -71,6 +71,7 @@ the same.
 | 7 | Save CSV | Writes AP, client and BLE tables to microSD | same menu |
 | 8 | USB capture | Starts/stops 802.11 radiotap PCAP streaming on USB | same menu |
 | 9 | Packet monitor | Live 802.11 frames: rate, totals by type, channel, RSSI, length and MACs | `BACK`, `START`/`STOP`, `RESET`, `LIST` |
+| 10 | BLE spam | Fake Apple, Microsoft, Samsung, Google or random BLE adverts | `BACK`, `STOP`, `RANDOM`, `LIST` |
 
 Tools notes:
 
@@ -92,8 +93,16 @@ Tools notes:
   1-13 and shows all newest management (M), control (C) and data (D) frames
   with transmitter and receiver MACs. From a Wi-Fi signal detail page, tap `MON`
   to lock to that signal's channel and show only frames where its MAC is the
-transmitter, receiver or BSSID. `BACK` returns to the detail page. Tap `STOP`
+  transmitter, receiver or BSSID. `BACK` returns to the detail page. Tap `STOP`
   and `START` to pause or restart.
+- BLE spam sends fake non-connectable advertisements. Tap a mode row (APPLE,
+  MICROSOFT, SAMSUNG, GOOGLE, RANDOM) to start it, or `STOP` to end it. The
+  screen shows the active mode and the packet count. Starting a scan, a GATT
+  enumeration or the USB capture stops the spam. For authorized testing only.
+  The spam packet formats and device lists are adapted from Ghost ESP
+  (https://github.com/GhostESP-Revival/GhostESP), which ports the Flipper Zero
+  ble_spam app formats by @Willy-JL, @ECTO-1A and @Spooks4576. Credit to
+  Ghost ESP and those authors.
 
 ## Build and flash
 
@@ -157,9 +166,11 @@ sort [0-3]               sort: 0 RSSI, 1 first heard, 2 channel, 3 busy
 batt                     battery percent and voltage
 dump                     adds client listing to the dump
 gatten [n]               BLE GATT enumeration
+blespam apple|ms|samsung|google|random|stop   fake BLE advert spam
 reboot                   restart
 ```
 
-The link to both the Android app and the desktop app is USB only. The board
-does not advertise a BLE GATT service; BLE is used only for scanning nearby
-devices. The header and the status page show `USB` after a cable poll.
+The link to both the Android app and the desktop app is USB only. BLE is used
+for scanning nearby devices, GATT enumeration and, when started by hand, the
+BLE spam advertiser. The board does not advertise a BLE GATT service. The
+header and the status page show `USB` after a cable poll.

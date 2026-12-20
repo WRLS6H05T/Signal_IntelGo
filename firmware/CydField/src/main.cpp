@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blespam.h"
 #include "console.h"
 #include "hw.h"
 #include "phantom.h"
@@ -48,6 +49,7 @@ uint32_t g_lastBatt = 0;
 uint32_t g_boot = 0;
 uint32_t g_lastPhantomRefresh = 0;
 uint32_t g_lastPmRefresh = 0;
+uint32_t g_lastSpamRefresh = 0;
 bool g_prevBoot = false;
 
 enum ScanPhase : uint8_t { SCAN_IDLE, SCAN_WIFI, SCAN_CLIENTS, SCAN_BLE };
@@ -298,6 +300,7 @@ void sweepNow(bool wifi, bool ble) {
     if (g_scanPhase != SCAN_IDLE || (!wifi && !ble)) return;
     if (radio::packetMonActive()) radio::packetMonStop();
     if (phantom::active()) phantom::stop();
+    if (blespam::isRunning()) blespam::stop();
     if (radio::streamMode() != 0) radio::streamSet(0);
     g_view.scanning = true;
     g_view.scanProgress = 0;
@@ -365,7 +368,7 @@ void tapFilter(int index) {
 }
 
 int auxItemCount(int screen) {
-    if (screen == UI_TOOLS) return 9;
+    if (screen == UI_TOOLS) return 10;
     if (screen == UI_ALERTS) return radio::alertCount();
     int n = 0;
     for (int i = 0; i < radio::tableCount(); i++) {
@@ -404,6 +407,21 @@ void startPacketMon() {
     g_pmWant = false;
     if (g_pmFiltered) radio::packetMonStartFiltered(g_pmMac, g_pmChan);
     else radio::packetMonStart();
+    g_dirty = true;
+}
+
+void startSpam(blespam::Mode m) {
+    if (m == blespam::OFF) return;
+    if (g_scanPhase != SCAN_IDLE) {
+        strncpy(g_view.notice, "wait for scan", sizeof g_view.notice - 1);
+        g_dirty = true;
+        return;
+    }
+    if (phantom::active()) phantom::stop();
+    if (radio::streamMode() != 0) radio::streamSet(0);
+    if (radio::packetMonActive()) radio::packetMonStop();
+    blespam::start(m);
+    g_view.notice[0] = '\0';
     g_dirty = true;
 }
 
@@ -604,6 +622,7 @@ void tapFooter(int slot) {
             if (phantom::active()) {
                 phantom::stop();
             } else if (g_scanPhase == SCAN_IDLE) {
+                if (blespam::isRunning()) blespam::stop();
                 if (radio::streamMode() != 0) radio::streamSet(0);
                 if (!phantom::start()) {
                     strncpy(g_view.notice, "phantom start failed", sizeof g_view.notice - 1);
@@ -615,6 +634,23 @@ void tapFooter(int slot) {
         } else if (slot == 2) {
             storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
             g_dirty = true;
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_SPAM) {
+        if (slot == 0) {
+            g_view.screen = UI_TOOLS;
+            g_view.toolTop = 0;
+            g_dirty = true;
+        } else if (slot == 1) {
+            blespam::stop();
+            g_dirty = true;
+        } else if (slot == 2) {
+            startSpam(blespam::RANDOM);
         } else {
             g_view.screen = UI_LIST;
             refreshFilter();
@@ -707,6 +743,13 @@ void handleTouch(const hw::Touch& t) {
             g_dirty = true;
         }
     }
+    if (g_view.screen == UI_SPAM) {
+        const int row = ui::rowAt(t.x, t.y);
+        if (row >= 0 && row < 5) {
+            startSpam((blespam::Mode)(row + 1));
+            return;
+        }
+    }
     if (g_view.screen == UI_TOOLS) {
         const int row = ui::rowAt(t.x, t.y);
         if (row >= 0) {
@@ -738,6 +781,9 @@ void handleTouch(const hw::Touch& t) {
                     g_pmReturn = UI_TOOLS;
                     openToolScreen(UI_PACKETMON);
                     startPacketMon();
+                    break;
+                case 9:
+                    openToolScreen(UI_SPAM);
                     break;
                 default: break;
             }
@@ -787,6 +833,7 @@ void loop() {
     pollScan();
     phantom::poll();
     radio::monitorPoll();
+    blespam::poll();
 
     updateLed(now);
     if (g_view.screen != UI_PACKETMON && radio::packetMonActive()) radio::packetMonStop();
@@ -797,6 +844,10 @@ void loop() {
     }
     if (phantom::active() && now - g_lastPhantomRefresh >= 500UL) {
         g_lastPhantomRefresh = now;
+        g_dirty = true;
+    }
+    if (g_view.screen == UI_SPAM && now - g_lastSpamRefresh >= 500UL) {
+        g_lastSpamRefresh = now;
         g_dirty = true;
     }
 
@@ -842,8 +893,8 @@ void loop() {
         startPacketMon();
     }
     if (g_scanPhase == SCAN_IDLE && !hostActive && !g_enumPending &&
-        g_view.screen != UI_ENUM && !phantom::active() && radio::streamMode() == 0 &&
-        !radio::packetMonActive() && !g_pmWant) {
+        g_view.screen != UI_ENUM && !phantom::active() && !blespam::isRunning() &&
+        radio::streamMode() == 0 && !radio::packetMonActive() && !g_pmWant) {
         if (g_view.screen == UI_HUNT) {
             if (now - g_lastSweep >= 250UL) startHuntSweep();
         } else if (now - g_lastSweep >= SWEEP_PERIOD_MS) {

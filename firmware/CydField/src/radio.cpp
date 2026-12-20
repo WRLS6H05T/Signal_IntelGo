@@ -2,11 +2,11 @@
 
 #include <Arduino.h>
 #include <BLEAdvertisedDevice.h>
-#include <BLEClient.h>
 #include <BLEDevice.h>
 #include <BLEScan.h>
 #include <WiFi.h>
 #include <esp_arduino_version.h>
+#include <esp_gap_ble_api.h>
 #include <esp_gattc_api.h>
 #include <esp_wifi.h>
 #include <ctype.h>
@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "blespam.h"
 #include "identity.h"
 #include "oui.h"
 
@@ -506,23 +507,18 @@ class AdvSink : public BLEAdvertisedDeviceCallbacks {
             s->company = (uint16_t)((uint8_t)man[0] | ((uint8_t)man[1] << 8));
         }
 
+        s->rawLen = 0;
         const uint8_t* raw = dev.getPayload();
         const size_t rawLen = raw != nullptr ? dev.getPayloadLength() : 0;
-        s->hex[0] = '\0';
         if (raw != nullptr && rawLen > 0) {
-            size_t n = rawLen > 62 ? 62 : rawLen;
-            static const char* kHex = "0123456789abcdef";
-            for (size_t i = 0; i < n; i++) {
-                s->hex[2 * i] = kHex[raw[i] >> 4];
-                s->hex[2 * i + 1] = kHex[raw[i] & 0x0F];
-            }
-            s->hex[2 * n] = '\0';
+            size_t n = rawLen > sizeof s->raw ? sizeof s->raw : rawLen;
+            memcpy(s->raw, raw, n);
+            s->rawLen = (uint8_t)n;
             // Walk the AD structures: type 0x31 is Encrypted Advertising Data.
             for (size_t p = 0; p + 1 < n;) {
                 const uint8_t len = raw[p];
                 if (len == 0 || p + 1 + len > n) break;
                 if (raw[p + 1] == 0x31) s->advEncrypted = true;
-
                 p += len + 1;
             }
         }
@@ -611,6 +607,7 @@ int wifiSweep() {
 bool wifiScanStart() {
     if (g_wifiActive) return false;
     if (g_packetMon) packetMonStop();
+    if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
     const uint32_t now = millis();
     g_stamp++;
@@ -656,6 +653,7 @@ int bleSweep(uint32_t ms) {
 bool bleScanStart(uint32_t ms) {
     if (g_scan == nullptr || g_bleActive) return false;
     if (g_packetMon) packetMonStop();
+    if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
     const uint32_t now = millis();
     g_stamp++;
@@ -686,6 +684,7 @@ bool bleScanPoll() {
 bool clientScanStart() {
     if (g_clientActive || g_wifiActive) return false;
     if (g_packetMon) packetMonStop();
+    if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
     const uint32_t now = millis();
     g_stamp++;
@@ -1031,6 +1030,7 @@ void streamSet(uint8_t mode) {
     if (mode > 2) mode = 0;
     if (mode == g_streamMode) return;
     if (mode != 0 && g_packetMon) packetMonStop();
+    if (mode != 0 && blespam::isRunning()) blespam::stop();
     stopStreamInternal();
     if (mode == 0) return;
     g_streamMode = mode;
@@ -1152,6 +1152,7 @@ void monitorPoll() {
 bool packetMonBegin(bool filtered, const uint8_t* mac, uint8_t channel) {
     if (g_wifiActive || g_bleActive || g_clientActive) return false;
     if (g_streamMode != 0) stopStreamInternal();
+    if (blespam::isRunning()) blespam::stop();
     g_pmFilterOn = filtered && mac != nullptr;
     if (g_pmFilterOn) {
         memcpy(g_pmFilterMac, mac, 6);
@@ -1287,6 +1288,7 @@ void formatValue(const uint8_t* data, uint16_t n, char* out, size_t cap) {
 enum : uint8_t {
     GEV_REG = 1,
     GEV_OPEN,
+    GEV_DIS_SRVC,
     GEV_SEARCH_RES,
     GEV_SEARCH_CMPL,
     GEV_READ,
@@ -1309,6 +1311,10 @@ struct GattEvt {
 };
 
 QueueHandle_t g_gattQ = nullptr;
+// GATT client application id owned by the enumeration below. The Arduino
+// server takes its ids from a small counter near zero, so this high id cannot
+// collide with it.
+constexpr uint16_t GATT_APP_ID = 0x7E01;
 
 void gattClientCb(esp_gattc_cb_event_t event, esp_gatt_if_t iface, esp_ble_gattc_cb_param_t* p) {
     if (g_gattQ == nullptr || p == nullptr) return;
@@ -1324,6 +1330,11 @@ void gattClientCb(esp_gattc_cb_event_t event, esp_gatt_if_t iface, esp_ble_gattc
             e.kind = GEV_OPEN;
             e.status = (uint8_t)p->open.status;
             e.connId = p->open.conn_id;
+            break;
+        case ESP_GATTC_DIS_SRVC_CMPL_EVT:
+            e.kind = GEV_DIS_SRVC;
+            e.status = (uint8_t)p->dis_srvc_cmpl.status;
+            e.connId = p->dis_srvc_cmpl.conn_id;
             break;
         case ESP_GATTC_SEARCH_RES_EVT:
             e.kind = GEV_SEARCH_RES;
@@ -1402,42 +1413,75 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
         appendLine(out, cap, len, "It does not accept GATT connections.");
         return false;
     }
+    if (blespam::isRunning()) blespam::stop();
     if (g_scan != nullptr) {
         if (g_scan->isScanning()) g_scan->stop();
         g_scan->clearResults();
     }
-    delay(200);
+    delay(150);
 
+    // Use one own GATT client application directly through Bluedroid. It is
+    // registered once here and unregistered before returning, so a finished or
+    // failed enumeration leaves no app, link or queue behind.
+    xQueueReset(g_gattQ);
+    esp_err_t rc = esp_ble_gattc_app_register(GATT_APP_ID);
+    uint16_t iface = 0;
+    bool registered = false;
+    if (rc == ESP_OK) {
+        GattEvt ev;
+        if (gattWait(ev, 1200, GEV_REG) && ev.status == ESP_GATT_OK) {
+            iface = ev.iface;
+            registered = true;
+        }
+    }
+    if (!registered) {
+        appendLine(out, cap, len, "GATT client busy");
+        return false;
+    }
     bool connected = false;
     bool linkUp = false;
     bool truncated = false;
-    uint16_t iface = 0;
     uint16_t connId = 0;
-    BLEClient* client = nullptr;
     uint8_t bda[6];
     memcpy(bda, mac, 6);
 
-    // Connect through the Arduino BLE client: it owns app registration,
-    // connection events and cleanup of a failed attempt.
-    for (int attempt = 0; attempt < 3 && !connected; attempt++) {
-        const uint8_t type = attempt < 2 ? addrType : (uint8_t)(addrType ^ 1);
-        client = BLEDevice::createClient();
-        if (client == nullptr) break;
-        BLEAddress address(bda, addrType);
-        if (client->connect(address, type, 5000)) {
-            connected = true;
-            iface = (uint16_t)client->getGattcIf();
-            connId = client->getConnId();
-            break;
+    for (int attempt = 0; attempt < 2 && !connected; attempt++) {
+        const uint8_t type = attempt == 0 ? addrType : (uint8_t)(addrType ^ 1);
+        xQueueReset(g_gattQ);
+        rc = esp_ble_gattc_open((esp_gatt_if_t)iface, bda, (esp_ble_addr_type_t)type, true);
+        if (rc != ESP_OK) {
+            delay(250);
+            continue;
         }
-        delete client;
-        client = nullptr;
-        delay(attempt == 0 ? 120 : 300);
+        const uint32_t openStart = millis();
+        bool decided = false;
+        while (!decided && millis() - openStart < 6000UL) {
+            GattEvt ev;
+            const uint32_t elapsed = millis() - openStart;
+            if (!gattWait(ev, 6000UL - elapsed, GEV_OPEN, GEV_DISC)) break;
+            if (ev.kind == GEV_OPEN && ev.status == ESP_GATT_OK) {
+                connected = true;
+                linkUp = true;
+                connId = ev.connId;
+            }
+            decided = true;
+        }
+        if (!connected) {
+            // Cancel a failed or late open before the next attempt, then let
+            // the stack settle so its events do not mix with the next try.
+            esp_ble_gap_disconnect(bda);
+            delay(350);
+            xQueueReset(g_gattQ);
+        }
     }
-
     if (!connected) {
         appendLine(out, cap, len, "Connect failed");
         appendLine(out, cap, len, "Device may be off, out of range, busy, or not connectable.");
+        esp_ble_gattc_app_unregister((esp_gatt_if_t)iface);
+        GattEvt ev;
+        gattWait(ev, 600, GEV_UNREG);
+        xQueueReset(g_gattQ);
+        delay(100);
         return false;
     }
     appendLine(out, cap, len, "Connected");
@@ -1450,40 +1494,52 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     GattSvc svcs[20];
     int svcCount = 0;
     bool searchDone = false;
-    bool searchOk = false;
 
-    xQueueReset(g_gattQ);
-    esp_err_t src = esp_ble_gattc_search_service((esp_gatt_if_t)iface, connId, nullptr);
-    if (src != ESP_OK) {
-        char msg[48];
-        snprintf(msg, sizeof msg, "Service discovery failed (code %d)", (int)src);
-        appendLine(out, cap, len, msg);
-        searchDone = true;
-    }
-    const uint32_t searchStart = millis();
-    while (!searchDone && linkUp && millis() - searchStart < 4000UL) {
+    // Bluedroid runs its own service discovery when the link opens and reports
+    // ESP_GATTC_DIS_SRVC_CMPL_EVT when the GATT cache is ready. Wait for that
+    // event, then read the services straight from the cache. The older cache
+    // search call can send SEARCH_RES events but never send SEARCH_CMPL, so
+    // do not depend on it here.
+    uint8_t discStatus = 0;
+    bool discDone = false;
+    const uint32_t discStart = millis();
+    while (linkUp && !discDone && millis() - discStart < 8000UL) {
         GattEvt ev;
-        const uint32_t left = 4000UL - (millis() - searchStart);
-        if (!gattWait(ev, left, GEV_SEARCH_RES, GEV_SEARCH_CMPL, GEV_DISC)) break;
-        if (ev.kind == GEV_SEARCH_RES) {
-            if (svcCount < 20) {
-                svcs[svcCount].uuid = ev.uuid;
-                svcs[svcCount].start = ev.startH;
-                svcs[svcCount].end = ev.endH;
-                svcCount++;
-            }
-        } else if (ev.kind == GEV_SEARCH_CMPL) {
-            searchDone = true;
-            searchOk = ev.status == ESP_GATT_OK;
-            if (!searchOk) {
-                char msg[48];
-                snprintf(msg, sizeof msg, "Service discovery error (code %u)", (unsigned)ev.status);
-                appendLine(out, cap, len, msg);
-            }
+        const uint32_t left = 8000UL - (millis() - discStart);
+        if (!gattWait(ev, left, GEV_DIS_SRVC, GEV_DISC)) break;
+        if (ev.kind == GEV_DIS_SRVC) {
+            discDone = true;
+            discStatus = ev.status;
         } else {
             linkUp = false;
             appendLine(out, cap, len, "Disconnected");
         }
+    }
+    if (linkUp && discDone && discStatus != ESP_GATT_OK) {
+        char msg[48];
+        snprintf(msg, sizeof msg, "Service discovery error (code %u)", (unsigned)discStatus);
+        appendLine(out, cap, len, msg);
+    } else if (linkUp && discDone) {
+        for (uint16_t off = 0; linkUp && off < 64; off++) {
+            esp_gattc_service_elem_t se;
+            uint16_t cnt = 1;
+            const esp_gatt_status_t st = esp_ble_gattc_get_service((esp_gatt_if_t)iface, connId,
+                                                                   nullptr, &se, &cnt, off);
+            if (st == ESP_GATT_INVALID_OFFSET || st == ESP_GATT_NOT_FOUND) break;
+            if (st != ESP_GATT_OK || cnt == 0) {
+                char msg[48];
+                snprintf(msg, sizeof msg, "Service cache error (code %d)", (int)st);
+                appendLine(out, cap, len, msg);
+                break;
+            }
+            if (svcCount < 20) {
+                svcs[svcCount].uuid = se.uuid;
+                svcs[svcCount].start = se.start_handle;
+                svcs[svcCount].end = se.end_handle;
+                svcCount++;
+            }
+        }
+        searchDone = true;
     }
     if (!searchDone && linkUp) {
         appendLine(out, cap, len, "Service discovery timeout");
@@ -1584,16 +1640,21 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
         }
     }
 
-    if (client != nullptr) {
-        client->disconnect();
-        GattEvt ev;
-        gattWait(ev, 700, GEV_CLOSE, GEV_DISC);
-        delete client;
-        client = nullptr;
+    if (connected && linkUp) {
         xQueueReset(g_gattQ);
-        delay(150);
+        esp_ble_gattc_close((esp_gatt_if_t)iface, connId);
+        GattEvt ev;
+        gattWait(ev, 800, GEV_CLOSE, GEV_DISC);
+        xQueueReset(g_gattQ);
+        delay(100);
     }
-
+    if (registered) {
+        esp_ble_gattc_app_unregister((esp_gatt_if_t)iface);
+        GattEvt ev;
+        gattWait(ev, 600, GEV_UNREG);
+        xQueueReset(g_gattQ);
+        delay(100);
+    }
     if (truncated) appendLine(out, cap, len, "...");
     appendLine(out, cap, len, "Done");
     return true;

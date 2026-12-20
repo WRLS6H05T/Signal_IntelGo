@@ -9,6 +9,7 @@
 #include <math.h>
 
 #include "board.h"
+#include "blespam.h"
 #include "oui.h"
 #include "phantom.h"
 #include "radio.h"
@@ -102,7 +103,7 @@ struct ToolRow {
     const char* title;
     const char* sub;
 };
-constexpr int TOOL_COUNT = 9;
+constexpr int TOOL_COUNT = 10;
 constexpr int AUX_SORT_MAX = 48;
 const ToolRow kTools[TOOL_COUNT] = {
     {"CHANNELS", "2.4 GHz frame rate, noise and BLE ads"},
@@ -114,6 +115,7 @@ const ToolRow kTools[TOOL_COUNT] = {
     {"SAVE CSV", "write AP, client and BLE CSV to microSD"},
     {"PCAP STREAM", "USB radiotap capture on/off"},
     {"PACKET MONITOR", "live 802.11 frames: rate, type, channel, MAC"},
+    {"BLE SPAM", "fake Apple, Microsoft, Samsung, Google adverts"},
 };
 
 void text(int font, int x, int y, uint16_t fg, uint16_t bg, const char* s) {
@@ -168,6 +170,19 @@ void hashBytes(uint32_t& h, const uint8_t* p, size_t n) {
 }
 
 uint32_t hashDone(uint32_t h) { return h != 0 ? h : 1u; }
+
+void rawToHex(const uint8_t* raw, uint8_t rawLen, char* out, size_t cap) {
+    static const char* kHex = "0123456789abcdef";
+    if (out == nullptr || cap == 0) return;
+    size_t pos = 0;
+    out[0] = '\0';
+    if (raw == nullptr) return;
+    for (int i = 0; i < rawLen && pos + 2 < cap; i++) {
+        out[pos++] = kHex[raw[i] >> 4];
+        out[pos++] = kHex[raw[i] & 0x0F];
+    }
+    out[pos] = '\0';
+}
 
 int headerState(const UiView& v) {
     return (v.hostSeen ? 1 : 0) | ((v.batteryPct + 1) << 1) |
@@ -354,6 +369,15 @@ FooterButton footerSpec(const UiView& v, int slot) {
         if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
         if (slot == 1) return FooterButton(radio::packetMonActive() ? "STOP" : "START", BTN_NORMAL);
         if (slot == 2) return FooterButton("RESET", BTN_NORMAL);
+        return FooterButton("LIST", BTN_NORMAL);
+    }
+
+    if (v.screen == UI_SPAM) {
+        if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
+        if (slot == 1) {
+            return FooterButton("STOP", blespam::isRunning() ? BTN_NORMAL : BTN_DIM);
+        }
+        if (slot == 2) return FooterButton("RANDOM", BTN_NORMAL);
         return FooterButton("LIST", BTN_NORMAL);
     }
 
@@ -561,7 +585,7 @@ uint32_t detailHash(const UiView& v) {
     hashStr(h, s->name[0] != '\0' ? s->name : "(no name)");
     hashStr(h, s->vendor);
     hashStr(h, s->kind);
-    hashStr(h, s->hex);
+    hashBytes(h, s->raw, s->rawLen);
     hashU32(h, s->advEncrypted ? 1u : 0u);
     hashBytes(h, s->mac, sizeof s->mac);
     hashU32(h, (uint32_t)((millis() - s->lastMs) / 1000UL));
@@ -690,7 +714,9 @@ void drawDetail(const UiView& v) {
     tft.drawRoundRect(x, top + 140, avail, 11, 5, EDGE);
 
     if (s->type == SIG_BLE) {
-        snprintf(buf, sizeof buf, "HEX %s", s->hex[0] != '\0' ? s->hex : "(none)");
+        char hex[125];
+        rawToHex(s->raw, s->rawLen, hex, sizeof hex);
+        snprintf(buf, sizeof buf, "HEX %s", hex[0] != '\0' ? hex : "(none)");
         copyClip(line, sizeof line, buf, (size_t)max1);
         text(1, x, top + 153, DIM, PANEL, line);
     } else {
@@ -1093,7 +1119,7 @@ void renderEnum(const UiView& v) {
 bool isAuxScreen(int screen) {
     return screen == UI_TOOLS || screen == UI_CHANNELS || screen == UI_PROBES ||
            screen == UI_WPS || screen == UI_SECURITY || screen == UI_ALERTS ||
-           screen == UI_PHANTOM || screen == UI_PACKETMON;
+           screen == UI_PHANTOM || screen == UI_PACKETMON || screen == UI_SPAM;
 }
 
 const char* auxTitle(int screen) {
@@ -1106,6 +1132,7 @@ const char* auxTitle(int screen) {
         case UI_ALERTS: return "ALERTS";
         case UI_PHANTOM: return "PHANTOM HONEYPOT";
         case UI_PACKETMON: return "PACKET MONITOR";
+        case UI_SPAM: return "BLE SPAM";
         default: return "";
     }
 }
@@ -1211,6 +1238,10 @@ uint32_t auxHash(const UiView& v) {
             hashBytes(h, pk.tx, 6);
             hashBytes(h, pk.rx, 6);
         }
+    } else if (v.screen == UI_SPAM) {
+        hashU32(h, blespam::isRunning() ? 1u : 0u);
+        hashU32(h, (uint32_t)blespam::mode());
+        hashU32(h, blespam::packets());
     } else if (v.screen == UI_PHANTOM) {
         hashU32(h, phantom::active() ? 1u : 0u);
         hashStr(h, phantom::ssid());
@@ -1242,6 +1273,9 @@ void drawTools(const UiView& v) {
         } else if (idx == 7) {
             const uint8_t mode = radio::streamMode();
             snprintf(sub, sizeof sub, "USB capture: %s", mode == 1 ? "PCAP ON" : (mode == 2 ? "HEX ON" : "OFF"));
+        } else if (idx == 9) {
+            snprintf(sub, sizeof sub, "test adverts: %s",
+                     blespam::isRunning() ? blespam::modeName(blespam::mode()) : "OFF");
         } else {
             copyClip(sub, sizeof sub, kTools[idx].sub, sizeof sub - 1);
         }
@@ -1576,6 +1610,32 @@ void drawPacketMon(const UiView& v) {
     auxRightText(filtered ? filterLabel : (on ? "ON" : "OFF"));
 }
 
+void drawSpam(const UiView& v) {
+    (void)v;
+    static const char* const kTitles[5] = {"APPLE", "MICROSOFT", "SAMSUNG", "GOOGLE", "RANDOM"};
+    static const char* const kSubs[5] = {
+        "AirPods, Beats, Apple TV, HomePod popups",
+        "Swift Pair beacon with a device name",
+        "Galaxy Buds and Galaxy Watch popups",
+        "Fast Pair model popup",
+        "Mix of Apple, Microsoft, Samsung and Google",
+    };
+    const bool on = blespam::isRunning();
+    const blespam::Mode cur = blespam::mode();
+    for (int row = 0; row < 5; row++) {
+        const blespam::Mode m = (blespam::Mode)(row + 1);
+        const bool active = on && cur == m;
+        char num[4];
+        snprintf(num, sizeof num, "%d", row + 1);
+        drawAuxRow(row, num, active ? GREEN : HEAD, kTitles[row], active ? GREEN : FG, kSubs[row], DIM,
+                   active ? "ON" : nullptr, GREEN);
+    }
+    char buf[32];
+    snprintf(buf, sizeof buf, "%s %lu", on ? blespam::modeName(cur) : "OFF",
+             (unsigned long)blespam::packets());
+    auxRightText(buf);
+}
+
 void renderAux(const UiView& v) {
     const uint32_t h = auxHash(v);
     if (h == g_prev.auxHash) return;
@@ -1589,6 +1649,7 @@ void renderAux(const UiView& v) {
         case UI_ALERTS: drawAlerts(v); break;
         case UI_PHANTOM: drawPhantom(v); break;
         case UI_PACKETMON: drawPacketMon(v); break;
+        case UI_SPAM: drawSpam(v); break;
         default: break;
     }
     g_prev.auxHash = h;
