@@ -43,6 +43,7 @@ scale** by how strong the best signal was at each fix.
 - [Verification performed](#verification-performed)
 - [ESP32 sensor boards](#esp32-sensor-boards)
 - [Freenove CYD 2.8 field firmware](#freenove-cyd-28-field-firmware)
+- [Attaky Cyber Deck Plus field firmware](#attaky-cyber-deck-plus-field-firmware)
 - [Installing and updating without a cable or an SD card](#installing-and-updating-without-a-cable-or-an-sd-card)
 - [F-Droid](#f-droid)
 - [WiGLE](#wigle)
@@ -606,6 +607,39 @@ installers. The zip holds both display variants with their bootloader, partition
 and the flash offsets.
 
 Full controls, tools and console notes: [`firmware/CydField/README.md`](firmware/CydField/README.md).
+
+## Attaky Cyber Deck Plus field firmware
+
+`firmware/AttakyField` is the field firmware ported to the **Attaky Cyber Deck Plus**
+(Core: ESP32 1.0, ESP32-S3-WROOM-1U-N16R8, ST7789 240x320 mounted 180 degrees, FT6636
+touch, Core keys, BOOT, Gamepad, RGB LED, Media I/O microSD and the Standard Cell battery
+gauge). It keeps the Signal IntelGo rounded look and the same 115200 8N1 USB console,
+recon tools and BLE GATT service as the CYD build.
+
+- **Navigation:** touch, Core buttons (D-pad, SELECT, L1, R2, POWER), BOOT and the
+  Gamepad (D-pad, A/B/X/Y, L1/L2/R1/R2) all navigate. D-pad moves, SELECT/BOOT/A
+  confirms, L1/X is the context action, R2/B goes back, POWER/Y/R1 sweeps and the
+  Gamepad shoulders page.
+- **One launcher bin:** the build produces an app-only `firmware.bin` starting at the
+  ESP32 app magic `0xE9`. Copy it to the microSD card and install it from the Attaky
+  launcher; the launcher writes it to the app partition at `0x10000` and repartitions
+  when the app is larger than the current app partition. No bootloader or partition
+  table is included.
+- **Same field tools:** Wi-Fi and BLE sweeps, filters, detail pages, HUNT, MON, BLE GATT
+  enumeration through NimBLE, channels, probes, WPS, security, alerts, Phantom honeypot,
+  CSV export, USB PCAP, packet monitor and BLE spam.
+
+Build with PlatformIO:
+
+```sh
+cd firmware/AttakyField
+pio run -e attaky_cyberdeck_plus
+```
+
+Every build release carries `Signal_IntelGo-Attaky-<version>.bin` beside the APK, CYD
+zip and desktop installers.
+
+Full controls, hardware and console notes: [`firmware/AttakyField/README.md`](firmware/AttakyField/README.md).
 
 ## Installing and updating without a cable or an SD card
 

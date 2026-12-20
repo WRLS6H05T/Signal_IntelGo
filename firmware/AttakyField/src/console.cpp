@@ -1,13 +1,15 @@
 #include "console.h"
 
 #include <Arduino.h>
-#include <driver/gpio.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "board.h"
+#include "blespam.h"
 #include "hw.h"
+#include "phantom.h"
 #include "radio.h"
+#include "storage.h"
 
 namespace {
 
@@ -16,19 +18,23 @@ uint8_t g_len = 0;
 char g_lastVerb[10] = {0};
 bool g_hostSeen = false;
 
-// UART0's default receive pin on the S3. It is pulled up so an unpowered
-// CH340X (the board running on its battery) cannot float the line.
-constexpr int PIN_UART_RX = 44;
-
-// One sweep's listing is capped: the app reads what arrives in its poll
-// window, and a mall's 90 networks would push the BLE half past it. The BLE
-// link sends the same cap, so a phone sees what a cable would have shown.
+// One sweep's listing is capped so the app's poll window has room for both
+// halves. The count still reports everything the sweep heard.
 constexpr int MAX_LINES = 24;
 
 bool known(const char* line) {
-    static const char* const kVerbs[] = {"status", "gps",   "scanap", "scan",   "ap",
+    static const char* const kVerbs[] = {"status", "gps",    "scanap", "scan",  "ap",
                                          "blescan", "bledetect", "ble", "stopscan",
-                                         "dump",   "help",  "?",      "reboot"};
+                                         "clientscan", "dump", "help", "?", "reboot",
+                                         "survey", "security", "probes", "channels",
+                                         "alerts", "csv", "phantom", "pcap", "hex",
+                                         "sort", "batt"};
+    if (strncmp(line, "gatten", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) return true;
+    if (strncmp(line, "phantom ", 8) == 0) return true;
+    if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) return true;
+    if (strncmp(line, "pcap", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
+    if (strncmp(line, "hex", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) return true;
+    if (strncmp(line, "sort", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
     for (const char* v : kVerbs) {
         if (strcmp(line, v) == 0) return true;
     }
@@ -37,14 +43,27 @@ bool known(const char* line) {
 
 void help() {
     Serial.printf("Signal IntelGo sensor field - console verbs\r\n");
-    Serial.printf("  status                banner, counts, modules, power\r\n");
+    Serial.printf("  status                banner, counts, board, link\r\n");
     Serial.printf("  gps                   fix state (this board has no GNSS)\r\n");
     Serial.printf("  scanap / scan         a Wi-Fi sweep, listed\r\n");
     Serial.printf("  blescan / bledetect   a BLE sweep, listed\r\n");
-    Serial.printf("  dump                  status and both listings in one go\r\n");
+    Serial.printf("  clientscan            a Wi-Fi client sweep (probe/data frames)\r\n");
+    Serial.printf("  gatten [n]            GATT enumeration of BLE device n (default 0)\r\n");
+    Serial.printf("  blespam [apple|ms|samsung|google|random|stop]  fake BLE advert spam\r\n");
+    Serial.printf("  survey / security     AP auth suite, PMF and WPS survey\r\n");
+    Serial.printf("  probes                probe requests by address and maker\r\n");
+    Serial.printf("  channels              channel frame rates, AP count and BLE ads\r\n");
+    Serial.printf("  alerts                passive anomaly monitor counters\r\n");
+    Serial.printf("  csv                   write AP/client/BLE CSV to microSD\r\n");
+    Serial.printf("  phantom [on|off|name X|bssid X|title X|body X]  honeypot AP + portal\r\n");
+    Serial.printf("  pcap on|off           stream 802.11 radiotap pcap on USB\r\n");
+    Serial.printf("  hex on|off            stream captured frames as text hex\r\n");
+    Serial.printf("  sort [0-3]            sort: 0 RSSI, 1 first heard, 2 channel, 3 busy\r\n");
+    Serial.printf("  batt                  battery percent and voltage\r\n");
+    Serial.printf("  dump                  status and listings in one go\r\n");
     Serial.printf("  stopscan              acknowledged; sweeps are on demand\r\n");
     Serial.printf("  reboot                restart the board\r\n");
-    Serial.printf("  Same lines arrive over BLE on the field service.\r\n");
+    Serial.printf("  The app and desktop link to this board over USB at 115200.\r\n");
 }
 
 /** Runs one verb. False means the line was not a verb and nothing was asked. */
@@ -54,9 +73,6 @@ bool handle(char* line) {
         if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
     }
 
-    // Only a known verb is a host. Treating any line as one let line noise from
-    // an undriven RX pin count as a poll, which stopped the tool's own sweeps
-    // and left the app with an empty board.
     if (!known(line)) {
         if (line[0] != '\0') Serial.printf("unknown verb: %s (try help)\r\n", line);
         Serial.flush();
@@ -73,12 +89,143 @@ bool handle(char* line) {
         Serial.printf("GPS: not detected\r\n");
     } else if (strcmp(line, "scanap") == 0 || strcmp(line, "scan") == 0 ||
                strcmp(line, "ap") == 0) {
+        if (phantom::active()) phantom::stop();
+        if (radio::streamMode() != 0) radio::streamSet(0);
         radio::wifiSweep();
         console::listWifiTo(Serial);
     } else if (strcmp(line, "blescan") == 0 || strcmp(line, "bledetect") == 0 ||
                strcmp(line, "ble") == 0) {
-        radio::bleSweep(3000);
+        if (radio::streamMode() != 0) radio::streamSet(0);
+        radio::bleSweep(5000);
         console::listBleTo(Serial);
+    } else if (strcmp(line, "clientscan") == 0) {
+        if (phantom::active()) phantom::stop();
+        if (radio::streamMode() != 0) radio::streamSet(0);
+        if (radio::clientScanStart()) {
+            while (!radio::clientScanPoll()) delay(5);
+        }
+        console::listClientsTo(Serial);
+    } else if (strcmp(line, "survey") == 0 || strcmp(line, "security") == 0) {
+        console::listSurveyTo(Serial);
+    } else if (strcmp(line, "probes") == 0) {
+        console::listProbesTo(Serial);
+    } else if (strcmp(line, "channels") == 0) {
+        console::listChannelsTo(Serial);
+    } else if (strcmp(line, "alerts") == 0) {
+        console::listAlertsTo(Serial);
+    } else if (strcmp(line, "csv") == 0) {
+        char msg[48] = "";
+        storage::saveAllCsv(msg, sizeof msg);
+        Serial.printf("csv: %s\r\n", msg);
+    } else if (strcmp(line, "batt") == 0) {
+        const int pct = hw::batteryPercent();
+        if (pct >= 0) Serial.printf("battery: %d%% (%d mV)\r\n", pct, hw::batteryMilliVolts());
+        else Serial.printf("battery: not detected (%d mV)\r\n", hw::batteryMilliVolts());
+    } else if (strncmp(line, "pcap", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) {
+        if (strcmp(line, "pcap off") == 0) {
+            radio::streamSet(0);
+            Serial.printf("pcap: off\r\n");
+        } else if (strcmp(line, "pcap") == 0 || strcmp(line, "pcap on") == 0) {
+            if (phantom::active()) phantom::stop();
+            radio::streamSet(1);
+            Serial.printf("pcap: streaming radiotap on USB, type 'pcap off' to stop\r\n");
+        }
+    } else if (strncmp(line, "hex", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) {
+        if (strcmp(line, "hex off") == 0) {
+            radio::streamSet(0);
+            Serial.printf("hex: off\r\n");
+        } else if (strcmp(line, "hex") == 0 || strcmp(line, "hex on") == 0) {
+            if (phantom::active()) phantom::stop();
+            radio::streamSet(2);
+            Serial.printf("hex: streaming frames, type 'hex off' to stop\r\n");
+        }
+    } else if (strncmp(line, "sort", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) {
+        int m = line[4] == ' ' ? atoi(line + 5) : (int)radio::sortMode();
+        if (line[4] == ' ') radio::setSortMode((uint8_t)m);
+        static const char* names[4] = {"rssi", "first", "channel", "busy"};
+        Serial.printf("sort: %u (%s)\r\n", (unsigned)radio::sortMode(), names[radio::sortMode() & 3]);
+    } else if (strcmp(line, "phantom") == 0 || strncmp(line, "phantom ", 8) == 0) {
+        const char* arg = line[7] == ' ' ? line + 8 : "";
+        if (strcmp(arg, "on") == 0) {
+            if (radio::streamMode() != 0) radio::streamSet(0);
+            if (blespam::isRunning()) blespam::stop();
+            bool ok = phantom::start();
+            Serial.printf("phantom: %s\r\n", ok ? "on" : "failed");
+        } else if (strcmp(arg, "off") == 0) {
+            phantom::stop();
+            Serial.printf("phantom: off\r\n");
+        } else if (strncmp(arg, "name ", 5) == 0 && arg[5] != '\0') {
+            phantom::setSsid(arg + 5);
+            Serial.printf("phantom ssid: %s\r\n", phantom::ssid());
+        } else if (strncmp(arg, "title ", 6) == 0 && arg[6] != '\0') {
+            phantom::setPortalTitle(arg + 6);
+            Serial.printf("phantom title: %s\r\n", phantom::portalTitle());
+        } else if (strncmp(arg, "body ", 5) == 0 && arg[5] != '\0') {
+            phantom::setPortalBody(arg + 5);
+            Serial.printf("phantom body: %s\r\n", phantom::portalBody());
+        } else if (strncmp(arg, "bssid ", 6) == 0) {
+            unsigned m[6] = {0};
+            if (sscanf(arg + 6, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+                uint8_t b[6];
+                for (int i = 0; i < 6; i++) b[i] = (uint8_t)m[i];
+                phantom::setBssid(b);
+                char out[18];
+                phantom::formatBssid(out);
+                Serial.printf("phantom bssid: %s\r\n", out);
+            } else {
+                Serial.printf("usage: phantom bssid aa:bb:cc:dd:ee:ff\r\n");
+            }
+        } else {
+            char bmac[18];
+            phantom::formatBssid(bmac);
+            Serial.printf("phantom: %s  ssid=%s  bssid=%s  hits=%lu  clients=%d\r\n",
+                          phantom::active() ? "on" : "off", phantom::ssid(), bmac,
+                          (unsigned long)phantom::hits(), phantom::clientCount());
+            Serial.printf("portal: http://192.168.4.1/  title=%s\r\n", phantom::portalTitle());
+        }
+    } else if (strncmp(line, "gatten", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) {
+        int idx = line[6] == ' ' ? atoi(line + 7) : 0;
+        radio::sortFor(2);
+        const FieldSignal* s = (idx >= 0 && idx < radio::orderCount()) ? radio::at(idx) : nullptr;
+        if (s == nullptr) {
+            Serial.printf("no BLE device at index %d\r\n", idx);
+        } else {
+            char mac[18];
+            radio::formatMac(s->mac, mac);
+            Serial.printf("GATT %s type %u\r\n", mac, (unsigned)s->addrType);
+            static char buf[1536];
+            bool ok = radio::gattEnumerate(s->addrType, s->mac, buf, sizeof buf);
+            for (char* p = buf; *p; p++) {
+                if (*p == '\n') Serial.print("\r");
+                Serial.print(*p);
+            }
+            Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
+        }
+    } else if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) {
+        const char* arg = line[7] == ' ' ? line + 8 : "";
+        if (arg[0] == '\0') {
+            Serial.printf("blespam: %s  %s  %lu packets\r\n", blespam::isRunning() ? "on" : "off",
+                          blespam::isRunning() ? blespam::modeName(blespam::mode()) : "-",
+                          (unsigned long)blespam::packets());
+        } else if (strcmp(arg, "stop") == 0 || strcmp(arg, "off") == 0) {
+            blespam::stop();
+            Serial.printf("blespam: off\r\n");
+        } else {
+            blespam::Mode m = blespam::OFF;
+            if (strcmp(arg, "apple") == 0) m = blespam::APPLE;
+            else if (strcmp(arg, "ms") == 0 || strcmp(arg, "microsoft") == 0) m = blespam::MICROSOFT;
+            else if (strcmp(arg, "samsung") == 0) m = blespam::SAMSUNG;
+            else if (strcmp(arg, "google") == 0) m = blespam::GOOGLE;
+            else if (strcmp(arg, "random") == 0) m = blespam::RANDOM;
+            if (m == blespam::OFF) {
+                Serial.printf("usage: blespam apple|ms|samsung|google|random|stop\r\n");
+            } else {
+                if (phantom::active()) phantom::stop();
+                if (radio::streamMode() != 0) radio::streamSet(0);
+                blespam::start(m);
+                Serial.printf("blespam: on (%s)\r\n", blespam::modeName(m));
+            }
+        }
     } else if (strcmp(line, "dump") == 0) {
         console::dumpTo(Serial);
     } else if (strcmp(line, "stopscan") == 0) {
@@ -102,47 +249,36 @@ namespace console {
 void begin() {
     Serial.setRxBufferSize(1024);
     Serial.begin(CONSOLE_BAUD);
-    // Pull the receive line up without touching its UART function, so noise
-    // from an unpowered bridge cannot become bytes at all.
-    gpio_set_pull_mode((gpio_num_t)PIN_UART_RX, GPIO_PULLUP_ONLY);
     delay(50);
 }
 
 void banner() {
-    Serial.printf("\r\nSignal IntelGo sensor field 1.2.0\r\n");
-    Serial.printf("Attaky Core (ESP32-S3), Wi-Fi 2.4 GHz + BLE\r\n");
+    Serial.printf("\r\nSignal IntelGo sensor field v%s (%s)\r\n", FW_VERSION, BOARD_NAME);
+    Serial.printf("Attaky Core: Wi-Fi 2.4 GHz + BLE, touch + gamepad + keys, USB 115200\r\n");
     Serial.printf("console: status / gps / scanap / blescan / help\r\n\r\n");
     Serial.flush();
 }
 
 void statusTo(Print& out) {
-    int pct = -1;
-    float volts = 0.0f;
-    const bool hasCell = hw::battery(pct, volts);
-
-    out.printf("Signal IntelGo sensor field 1.2.0 (Attaky Core, ESP32-S3)\r\n");
+    out.printf("Signal IntelGo sensor field v%s (%s)\r\n", FW_VERSION, BOARD_NAME);
     out.printf("APs found: %d\r\n", radio::wifiCount());
     out.printf("BLE devices: %d\r\n", radio::bleCount());
-    // This board has no GNSS: the Attaky's only positioning module is the
-    // LoRa-GPS expand, whose pins this firmware never claims. Saying so is the
-    // honest answer, and the app shows the board as having no fix rather than
-    // a fix of zero.
+    // The Attaky Core has no GNSS receiver. Saying so keeps the app from
+    // treating the board as a position source.
     out.printf("GPS: not detected\r\n");
     out.printf("link: off\r\n");
-    out.printf("modules: gamepad=%s keyboard=%s\r\n", hw::gamepad().present ? "ok" : "absent",
-               hw::keyboardPresent() ? "ignored" : "absent");
-    if (hasCell) {
-        out.printf("battery: %d%% %.2fV\r\n", pct, volts);
-    } else {
-        out.printf("battery: usb\r\n");
-    }
+    out.printf("board: Attaky Cyber Deck Plus (ESP32-S3, 16MB)\r\n");
+    out.printf("touch: %s\r\n", hw::touchReady() ? "ok" : "absent");
+    const int pct = hw::batteryPercent();
+    if (pct >= 0) out.printf("battery: %d%% (%d mV)\r\n", pct, hw::batteryMilliVolts());
+    else out.printf("battery: not detected (%d mV)\r\n", hw::batteryMilliVolts());
 }
 
 void listWifiTo(Print& out) {
     const int total = radio::wifiCount();
     out.printf("APs found: %d\r\n", total);
 
-    radio::sortFor(1);
+    radio::sortFor(3);
     const int n = radio::orderCount();
     const int show = n < MAX_LINES ? n : MAX_LINES;
     for (int i = 0; i < show; i++) {
@@ -150,8 +286,6 @@ void listWifiTo(Print& out) {
         if (s == nullptr) continue;
         char mac[18];
         radio::formatMac(s->mac, mac);
-        // A hidden network has no name to print; its address and channel are
-        // still the finding.
         if (s->name[0] != '\0') {
             out.printf("AP %s RSSI %d CH %u SSID=%s\r\n", mac, (int)s->rssi, (unsigned)s->channel,
                        s->name);
@@ -174,8 +308,6 @@ void listBleTo(Print& out) {
         if (s == nullptr) continue;
         char mac[18];
         radio::formatMac(s->mac, mac);
-        // No name is a finding too; an empty NAME= would only give the parser
-        // a field with nothing in it.
         if (s->name[0] != '\0') {
             out.printf("BLE %s RSSI %d NAME=%s\r\n", mac, (int)s->rssi, s->name);
         } else {
@@ -185,12 +317,103 @@ void listBleTo(Print& out) {
     if (n > show) out.printf("; %d more not listed\r\n", n - show);
 }
 
+void listClientsTo(Print& out) {
+    const int total = radio::clientCount();
+    out.printf("Wi-Fi clients: %d\r\n", total);
+
+    radio::sortFor(4);
+    const int n = radio::orderCount();
+    const int show = n < MAX_LINES ? n : MAX_LINES;
+    for (int i = 0; i < show; i++) {
+        const FieldSignal* s = radio::at(i);
+        if (s == nullptr) continue;
+        char mac[18];
+        radio::formatMac(s->mac, mac);
+        const FieldSignal* ap = radio::apForClient(s);
+        char apNote[44] = "";
+        if (ap != nullptr) {
+            if (ap->name[0] != '\0') {
+                snprintf(apNote, sizeof apNote, " AP=%s", ap->name);
+            } else {
+                char amac[18];
+                radio::formatMac(ap->mac, amac);
+                snprintf(apNote, sizeof apNote, " AP=%s", amac);
+            }
+        }
+        if (s->name[0] != '\0') {
+            out.printf("CLIENT %s RSSI %d CH %u%s SSID=%s\r\n", mac, (int)s->rssi,
+                       (unsigned)s->channel, apNote, s->name);
+        } else {
+            out.printf("CLIENT %s RSSI %d CH %u%s\r\n", mac, (int)s->rssi,
+                       (unsigned)s->channel, apNote);
+        }
+    }
+    if (n > show) out.printf("; %d more not listed\r\n", n - show);
+}
+
+void listSurveyTo(Print& out) {
+    out.printf("Security survey:\r\n");
+    int n = 0;
+    for (int i = 0; i < radio::tableCount(); i++) {
+        const FieldSignal* s = radio::tableAt(i);
+        if (s == nullptr || s->type != SIG_WIFI) continue;
+        char mac[18];
+        radio::formatMac(s->mac, mac);
+        out.printf("AP %s RSSI %d CH %u AUTH=%s SUITE=%s PMF=%u WPS=%u", mac, (int)s->rssi,
+                   (unsigned)s->channel, radio::authLabel(s->auth), radio::authSuiteLabel(s),
+                   (unsigned)s->pmf, (unsigned)s->wps);
+        if (s->name[0] != '\0') out.printf(" SSID=%s", s->name);
+        out.printf("\r\n");
+        n++;
+        if (n >= MAX_LINES) break;
+    }
+    out.printf("APs surveyed: %d\r\n", n);
+}
+
+void listProbesTo(Print& out) {
+    out.printf("Probe watch:\r\n");
+    int n = 0;
+    for (int i = 0; i < radio::tableCount(); i++) {
+        const FieldSignal* s = radio::tableAt(i);
+        if (s == nullptr || s->type != SIG_WIFI_CLIENT || s->probes == 0) continue;
+        char mac[18];
+        radio::formatMac(s->mac, mac);
+        out.printf("PROBE %s RSSI %d CH %u PROBES=%u FRAMES=%u VENDOR=%s", mac, (int)s->rssi,
+                   (unsigned)s->channel, (unsigned)s->probes, (unsigned)s->frames,
+                   s->vendor[0] ? s->vendor : "unknown");
+        if (s->name[0] != '\0') out.printf(" SSID=%s", s->name);
+        out.printf("\r\n");
+        n++;
+        if (n >= MAX_LINES) break;
+    }
+    out.printf("Probe clients: %d\r\n", n);
+}
+
+void listChannelsTo(Print& out) {
+    out.printf("Channel noise (frames/s) and APs:\r\n");
+    for (int ch = 1; ch <= 13; ch++) {
+        out.printf("CH %d RATE %d/s APS %d\r\n", ch, radio::channelFrameRate((uint8_t)ch),
+                   radio::channelApCount((uint8_t)ch));
+    }
+    out.printf("BLE ads: %lu\r\n", (unsigned long)radio::bleAdvCount());
+}
+
+void listAlertsTo(Print& out) {
+    out.printf("Alerts:\r\n");
+    for (int i = 0; i < radio::alertCount(); i++) {
+        radio::AlertInfo a;
+        if (!radio::alertAt(i, a)) continue;
+        out.printf("ALERT %s HITS=%u", a.name, (unsigned)a.hits);
+        if (a.hits > 0) out.printf(" DETAIL=%s AGE=%lus", a.detail, (unsigned long)((millis() - a.lastMs) / 1000UL));
+        out.printf("\r\n");
+    }
+}
+
 void dumpTo(Print& out) {
     statusTo(out);
     listWifiTo(out);
+    listClientsTo(out);
     listBleTo(out);
-    // A chunked carrier has no packet boundaries of its own; this line is the
-    // one thing the receiver needs to know the transcript is complete.
     out.printf("END\r\n");
 }
 
@@ -205,15 +428,12 @@ bool poll() {
                 if (handle(g_line)) handled = true;
             }
         } else if (c >= 0x20 && c < 0x7F) {
-            // A full buffer is dropped rather than held: a partial line that
-            // never ends would swallow every real verb behind it.
             if (g_len < sizeof g_line - 1) {
                 g_line[g_len++] = c;
             } else {
                 g_len = 0;
             }
         } else {
-            // Line noise is not a partial verb.
             g_len = 0;
         }
     }

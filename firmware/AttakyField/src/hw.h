@@ -1,8 +1,8 @@
-// Core hardware: the button expander, the optional Gamepad, the optional Cell.
+// Attaky Core hardware: capacitive touch, Core keys, Gamepad, RGB LED,
+// battery gauge and BOOT pin.
 //
-// Everything is probed at boot and every read is allowed to fail. A Core with
-// no modules attached is the normal case, not an error: the tool then runs on
-// its own buttons, its screen and USB power.
+// Every call here is safe when a module or controller does not answer.
+// A missing module removes a feature, not a way to use the tool.
 
 #pragma once
 
@@ -10,47 +10,50 @@
 
 namespace hw {
 
-struct Keys {
-    bool up = false, down = false, left = false, right = false;
-    bool enter = false, l1 = false, r2 = false;
-    bool pwr = false;
+struct Touch {
+    bool tapped = false;
+    uint16_t x = 0;
+    uint16_t y = 0;
 };
 
-struct Gamepad {
-    bool present = false;
+struct Buttons {
     bool up = false, down = false, left = false, right = false;
-    bool a = false, b = false, x = false, y = false;
-    bool l1 = false, r1 = false, l2 = false, r2 = false;
+    bool ok = false, back = false, act = false, scan = false;
+    bool prev = false, next = false;
+    bool held = false;
 };
 
-/** Starts the shared I2C bus and probes/initialises everything it finds. */
+/** Starts I2C, touch, keys, Gamepad, RGB LED and battery. Call before ui::begin(). */
 void begin();
 
-/** The seven expander buttons, active low, as pressed booleans. */
-Keys keys();
-
-/** The expander's port-0 input byte as read: 0xFF means nothing is pressed. */
-uint8_t keysRaw();
-
-/** The Core's BOOT button, on the MCU's own pin rather than an expander. */
+/** True while the BOOT button (GPIO 38) is held. */
 bool bootPressed();
 
-/** The capacitive panel: a second, independent way to press ENTER. */
-bool touchBegin();
-bool touchTapped();
+/** Returns the combined Core keys, Gamepad and BOOT state. */
+Buttons buttons();
 
-/** The optional gamepad: all false when the module is absent. */
-Gamepad gamepad();
+/** Returns one fresh tap edge with screen pixel coordinates in the current orientation. */
+Touch touch();
 
-/** True when a Cell with a MAX17048 answered at boot. */
-bool cellPresent();
-/** True when a Keyboard was seen. It is never read: it is not required. */
-bool keyboardPresent();
+/** Switches the touch mapping between landscape (false) and portrait (true). */
+void setPortrait(bool portrait);
 
-/** Battery state; false when there is no gauge (USB-only). */
-bool battery(int& percent, float& volts);
+/** True when the FT6636 touch controller answered at boot. */
+bool touchReady();
 
-/** Status LED on the Core expander: 0 off, 1 green, 2 amber, 3 red, 4 blue. */
+/** Smooth 0..255 channel levels; mapped to the Core RGB LED. */
+void ledRgb(uint8_t r, uint8_t g, uint8_t b);
+
+/** Colour: 1 green, 2 amber, 3 red, 4 blue, 0 off. */
 void led(uint8_t colour);
+
+/** Battery pack voltage in mV, or 0 when no gauge/cell is fitted. */
+int batteryMilliVolts();
+
+/** Battery charge 0..100, or -1 when no battery is detected. */
+int batteryPercent();
+
+/** True when a keyboard module answered at boot (ignored, for status only). */
+bool keyboardPresent();
 
 }  // namespace hw

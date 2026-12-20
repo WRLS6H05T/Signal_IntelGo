@@ -27,6 +27,11 @@ void banner();
 void statusTo(Print& out);
 void listWifiTo(Print& out);
 void listBleTo(Print& out);
+void listClientsTo(Print& out);
+void listSurveyTo(Print& out);
+void listProbesTo(Print& out);
+void listChannelsTo(Print& out);
+void listAlertsTo(Print& out);
 
 /** Everything in one transcript, terminated by `END` for a chunked carrier. */
 void dumpTo(Print& out);

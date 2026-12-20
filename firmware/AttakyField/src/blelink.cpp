@@ -1,6 +1,7 @@
 #include "blelink.h"
 
 #include <Arduino.h>
+#include <BLEDescriptor.h>
 #include <BLE2902.h>
 #include <BLECharacteristic.h>
 #include <BLEDevice.h>
@@ -79,6 +80,19 @@ class ServerCb : public BLEServerCallbacks {
     }
 };
 
+#if defined(CONFIG_BLUEDROID_ENABLED)
+// Bluedroid builds use the CCCD callback. A CCCD write is delivered to the
+// descriptor callback, and tells us the phone enabled notifications.
+class CccdCb : public BLEDescriptorCallbacks {
+    void onWrite(BLEDescriptor* descriptor) override {
+        BLE2902* cccd = static_cast<BLE2902*>(descriptor);
+        g_subscribed = cccd->getNotifications() || cccd->getIndications();
+        if (g_subscribed) g_force = true;
+    }
+};
+
+CccdCb g_cccdCb;
+#else
 class DataCb : public BLECharacteristicCallbacks {
     void onSubscribe(BLECharacteristic* characteristic, ble_gap_conn_desc* desc,
                      uint16_t subValue) override {
@@ -90,6 +104,9 @@ class DataCb : public BLECharacteristicCallbacks {
     }
 };
 
+DataCb g_dataCb;
+#endif
+
 }  // namespace
 
 namespace blelink {
@@ -100,8 +117,13 @@ void begin() {
 
     BLEService* service = server->createService(SERVICE_UUID);
     g_char = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-    g_char->addDescriptor(new BLE2902());
-    g_char->setCallbacks(new DataCb());
+    BLE2902* cccd = new BLE2902();
+#if defined(CONFIG_BLUEDROID_ENABLED)
+    cccd->setCallbacks(&g_cccdCb);
+#else
+    g_char->setCallbacks(&g_dataCb);
+#endif
+    g_char->addDescriptor(cccd);
     service->start();
 
     BLEAdvertising* adv = BLEDevice::getAdvertising();
