@@ -97,6 +97,14 @@ transmitter, receiver or BSSID. `BACK` returns to the detail page. Tap `STOP`
 
 ## Build and flash
 
+Every Signal IntelGo build release carries `Signal_IntelGo-CYD-<version>.zip`
+beside the APK and the desktop installers. It contains both display variants
+(`freenove_cyd_2_8/` for ILI9341 and `freenove_cyd_2_8_st7789/` for ST7789),
+each with `bootloader.bin`, `partitions.bin` and `firmware.bin`, plus
+`FLASH.txt` with the esptool offsets.
+
+From source:
+
 ```sh
 pio run -e freenove_cyd_2_8 -t upload --upload-port COM8
 ```

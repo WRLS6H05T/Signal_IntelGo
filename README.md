@@ -599,6 +599,10 @@ cd firmware/CydField
 pio run -e freenove_cyd_2_8 -t upload --upload-port COM8
 ```
 
+Every build release carries `Signal_IntelGo-CYD-<version>.zip` beside the APK and the desktop
+installers. The zip holds both display variants with their bootloader, partition and app bins
+and the flash offsets.
+
 Full controls, tools and console notes: [`firmware/CydField/README.md`](firmware/CydField/README.md).
 
 ## Installing and updating without a cable or an SD card
