@@ -30,6 +30,7 @@ import dev.skyward.rf.sky.AirspaceEngine
 import dev.skyward.rf.sky.CameraSource
 import dev.skyward.rf.sky.KiwiSource
 import dev.skyward.rf.sky.IncidentSource
+import dev.skyward.rf.scan.Esp32Console
 import dev.skyward.rf.scan.EspTerminal
 import dev.skyward.rf.sky.Esp32Source
 import dev.skyward.rf.sky.MeshSource
@@ -263,20 +264,32 @@ class Container(context: Context) {
                 val lat = b.lat
                 val lon = b.lon
                 if (lat != null && lon != null) LatLon(lat, lon) else null
-            } ?: _observer.value
+            } ?: _observer.value ?: phoneFix
             if (here != null) {
                 val now = System.currentTimeMillis()
+                val boardObs = boardSweepObservations(sweep, now)
                 signalLog.record(
-                    observations = sweep.aps.map {
-                        RfObservation(RfKind.WIFI, it.bssid, it.ssid, it.rssi, it.channel, "", 0, now)
-                    } + sweep.devices.map {
-                        RfObservation(RfKind.BLE, it.address, it.name, it.rssi, 0, "", 2400, now)
-                    },
+                    observations = boardObs,
                     lat = here.lat,
                     lon = here.lon,
                     via = "board",
                     now = now,
                 )
+                // The board's findings are part of the drive itself, not only the signal log.
+                // When the board carries the GPS fix its sweep becomes a drive point at the
+                // board's position; otherwise it lands at the handset's fix.
+                if (wardrive.state.value.active) {
+                    wardrive.onFix(
+                        lat = here.lat,
+                        lon = here.lon,
+                        accuracyM = 0f,
+                        now = now,
+                        wifi = boardObs.filter { it.kind == RfKind.WIFI },
+                        ble = boardObs.filter { it.kind == RfKind.BLE },
+                        droneKeys = sweep.rids.map { it.address.uppercase() }.toSet(),
+                        counts = airspace.countsSnapshot(),
+                    )
+                }
                 // Carriers have no address, so each one is keyed by its frequency and placed
                 // where the board was listening: the same street corner the board is on.
                 if (sweep.subGhz.isNotEmpty()) {
@@ -853,7 +866,8 @@ class Container(context: Context) {
                     // Only this handset's own findings: a peer's or a board's networks are
                     // logged at *their* fix, and re-logging them here at this one would move
                     // a signal to a street it was never heard on.
-                    observations = rf.snapshot().let { it.wifi + it.ble }.filter { it.source == "local" },
+                    observations = rf.snapshot(limit = Int.MAX_VALUE).let { it.wifi + it.ble }
+                        .filter { it.source == "local" },
                     lat = fix.lat,
                     lon = fix.lon,
                     via = "local",
@@ -865,14 +879,16 @@ class Container(context: Context) {
                     launch { runCatching { weather.refresh(fix.lat, fix.lon) } }
                 }
                 if (wardrive.state.value.active) {
-                    val snap = rf.snapshot()
+                    val snap = rf.snapshot(limit = Int.MAX_VALUE)
+                    // A board's sweep is recorded by its own onSweep path, at the board's fix
+                    // when it has one, so the handset's fix adds only the radios heard here.
                     wardrive.onFix(
                         lat = fix.lat,
                         lon = fix.lon,
                         accuracyM = fix.accuracyM,
                         now = fix.at,
-                        wifi = snap.wifi,
-                        ble = snap.ble,
+                        wifi = snap.wifi.filter { it.source != "board" },
+                        ble = snap.ble.filter { it.source != "board" },
                         droneKeys = snap.drones.keys,
                         counts = airspace.countsSnapshot(),
                     )
@@ -938,6 +954,42 @@ class Container(context: Context) {
         running = false
     }
 }
+
+/**
+ * One board sweep as radio observations, marked with the radio that heard them.
+ *
+ * The drive and the signal log both read a board's sweep through this, so its networks and
+ * advertisers carry the same ids, levels and source on both paths.
+ */
+internal fun boardSweepObservations(
+    sweep: Esp32Console.Sweep,
+    now: Long,
+): List<RfObservation> =
+    sweep.aps.map {
+        RfObservation(
+            kind = RfKind.WIFI,
+            id = it.bssid,
+            name = it.ssid,
+            rssi = it.rssi,
+            channel = it.channel,
+            security = "",
+            freqMhz = 0,
+            seenAt = now,
+            source = "board",
+        )
+    } + sweep.devices.map {
+        RfObservation(
+            kind = RfKind.BLE,
+            id = it.address,
+            name = it.name,
+            rssi = it.rssi,
+            channel = 0,
+            security = "",
+            freqMhz = 2400,
+            seenAt = now,
+            source = "board",
+        )
+    }
 
 /**
  * The map's layer set after Setup has changed.
