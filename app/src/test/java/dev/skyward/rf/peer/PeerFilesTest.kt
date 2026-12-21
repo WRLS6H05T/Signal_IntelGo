@@ -120,6 +120,9 @@ class PeerFilesTest {
     fun `unsafe names are reduced to one safe file name and duplicates get a number`() {
         assertEquals("secret.txt", PeerFiles.safeName("../../secret.txt"))
         assertEquals("shared-file.bin", PeerFiles.safeName("..."))
+        assertEquals("_CON", PeerFiles.safeName("CON"))
+        assertEquals("_nul.txt", PeerFiles.safeName("nul.txt"))
+        assertEquals("console.txt", PeerFiles.safeName("console.txt"))
         val dir = Files.createTempDirectory("peer-files-test").toFile()
         try {
             val first = File(dir, "report.csv").apply { writeText("one") }

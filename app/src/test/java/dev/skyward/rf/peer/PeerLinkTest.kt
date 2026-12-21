@@ -3,6 +3,7 @@ package dev.skyward.rf.peer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -191,6 +192,56 @@ class PeerLinkTest {
         link.noteHeard()
         assertEquals(1, link.heard)
         assertFalse("a link that answers is not stuck", link.toldStuck)
+    }
+
+    @Test
+    fun `a refused write during a file is cleared by the timeout while frames stay queued`() {
+        val link = PeerLink("phone", central = true).apply { mtu = 23 }
+        val info = PeerProtocol.FileInfo(
+            id = "file-ab12",
+            name = "report.csv",
+            size = 100,
+            sha256 = "0".repeat(64),
+            total = 2,
+        )
+        val parts = listOf(
+            PeerProtocol.FilePart("file-ab12", 0, "A".repeat(20)),
+            PeerProtocol.FilePart("file-ab12", 1, "B".repeat(20)),
+        )
+        assertTrue(link.startTransfer(info, parts))
+        assertEquals(info, link.nextHeader())
+        assertNull("the header is sent once", link.nextHeader())
+        val header = PeerProtocol.Message(
+            kind = PeerProtocol.KIND_FILE,
+            id = "abc123",
+            name = "Pixel",
+            at = 1L,
+            fileInfo = info,
+        )
+        assertTrue(link.offer(header))
+        link.notePartQueued(1_000L)
+
+        // A refused write puts its chunk back, so the link is not idle; refused() must not clear
+        // the queue during a transfer, so the transfer timeout is what has to rescue it.
+        val chunk = link.take() ?: throw AssertionError("nothing was framed")
+        link.putBack(chunk)
+        assertFalse(link.idle())
+        repeat(50) { assertFalse(link.refused(limit = 50)) }
+        assertTrue(link.hasTransfer())
+        assertFalse(link.isEmpty())
+
+        // Before the timeout, nothing is cleared.
+        assertNull(link.expireTransfer(now = 30_999L, gapMs = 30_000L))
+        assertTrue(link.hasTransfer())
+        assertFalse(link.isEmpty())
+
+        // At the timeout the transfer and its stuck queue both clear, even though it was never idle.
+        assertEquals("report.csv", link.expireTransfer(now = 31_000L, gapMs = 30_000L)?.name)
+        assertFalse(link.hasTransfer())
+        assertTrue(link.isEmpty())
+
+        // The link can carry a new message after that.
+        assertTrue(link.offer(PeerProtocol.Message(kind = PeerProtocol.KIND_SKY, id = "abc123", name = "Pixel", at = 2L)))
     }
 
     @Test

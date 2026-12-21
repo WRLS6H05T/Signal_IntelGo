@@ -135,15 +135,8 @@ class BlePeer(private val context: Context) {
 
     /** One file transfer as the card prints it. */
     data class FileStatus(
-        val name: String = "",
-        val sending: Boolean = false,
-        val done: Boolean = false,
+        val detail: String,
         val failed: Boolean = false,
-        val progress: Int = 0,
-        val parts: Int = 0,
-        val size: Long = 0L,
-        val path: String = "",
-        val detail: String = "",
     )
 
     /** One file saved from the other device. */
@@ -153,7 +146,6 @@ class BlePeer(private val context: Context) {
         val size: Int,
         val mime: String,
         val from: String,
-        val at: Long,
     )
 
     data class State(
@@ -268,21 +260,14 @@ class BlePeer(private val context: Context) {
      */
     private val orphanFrames = PeerFrames.Assembler()
 
-    /** Files arriving in parts, keyed by the sender's file id. */
-    private class IncomingFile(val info: PeerProtocol.FileInfo) {
-        val parts = arrayOfNulls<String>(info.total.coerceAtLeast(1))
-        var filled = 0
-        var touchedAt = System.currentTimeMillis()
-    }
-
-    private val incomingLock = Any()
-    private val incoming = HashMap<String, IncomingFile>()
+    /** Incoming file parts from every link, assembled with the desk's shared receiver. */
+    private val receiver = PeerFileReceiver(timeoutMs = INCOMING_TIMEOUT_MS)
 
     /** Names of outgoing files by id, so a confirmation can name what was sent. */
     private val outgoingNames = ConcurrentHashMap<String, String>()
 
-    /** When each fully sent file started waiting for the receiver's confirmation. */
-    private val awaitingAck = ConcurrentHashMap<String, Long>()
+    /** Each fully sent file waiting for the receiver's confirmation, with its link. */
+    private val awaitingAck = ConcurrentHashMap<String, Pair<PeerLink, Long>>()
 
     /** Saves received files away from the BLE callback thread. */
     private val fileIo = Executors.newSingleThreadExecutor { r ->
@@ -345,7 +330,11 @@ class BlePeer(private val context: Context) {
             return
         }
         running = true
-        _state.value = State(running = true, detail = "starting")
+        _state.value = State(
+            running = true,
+            detail = "starting",
+            receivedFiles = savedReceivedFiles(),
+        )
         startServer()
         startAdvertising(ad)
         startScanning(ad)
@@ -391,7 +380,7 @@ class BlePeer(private val context: Context) {
         links.clear()
         peripherals.clear()
         orphanFrames.reset()
-        synchronized(incomingLock) { incoming.clear() }
+        receiver.clear()
         outgoingNames.clear()
         awaitingAck.clear()
         _peerFix.value = null
@@ -514,17 +503,7 @@ class BlePeer(private val context: Context) {
                 val closedFile = link?.transferName()
                 link?.clear()
                 if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
-                if (closedFile != null) {
-                    _state.value = _state.value.copy(
-                        file = FileStatus(
-                            name = closedFile,
-                            sending = true,
-                            done = true,
-                            failed = true,
-                            detail = "The file send stopped when the link closed.",
-                        ),
-                    )
-                }
+                if (closedFile != null) failFile(closedFile, "the link closed")
             }
         }
 
@@ -646,17 +625,7 @@ class BlePeer(private val context: Context) {
                     link.clear()
                 }
                 if (links.isEmpty()) forgetPeer() else _state.value = _state.value.copy(links = links.size, peerName = linkName())
-                if (closedFile != null) {
-                    _state.value = _state.value.copy(
-                        file = FileStatus(
-                            name = closedFile,
-                            sending = true,
-                            done = true,
-                            failed = true,
-                            detail = "The file send stopped when the link closed.",
-                        ),
-                    )
-                }
+                if (closedFile != null) failFile(closedFile, "the link closed")
                 adapter()?.let { startScanning(it) }
             }
         }
@@ -861,19 +830,21 @@ class BlePeer(private val context: Context) {
     private fun tick() {
         if (!running) return
         val now = System.currentTimeMillis()
-        synchronized(incomingLock) {
-            val cutoff = now - INCOMING_TIMEOUT_MS
-            incoming.entries.removeAll { it.value.touchedAt < cutoff }
-        }
-        val receiving = synchronized(incomingLock) { incoming.isNotEmpty() }
+        receiver.prune(now)
         val expiredAcks = awaitingAck.entries
-            .filter { now - it.value >= ACK_TIMEOUT_MS }
+            .filter { now - it.value.second >= ACK_TIMEOUT_MS }
             .map { it.key }
         for (fileId in expiredAcks) {
-            awaitingAck.remove(fileId)
+            val waiting = awaitingAck.remove(fileId) ?: continue
             failFile(outgoingNames.remove(fileId) ?: "file", "the other device did not confirm")
+            // A final part can still sit in the queue. Clear it unless a newer transfer took over.
+            if (!waiting.first.hasTransfer()) waiting.first.clear()
         }
         for (link in links) {
+            val stalled = link.expireTransfer(now, FILE_STALL_MS)
+            if (stalled != null) {
+                failFile(stalled.name.ifBlank { "the file" }, "the transfer timed out")
+            }
             if (!link.subscribed) {
                 // Nothing drains here: the far end never asked for notifications, so every
                 // message put on this link sits in a queue no tick reads. Both cards said
@@ -884,16 +855,10 @@ class BlePeer(private val context: Context) {
                 }
                 continue
             }
-            if (link.idle()) {
+            if (stalled == null && link.idle()) {
                 if (link.hasTransfer()) {
-                    if (link.lastPartAt > 0L && now - link.lastPartAt >= FILE_STALL_MS) {
-                        val stalledName = link.transferName().orEmpty()
-                        link.clear()
-                        failFile(stalledName.ifBlank { "the file" }, "the transfer timed out")
-                    } else {
-                        queueFile(link, now)
-                    }
-                } else if (!receiving && now - link.lastQueuedAt >= SEND_MS) {
+                    queueFile(link, now)
+                } else if (!receiver.hasPending(link.address) && now - link.lastQueuedAt >= SEND_MS) {
                     link.lastQueuedAt = now
                     queueSnapshot(link)
                 }
@@ -1018,7 +983,7 @@ class BlePeer(private val context: Context) {
                 fileInfo = header,
             )
             if (link.offer(message)) {
-                link.lastPartAt = now
+                link.notePartQueued(now)
             } else {
                 outgoingNames.remove(header.id)
                 link.giveUpTransfer()
@@ -1045,49 +1010,23 @@ class BlePeer(private val context: Context) {
             return
         }
         link.dropPart()
-        link.lastPartAt = now
         val progress = link.progress()
-        if (running) {
-            if (progress == null) {
-                awaitingAck[part.id] = now
-                _state.value = _state.value.copy(
-                    file = FileStatus(
-                        name = fileName,
-                        sending = true,
-                        progress = before?.total ?: 0,
-                        parts = before?.total ?: 0,
-                        size = before?.size ?: 0L,
-                        detail = "Sending $fileName · waiting for the other phone to confirm",
-                    ),
-                )
-            } else {
-                val pct = if (progress.total > 0) progress.done * 100 / progress.total else 100
-                _state.value = _state.value.copy(
-                    file = FileStatus(
-                        name = progress.name,
-                        sending = true,
-                        progress = progress.done,
-                        parts = progress.total,
-                        size = progress.size,
-                        detail = "Sending ${progress.name} · $pct%",
-                    ),
-                )
-            }
+        if (progress == null) {
+            awaitingAck[part.id] = link to now
+            showFileStatus("Sending $fileName · waiting for the other phone to confirm")
+        } else {
+            val pct = if (progress.total > 0) progress.done * 100 / progress.total else 100
+            showFileStatus("Sending ${progress.name} · $pct%")
         }
     }
 
-    private fun failFile(name: String, why: String) {
+    private fun showFileStatus(detail: String, failed: Boolean = false) {
         if (!running) return
-        _state.value = _state.value.copy(
-            file = FileStatus(
-                name = name,
-                sending = true,
-                done = true,
-                failed = true,
-                detail = "Could not send $name · $why",
-            ),
-        )
+        _state.value = _state.value.copy(file = FileStatus(detail, failed))
     }
+
+    private fun failFile(name: String, why: String) =
+        showFileStatus("Could not send $name · $why", failed = true)
 
     /**
      * Sends [bytes] as [name] to every linked device that is taking messages.
@@ -1096,33 +1035,24 @@ class BlePeer(private val context: Context) {
      * The caller reads the file and passes bytes, so this method never touches the file system.
      */
     fun shareFile(name: String, mime: String, bytes: ByteArray): Boolean {
-        val targets = links.filter { it.subscribed }
         val safeName = PeerFiles.safeName(name)
+        if (links.any { it.hasTransfer() } || awaitingAck.isNotEmpty()) {
+            _state.value = _state.value.copy(detail = "a file is still sending")
+            return false
+        }
+        val targets = links.filter { it.subscribed }
         if (targets.isEmpty()) {
-            _state.value = _state.value.copy(
-                file = FileStatus(
-                    name = safeName,
-                    done = true,
-                    failed = true,
-                    detail = "No linked device to send the file to.",
-                ),
-            )
+            failFile(safeName, "no linked device is taking files")
             return false
         }
         var started = 0
-        var totalParts = 0
         var why = ""
         for (link in targets) {
-            if (link.hasTransfer()) {
-                why = "a file is still sending on this link"
-                continue
-            }
             when (val plan = PeerFiles.plan(safeName, mime, bytes, link.cap)) {
                 is PeerFiles.Plan.Ready -> {
                     if (link.startTransfer(plan.info, plan.parts)) {
                         outgoingNames[plan.info.id] = plan.info.name
                         started++
-                        totalParts = maxOf(totalParts, plan.parts.size)
                     } else {
                         why = "a file is still sending on this link"
                     }
@@ -1131,26 +1061,10 @@ class BlePeer(private val context: Context) {
             }
         }
         if (started == 0) {
-            _state.value = _state.value.copy(
-                file = FileStatus(
-                    name = safeName,
-                    done = true,
-                    failed = true,
-                    detail = "Could not send $safeName · ${why.ifBlank { "the link refused the file" }}",
-                ),
-            )
+            failFile(safeName, why.ifBlank { "the link refused the file" })
             return false
         }
-        _state.value = _state.value.copy(
-            file = FileStatus(
-                name = safeName,
-                sending = true,
-                progress = 0,
-                parts = totalParts,
-                size = bytes.size.toLong(),
-                detail = "Sending $safeName · 0%",
-            ),
-        )
+        showFileStatus("Sending $safeName · 0%")
         return true
     }
 
@@ -1163,102 +1077,51 @@ class BlePeer(private val context: Context) {
         message.fileAck?.let { ack ->
             awaitingAck.remove(ack.id)
             val name = outgoingNames.remove(ack.id) ?: "file"
-            _state.value = _state.value.copy(
-                file = if (ack.ok) {
-                    FileStatus(
-                        name = name,
-                        sending = true,
-                        done = true,
-                        detail = "Sent $name",
-                    )
-                } else {
-                    FileStatus(
-                        name = name,
-                        sending = true,
-                        done = true,
-                        failed = true,
-                        detail = "The other phone refused $name · ${ack.why.ifBlank { "transfer failed" }}",
-                    )
-                },
-            )
-            return
-        }
-        val fileInfo = message.fileInfo
-        if (fileInfo != null) {
-            if (fileInfo.id.isBlank() || fileInfo.total <= 0 || fileInfo.total > PeerFiles.MAX_PARTS ||
-                fileInfo.size < 0 || fileInfo.size > PeerFiles.MAX_BYTES
-            ) {
-                sendFileAck(link, fileInfo.id, false, "the file header was not valid")
-                return
-            }
-            synchronized(incomingLock) {
-                incoming[fileInfo.id] = IncomingFile(fileInfo)
-            }
-            if (running) {
-                _state.value = _state.value.copy(
-                    file = FileStatus(
-                        name = fileInfo.name,
-                        sending = false,
-                        progress = 0,
-                        parts = fileInfo.total,
-                        size = fileInfo.size.toLong(),
-                        detail = "Receiving ${fileInfo.name} · 0%",
-                    ),
+            if (ack.ok) {
+                showFileStatus("Sent $name")
+            } else {
+                showFileStatus(
+                    "The other phone refused $name · ${ack.why.ifBlank { "transfer failed" }}",
+                    failed = true,
                 )
             }
             return
         }
-        val part = message.filePart ?: return
-        var header: PeerProtocol.FileInfo? = null
-        var parts: List<String?> = emptyList()
-        synchronized(incomingLock) {
-            val entry = incoming[part.id] ?: return
-            if (part.idx !in 0 until entry.info.total) return
-            if (part.data.length > PeerFiles.PART_CHARS) return
-            entry.touchedAt = System.currentTimeMillis()
-            if (entry.parts[part.idx] == null) {
-                entry.parts[part.idx] = part.data
-                entry.filled++
+        message.fileInfo?.let { info ->
+            when (val update = receiver.header(info, link?.address.orEmpty())) {
+                is PeerFileReceiver.Update.Started ->
+                    showFileStatus("Receiving ${info.name} · 0%")
+                is PeerFileReceiver.Update.Refused ->
+                    sendFileAck(link, update.fileId, false, update.why)
+                else -> Unit
             }
-            if (entry.filled < entry.info.total) {
-                if (running) {
-                    val pct = entry.filled * 100 / entry.info.total
-                    _state.value = _state.value.copy(
-                        file = FileStatus(
-                            name = entry.info.name,
-                            sending = false,
-                            progress = entry.filled,
-                            parts = entry.info.total,
-                            size = entry.info.size.toLong(),
-                            detail = "Receiving ${entry.info.name} · $pct%",
-                        ),
-                    )
-                }
-                return
-            }
-            incoming.remove(part.id)
-            header = entry.info
-            parts = entry.parts.toList()
+            return
         }
-        val info = header ?: return
-        val receivingLink = link
-        val receivingParts = parts
+        val part = message.filePart ?: return
+        when (val update = receiver.part(part)) {
+            null -> return
+            is PeerFileReceiver.Update.Progress -> {
+                val pct = update.filled * 100 / update.info.total
+                showFileStatus("Receiving ${update.info.name} · $pct%")
+            }
+            is PeerFileReceiver.Update.Complete -> receiveFile(update, sender, link)
+            is PeerFileReceiver.Update.Started, is PeerFileReceiver.Update.Refused -> Unit
+        }
+    }
+
+    private fun receiveFile(
+        complete: PeerFileReceiver.Update.Complete,
+        sender: String,
+        link: PeerLink?,
+    ) {
+        val info = complete.info
+        val receivingLink = links.firstOrNull { it.address == complete.link } ?: link
         fileIo.execute {
-            when (val unpacked = PeerFiles.unpack(info, receivingParts)) {
+            when (val unpacked = PeerFiles.unpack(info, complete.parts)) {
                 is PeerFiles.Unpack.Ok -> {
                     val saved = saveReceived(info.name, unpacked.bytes)
                     if (saved == null) {
-                        if (running) {
-                            _state.value = _state.value.copy(
-                                file = FileStatus(
-                                    name = info.name,
-                                    sending = false,
-                                    done = true,
-                                    failed = true,
-                                    detail = "Could not save ${info.name} on this phone.",
-                                ),
-                            )
-                        }
+                        showFileStatus("Could not save ${info.name} on this phone.", failed = true)
                         sendFileAck(receivingLink, info.id, false, "the receiver could not save the file")
                     } else {
                         val received = ReceivedFile(
@@ -1267,20 +1130,10 @@ class BlePeer(private val context: Context) {
                             size = unpacked.bytes.size,
                             mime = info.mime.take(80),
                             from = sender,
-                            at = System.currentTimeMillis(),
                         )
                         if (running) {
                             _state.value = _state.value.copy(
-                                file = FileStatus(
-                                    name = saved.name,
-                                    sending = false,
-                                    done = true,
-                                    progress = info.total,
-                                    parts = info.total,
-                                    size = unpacked.bytes.size.toLong(),
-                                    path = saved.absolutePath,
-                                    detail = "Saved ${saved.name} · ${saved.absolutePath}",
-                                ),
+                                file = FileStatus("Saved ${saved.name} · ${saved.absolutePath}"),
                                 receivedFiles = (listOf(received) + _state.value.receivedFiles)
                                     .take(RECEIVED_KEEP),
                             )
@@ -1289,17 +1142,7 @@ class BlePeer(private val context: Context) {
                     }
                 }
                 is PeerFiles.Unpack.Refused -> {
-                    if (running) {
-                        _state.value = _state.value.copy(
-                            file = FileStatus(
-                                name = info.name,
-                                sending = false,
-                                done = true,
-                                failed = true,
-                                detail = "File ${info.name} failed · ${unpacked.why}",
-                            ),
-                        )
-                    }
+                    showFileStatus("File ${info.name} failed · ${unpacked.why}", failed = true)
                     sendFileAck(receivingLink, info.id, false, unpacked.why)
                 }
             }
@@ -1319,6 +1162,20 @@ class BlePeer(private val context: Context) {
         }
         file
     }.getOrNull()
+
+    /** Files already saved from a previous session, newest first, so they stay on the card. */
+    private fun savedReceivedFiles(): List<ReceivedFile> = runCatching {
+        sharedFilesDir().listFiles().orEmpty()
+            .filter { it.isFile && !it.name.endsWith(".part") }
+            .sortedByDescending { it.lastModified() }
+            .take(RECEIVED_KEEP)
+            .map { ReceivedFile(it.name, it.absolutePath, it.length().toInt(), mimeFor(it.name), "") }
+    }.getOrDefault(emptyList())
+
+    private fun mimeFor(name: String): String =
+        android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
 
     private fun sendFileAck(link: PeerLink?, fileId: String, ok: Boolean, why: String) {
         val target = link?.takeIf { links.contains(it) } ?: return

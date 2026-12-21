@@ -5,6 +5,7 @@ import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.DeskDrives
 import dev.skyward.rf.peer.PeerBudget
+import dev.skyward.rf.peer.PeerFileReceiver
 import dev.skyward.rf.peer.PeerFiles
 import dev.skyward.rf.peer.PeerFrames
 import dev.skyward.rf.peer.PeerIntel
@@ -114,15 +115,8 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
     private var link: Peripheral? = null
     private val assembler = PeerFrames.Assembler()
 
-    /** Files arriving in parts from the phone, keyed by the sender's file id. */
-    private class IncomingFile(val info: PeerProtocol.FileInfo) {
-        val parts = arrayOfNulls<String>(info.total.coerceAtLeast(1))
-        var filled = 0
-        var touchedAt = System.currentTimeMillis()
-    }
-
-    private val incomingLock = Any()
-    private val incoming = HashMap<String, IncomingFile>()
+    /** Files arriving in parts from the phone, assembled with the phone's shared receiver. */
+    private val receiver = PeerFileReceiver()
     private val filesDir = File(home, "shared").apply { mkdirs() }
 
     /** When a device that turned out not to be the phone may be probed again. */
@@ -194,7 +188,7 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         link?.let { runCatching { it.disconnect() } }
         link = null
         synchronized(assembler) { assembler.reset() }
-        synchronized(incomingLock) { incoming.clear() }
+        receiver.clear()
         _state.value = State()
     }
 
@@ -300,6 +294,7 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         }
 
         synchronized(assembler) { assembler.reset() }
+        receiver.clear()
         frames = 0
         unreadable = 0
         link = peripheral
@@ -322,6 +317,7 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
         if (!currentCoroutineContext().isActive) return true
         link = null
         synchronized(assembler) { assembler.reset() }
+        receiver.clear()
         _state.value = _state.value.copy(linked = false, note = "link dropped · scanning")
         return true
     }
@@ -381,58 +377,33 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
 
     /** Receives one file from the phone: its header, its parts, then saves and confirms it. */
     private fun takeFile(message: PeerProtocol.Message) {
-        val info = message.fileInfo
-        if (info != null) {
-            if (info.id.isBlank() || info.total <= 0 || info.total > PeerFiles.MAX_PARTS ||
-                info.size < 0 || info.size > PeerFiles.MAX_BYTES
-            ) {
-                replyAck(info.id, false, "the file header was not valid")
-                return
+        message.fileInfo?.let { info ->
+            when (val update = receiver.header(info, link?.identifier.orEmpty())) {
+                is PeerFileReceiver.Update.Started -> note("receiving ${info.name} · 0%")
+                is PeerFileReceiver.Update.Refused -> replyAck(update.fileId, false, update.why)
+                else -> Unit
             }
-            synchronized(incomingLock) {
-                val cutoff = System.currentTimeMillis() - 60_000L
-                incoming.entries.removeAll { it.value.touchedAt < cutoff }
-                incoming[info.id] = IncomingFile(info)
-            }
-            _state.value = _state.value.copy(
-                note = "receiving ${info.name} · 0%",
-                fileNote = "receiving ${info.name} · 0%",
-            )
             return
         }
         val part = message.filePart ?: return
-        var header: PeerProtocol.FileInfo? = null
-        var parts: List<String?> = emptyList()
-        synchronized(incomingLock) {
-            val entry = incoming[part.id] ?: return
-            if (part.idx !in 0 until entry.info.total) return
-            if (part.data.length > PeerFiles.PART_CHARS) return
-            entry.touchedAt = System.currentTimeMillis()
-            if (entry.parts[part.idx] == null) {
-                entry.parts[part.idx] = part.data
-                entry.filled++
+        when (val update = receiver.part(part)) {
+            null -> return
+            is PeerFileReceiver.Update.Progress -> {
+                val pct = update.filled * 100 / update.info.total
+                note("receiving ${update.info.name} · $pct%")
             }
-            if (entry.filled < entry.info.total) {
-                val pct = entry.filled * 100 / entry.info.total
-                _state.value = _state.value.copy(
-                    note = "receiving ${entry.info.name} · $pct%",
-                    fileNote = "receiving ${entry.info.name} · $pct%",
-                )
-                return
-            }
-            incoming.remove(part.id)
-            header = entry.info
-            parts = entry.parts.toList()
+            is PeerFileReceiver.Update.Complete -> receiveFile(update)
+            is PeerFileReceiver.Update.Started, is PeerFileReceiver.Update.Refused -> Unit
         }
-        val h = header ?: return
-        when (val unpacked = PeerFiles.unpack(h, parts)) {
+    }
+
+    private fun receiveFile(complete: PeerFileReceiver.Update.Complete) {
+        val h = complete.info
+        when (val unpacked = PeerFiles.unpack(h, complete.parts)) {
             is PeerFiles.Unpack.Ok -> {
                 val saved = saveReceived(h.name, unpacked.bytes)
                 if (saved == null) {
-                    _state.value = _state.value.copy(
-                        note = "could not save ${h.name}",
-                        fileNote = "could not save ${h.name}",
-                    )
+                    note("could not save ${h.name}")
                     replyAck(h.id, false, "the receiver could not save the file")
                 } else {
                     _state.value = _state.value.copy(
@@ -443,13 +414,14 @@ class DeskPeer(private val scope: CoroutineScope, private val drives: DeskDrives
                 }
             }
             is PeerFiles.Unpack.Refused -> {
-                _state.value = _state.value.copy(
-                    note = "file ${h.name} failed · ${unpacked.why}",
-                    fileNote = "file ${h.name} failed · ${unpacked.why}",
-                )
+                note("file ${h.name} failed · ${unpacked.why}")
                 replyAck(h.id, false, unpacked.why)
             }
         }
+    }
+
+    private fun note(text: String) {
+        _state.value = _state.value.copy(note = text, fileNote = text)
     }
 
     private fun saveReceived(rawName: String, bytes: ByteArray): File? = runCatching {

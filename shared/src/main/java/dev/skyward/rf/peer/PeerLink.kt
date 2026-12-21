@@ -50,6 +50,7 @@ class PeerLink(val address: String, val central: Boolean) {
 
     @Volatile
     var lastPartAt: Long = 0L
+        private set
 
     @Volatile
     var lastQueuedAt: Long = 0L
@@ -118,7 +119,34 @@ class PeerLink(val address: String, val central: Boolean) {
             headerQueued = false
             fileParts.clear()
             fileParts.addAll(parts)
+            lastPartAt = System.currentTimeMillis()
             return true
+        }
+    }
+
+    /** Records when the next file piece went into the queue, for the stall timeout. */
+    fun notePartQueued(now: Long) {
+        lastPartAt = now
+    }
+
+    /**
+     * Clears a file transfer that has made no progress for [gapMs], even while frames remain
+     * queued. Returns the stalled file, or null when the transfer is still healthy.
+     *
+     * A refused write puts its chunk back, so the queue never becomes idle while the transfer is
+     * active; the timeout has to look at the transfer itself, not wait for an empty queue.
+     */
+    fun expireTransfer(now: Long, gapMs: Long): PeerProtocol.FileInfo? {
+        synchronized(lock) {
+            val info = transferInfo ?: return null
+            if (lastPartAt <= 0L || now - lastPartAt < gapMs) return null
+            queue.clear()
+            transferInfo = null
+            headerQueued = false
+            fileParts.clear()
+            failStreak = 0
+            lastPartAt = 0L
+            return info
         }
     }
 
@@ -140,8 +168,8 @@ class PeerLink(val address: String, val central: Boolean) {
                 transferInfo = null
                 headerQueued = false
             }
+            lastPartAt = System.currentTimeMillis()
         }
-        lastPartAt = System.currentTimeMillis()
     }
 
     fun progress(): Progress? = synchronized(lock) {
@@ -156,6 +184,7 @@ class PeerLink(val address: String, val central: Boolean) {
             transferInfo = null
             headerQueued = false
             fileParts.clear()
+            lastPartAt = 0L
         }
     }
 
@@ -221,6 +250,7 @@ class PeerLink(val address: String, val central: Boolean) {
             transferInfo = null
             headerQueued = false
             fileParts.clear()
+            lastPartAt = 0L
             failStreak = 0
         }
     }

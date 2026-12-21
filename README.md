@@ -984,8 +984,9 @@ the larger screen shows the globe and the smaller one the wardriving view.
 **Sharing with** says whose phone is on the other end. **MY OWN DEVICES** shares the radios, the fix,
 board intel, recording status and the entity table with another phone on the same setting.
 **A FRIEND** shares the radios, the fix, board intel and the entity table with another phone on the
-same setting, and keeps whether a drive is recording private. Recorded drives are not on this link
-at all, in either direction - a drive is a file, and files go over the cable.
+same setting, and keeps whether a drive is recording private. Drives are not copied automatically
+over this link: a drive file still goes over the cable. Any file a person chooses with **SEND FILE**
+can cross the link by hand, in either direction.
 
 The choice is announced over the link with every message, and the entity table crosses only
 between two devices that made the same one. A phone set to a friend and one set to your own
@@ -1001,6 +1002,13 @@ Four things travel, the same way in both directions:
 | the GPS fix | the other phone's position while this one has none |
 | board intel | an ESP32 on one phone's cable is a radio on both |
 | logged entities | satellites, aircraft, drones, mesh nodes and watch hits; fixed catches are drawn cyan on the map |
+| chosen files | one file sent by hand with **SEND FILE**, up to 512 KB |
+
+On Setup -> **Two devices**, **SEND FILE** opens the file picker on a phone and sends the chosen file
+over the link. Snapshots pause while the file moves. A receiving phone saves it to
+`Android/data/dev.skyward.rf/files/shared`, and **SHARE RECEIVED** hands the newest saved file to
+another app. A desk saves it to `~/.signal-intelgo/shared`. Both ends must speak peer protocol
+version 5; an older build drops the file messages.
 
 The **PEER** card names the other phone, its Wi-Fi/BLE totals, its GPS and
 cellular state, its board and whether it is recording, and how many entities it has shared. Its
@@ -1032,8 +1040,9 @@ nothing is plotted today. They appear automatically if any of them is catalogued
 
 ## Drives: the cable, both ways
 
-A recorded drive is a file, not an observation, so it does not travel the peer link. It goes over
-a cable, and everything at the end of one reads it the same way: one JSON file per drive, named
+A recorded drive is a file, not an observation, so it is not copied automatically over the peer
+link. Drives go over a cable (or by hand with **SEND FILE**), and everything at the end of one reads
+it the same way: one JSON file per drive, named
 after the drive's own id, so a second copy of the same drive replaces the first instead of
 stacking a duplicate beside it.
 

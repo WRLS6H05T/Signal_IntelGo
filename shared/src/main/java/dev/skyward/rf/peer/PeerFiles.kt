@@ -33,6 +33,10 @@ object PeerFiles {
 
     private const val NAME_CHARS = 80
 
+    /** Device names Windows refuses as files, even with an extension after them. */
+    private val reservedNames = setOf("CON", "PRN", "AUX", "NUL") +
+        (1..9).flatMap { listOf("COM$it", "LPT$it") }
+
     sealed class Plan {
         /** [info] and [parts] are ready to send on one link. */
         class Ready(val info: PeerProtocol.FileInfo, val parts: List<PeerProtocol.FilePart>) : Plan()
@@ -77,7 +81,7 @@ object PeerFiles {
      * Callers check it against the link cap before sending; this is the worst case it can take
      * with the fields this object writes.
      */
-    fun headerFits(cap: Int, info: PeerProtocol.FileInfo, deviceName: String): Boolean =
+    private fun headerFits(cap: Int, info: PeerProtocol.FileInfo, deviceName: String): Boolean =
         PeerProtocol.encode(
             PeerProtocol.Message(
                 kind = PeerProtocol.KIND_FILE,
@@ -89,7 +93,7 @@ object PeerFiles {
             ),
         ).toByteArray(Charsets.UTF_8).size <= cap
 
-    /** A file name safe to save on any platform: no folders, control characters or device names. */
+    /** A file name safe to save on any platform: no folders, control characters or rejected characters. */
     fun safeName(raw: String): String {
         val leaf = raw.replace('\\', '/').substringAfterLast('/')
         val cleaned = buildString {
@@ -97,7 +101,8 @@ object PeerFiles {
                 append(if (ch.isISOControl() || ch in "\\/:*?\"<>|") '_' else ch)
             }
         }.trim().trim('.')
-        val fallback = cleaned.ifBlank { "shared-file.bin" }
+        val base = cleaned.ifBlank { "shared-file.bin" }
+        val fallback = if (base.substringBefore('.').uppercase() in reservedNames) "_$base" else base
         if (fallback.length <= NAME_CHARS) return fallback
         val dot = fallback.lastIndexOf('.')
         val ext = if (dot > 0 && fallback.length - dot <= 12) fallback.substring(dot) else ""
