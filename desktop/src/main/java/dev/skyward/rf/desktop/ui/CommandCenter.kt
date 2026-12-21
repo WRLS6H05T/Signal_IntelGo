@@ -1093,10 +1093,10 @@ private fun Telemetry(
         // The wire between the two chips, on the same panel as the numbers it explains: a C3
         // lists the C5's networks, and a `lost` link is what makes a frozen count read as a
         // broken cable rather than a quiet band.
-        reading?.link?.let { state ->
+        board?.peerLink?.let { state ->
             Spacer(Modifier.height(8.dp))
             Text(
-                "C5 LINK  " + state + (reading.peerAps?.let { "  \u00b7  $it aps" } ?: ""),
+                "C5 LINK  " + state + (reading?.peerAps?.let { "  \u00b7  $it aps" } ?: ""),
                 color = if (state == "ok") Desk.accent else Desk.dim,
                 fontSize = 10.sp,
                 fontFamily = Desk.mono,

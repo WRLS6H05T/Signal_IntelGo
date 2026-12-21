@@ -234,6 +234,7 @@ private fun buildHardware(
         // wire; the C5 only sweeps 5 GHz. The card shows the silicon when the banner named it,
         // because the USB product string is the bridge on both boards.
         val hostC3 = b.silicon.contains("C3", ignoreCase = true)
+        val link = b.peerLink
         val answered = !r.isEmpty || (n != null && n.source != "usb")
         val telemetry = answered
         fun seen(value: Int): String = if (!telemetry) "\u2014" else value.toString()
@@ -250,7 +251,7 @@ private fun buildHardware(
                 // an operator looking at a rig that has stopped hearing 5 GHz needs to see the
                 // link state without opening anything.
                 detail = (if (b.transport == UsbBoards.Transport.BLE) "BLE" else "USB \u00b7 ${b.transport.label}") +
-                    (r.link?.let { " \u00b7 C5 link $it" } ?: ""),
+                    (link?.let { " \u00b7 C5 link $it" } ?: ""),
                 lines = listOf(
                     "Firmware" to b.version.ifBlank { "\u2014" },
                     "Chip" to b.silicon.ifBlank {
@@ -260,7 +261,7 @@ private fun buildHardware(
                     // the 5 GHz networks the C5 radio sends down the wire.
                     "APs seen" to if (!telemetry) "\u2014" else
                         (n?.wifiCount ?: 0).toString() + when {
-                            r.link == null -> ""
+                            link == null -> ""
                             hostC3 -> " \u00b7 C3 2.4 + C5 5 GHz"
                             else -> " \u00b7 C5 link"
                         },
@@ -276,11 +277,7 @@ private fun buildHardware(
                     // The inter-board wire, in the board's own terms: `aps` is the second chip's
                     // contribution, so a link that reads `lost` with a frozen count is visible as
                     // exactly that rather than as a rig that has simply stopped finding networks.
-                    "C5 link" to c5LinkLine(r),
                     "GNSS" to gnss,
-                    // What only the C5 radio contributes: 5 GHz networks in the latest listing.
-                    "5 GHz" to if (!telemetry) "\u2014" else
-                        b.sweep.aps.count { it.channel > 14 }.toString(),
                     // Whether the board has a GPS module at all, which decides whether its
                     // position can be believed or borrowed as the observer.
                     "GPS" to when (r.gps) {
@@ -292,7 +289,14 @@ private fun buildHardware(
                         String.format("%.5f, %.5f", r.lat, r.lon) else "unknown"),
                     "Battery" to (n?.batteryPct?.takeIf { it >= 0 }?.let { "$it%" } ?: "\u2014"),
                     "Console" to b.raw.ifBlank { "\u2014" },
-                ) + listOfNotNull(
+                ) + (if (b.hasPeerChip) listOf(
+                    // The second chip's link and 5 GHz rows belong only to a board that can
+                    // carry one. The CYD and Attaky print `link: off` and have no second radio.
+                    "C5 link" to c5LinkLine(r),
+                    // What only the C5 radio contributes: 5 GHz networks in the latest listing.
+                    "5 GHz" to if (!telemetry) "\u2014" else
+                        b.sweep.aps.count { it.channel > 14 }.toString(),
+                ) else emptyList()) + listOfNotNull(
                     // Printed by the CYD field firmware on its `status` reply; null on every
                     // other board, which keeps their cards unchanged.
                     r.boardModel?.let { "Board" to it },
@@ -306,7 +310,7 @@ private fun buildHardware(
                 // the card offers the band that produced the row. An ok C5 link on a C3 host is
                 // the same rig even before the first 5 GHz row arrives.
                 dualBand = (n?.dualBand ?: b.dualBand) || b.sweep.aps.any { it.channel > 14 } ||
-                    (hostC3 && r.link?.equals("ok", ignoreCase = true) == true),
+                    (hostC3 && link?.equals("ok", ignoreCase = true) == true),
                 bleCap = n?.hasBle ?: true,
                 // The module being fitted is what the GPS switch is for, so a board that
                 // answered "no fix" but has a receiver still gets the switch: hasGps alone is
@@ -1273,7 +1277,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
         // often holds no USB port of its own while it is sweeping, so the cable link is the
         // honest sign that two ESP32s are attached. One board alone stays single width.
         val dualBoards = usbBoards.size >= 2 ||
-            usbBoards.any { it.reading.link?.equals("ok", ignoreCase = true) == true } ||
+            usbBoards.any { it.peerLink?.equals("ok", ignoreCase = true) == true } ||
             // The peer lines are built from the board's own status answer, so a card carrying
             // them is a card with a second chip behind it even when only one port enumerates.
             hardware.any { it.detail.contains("C5 link", ignoreCase = true) }

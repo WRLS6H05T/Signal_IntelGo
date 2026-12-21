@@ -2,6 +2,7 @@ package dev.skyward.rf.scan
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,6 +59,14 @@ class AttakyFirmwareTest {
         assertEquals("Attaky Cyber Deck Plus (ESP32-S3, 16MB)", r.boardModel)
         assertEquals("ok", r.touch)
         assertFalse(r.isEmpty)
+    }
+
+    @Test
+    fun `the attaky status link line does not invent a second chip`() {
+        val r = Esp32Console.parse(status)
+        val attaky = UsbBoards.Board(1, 0, 0, "Attaky", BoardFamily.ATTAKY, reading = r)
+        assertFalse(attaky.hasPeerChip)
+        assertNull(attaky.peerLink)
     }
 
     @Test

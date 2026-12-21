@@ -1,6 +1,7 @@
 package dev.skyward.rf.desktop
 
 import dev.skyward.rf.desktop.hardware.Bands
+import dev.skyward.rf.desktop.hardware.BoardState
 import dev.skyward.rf.desktop.hardware.SensorIdentity
 import dev.skyward.rf.desktop.session.SessionRecorder
 import dev.skyward.rf.scan.BoardFamily
@@ -84,6 +85,29 @@ class DeskHostTest {
         assertEquals(12, reading.wifi)
         assertEquals(3, reading.ble)
         assertEquals("ok", reading.touch)
+    }
+
+    @Test
+    fun `the cyd and attaky link line does not show a C5 link`() {
+        val reading = Esp32Console.parse("link: off\r\nboard: CYD 2.8 FNK0103 (ESP32, 4MB)\r\n")
+        val cyd = BoardState(
+            path = "COM6",
+            identity = SensorIdentity.from("Signal IntelGo sensor field v1.3.0 (Freenove CYD 2.8 FNK0103, ESP32)"),
+            reading = reading,
+        )
+        assertNull(cyd.peerLink)
+        val attaky = BoardState(
+            path = "COM7",
+            identity = SensorIdentity.from("Signal IntelGo sensor field v1.3.0 (Attaky Cyber Deck Plus, ESP32-S3)"),
+            reading = reading,
+        )
+        assertNull(attaky.peerLink)
+        val sensor = BoardState(
+            path = "COM8",
+            identity = SensorIdentity.from(c5Banner),
+            reading = Esp32Console.parse("link: ok, aps 12, heard 40\r\n"),
+        )
+        assertEquals("ok", sensor.peerLink)
     }
 
     @Test

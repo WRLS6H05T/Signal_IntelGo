@@ -268,6 +268,19 @@ class UsbBoards(private val context: Context) {
          */
         val dualBand: Boolean get() = silicon.contains("C5", ignoreCase = true)
 
+        /**
+         * True for a board that can bridge a second chip (the C5) down the wire.
+         *
+         * The CYD and Attaky field firmwares print `link: off` in their status reply, but they
+         * have no second radio. Reading that as a live link made their card show a C5 column.
+         */
+        val hasPeerChip: Boolean
+            get() = family != BoardFamily.CYD && family != BoardFamily.ATTAKY
+
+        /** Link state to the second chip; null on a board that has no second chip. */
+        val peerLink: String?
+            get() = if (hasPeerChip) reading.link else null
+
         val familyLabel: String
             get() = when (family) {
                 BoardFamily.MARAUDER -> "ESP32 Marauder"

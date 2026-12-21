@@ -1,6 +1,7 @@
 package dev.skyward.rf.desktop.hardware
 
 import dev.skyward.rf.core.ScanPlan
+import dev.skyward.rf.scan.BoardFamily
 import dev.skyward.rf.scan.Esp32Console
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,18 @@ data class BoardState(
     val ghz5: Int get() = sweep.aps.count { Bands.of(it.channel) == Bands.W5 }
 
     val chip: String get() = identity?.chip ?: ""
+
+    /**
+     * Link state to the second chip, or null on a board that has no second chip.
+     *
+     * The CYD and Attaky field firmwares print `link: off` in their status reply. Showing that
+     * as a C5 link made their panel claim a radio that is not fitted.
+     */
+    val peerLink: String?
+        get() = when (identity?.family) {
+            BoardFamily.CYD, BoardFamily.ATTAKY -> null
+            else -> reading.link
+        }
 }
 
 /**

@@ -2,6 +2,7 @@ package dev.skyward.rf.scan
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,6 +73,17 @@ class CydFirmwareTest {
         assertEquals("CYD 2.8 FNK0103 (ESP32, 4MB)", r.boardModel)
         assertEquals("ok", r.touch)
         assertFalse(r.isEmpty)
+    }
+
+    @Test
+    fun `the cyd status link line does not invent a second chip`() {
+        val r = Esp32Console.parse(status)
+        val cyd = UsbBoards.Board(1, 0, 0, "CYD", BoardFamily.CYD, reading = r)
+        assertFalse(cyd.hasPeerChip)
+        assertNull(cyd.peerLink)
+        val sensor = UsbBoards.Board(2, 0, 0, "SignalSensor", BoardFamily.SIGNALSENSOR, reading = r)
+        assertTrue(sensor.hasPeerChip)
+        assertEquals("off", sensor.peerLink)
     }
 
     @Test
