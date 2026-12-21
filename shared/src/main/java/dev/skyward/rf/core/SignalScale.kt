@@ -3,9 +3,9 @@ package dev.skyward.rf.core
 /**
  * The wardrive colour language.
  *
- * Path segments and RF dots are painted on a 5-bin red -> green scale ordered by the
- * strongest signal logged at that fix (weak = red, strong = green), using the classic
- * RdYlGn 5-class palette so the two ends stay distinguishable in sunlight.
+ * Path segments and RF dots are painted on a 5-bin blue scale ordered by the
+ * strongest signal logged at that fix (weak = light blue, strong = dark blue), so the two
+ * ends stay distinguishable in sunlight.
  *
  * Entities that were captured during a logging session (satellites, aircraft, drones,
  * mesh nodes) are painted in [loggedColor] instead of their layer colour, so "logged"
@@ -15,11 +15,11 @@ object SignalScale {
 
     /** Weak -> strong. */
     val binArgb: IntArray = intArrayOf(
-        0xFFD73027.toInt(), // very weak   (red)
-        0xFFF46D43.toInt(), // weak        (orange)
-        0xFFFDAE61.toInt(), // fair        (amber)
-        0xFFA6D96A.toInt(), // strong      (yellow-green)
-        0xFF1A9850.toInt(), // very strong (green)
+        0xFFBAE6FD.toInt(), // very weak   (light blue)
+        0xFF7DD3FC.toInt(), // weak        (sky blue)
+        0xFF38BDF8.toInt(), // fair        (blue)
+        0xFF0284C7.toInt(), // strong      (deep blue)
+        0xFF0C4A6E.toInt(), // very strong (dark blue)
     )
 
     val binLabels = arrayOf("Very weak", "Weak", "Fair", "Strong", "Very strong")

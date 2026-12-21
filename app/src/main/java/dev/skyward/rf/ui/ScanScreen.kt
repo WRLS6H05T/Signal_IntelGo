@@ -278,8 +278,8 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (live) "Red = weak signal, green = strong. Bars count radios heard now."
-                    else "Red = weak signal logged, green = strong. Bars count fixes per bin.",
+                    if (live) "Light blue = weak signal, dark blue = strong. Bars count radios heard now."
+                    else "Light blue = weak signal logged, dark blue = strong. Bars count fixes per bin.",
                     color = Sky.textDim,
                     fontSize = 10.sp,
                 )
@@ -309,7 +309,7 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rf.all.take(10).forEach { o -> ObservationRow(o) }
+                        rf.all.forEach { o -> ObservationRow(o) }
                     }
                 }
                 Spacer(Modifier.height(6.dp))

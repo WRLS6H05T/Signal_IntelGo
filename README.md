@@ -26,7 +26,7 @@ A native Android app for live airspace + RF awareness, built around a **Wi-Fi / 
 One screen shows what is above you: **satellites** (SGP4), **aircraft** (ADS-B), **drones**
 (ASTM F3411 Remote ID over BLE) and **mesh nodes** (Meshtastic, plus **MeshCore** repeaters
 from WADAMESH firmware and the MQTT observer bridges). The recorder logs
-**Wi-Fi and BLE** as you drive, and the driven path is painted on a **5-colour red → green
+**Wi-Fi and BLE** as you drive, and the driven path is painted on a **5-colour light blue → dark blue
 scale** by how strong the best signal was at each fix.
 
 ## Contents
@@ -96,17 +96,17 @@ Two colours systems, deliberately separate:
 
 | Bin | Colour | Typical RSSI |
 | --- | --- | --- |
-| Very weak | `#D73027` red | < −85 dBm |
-| Weak | `#F46D43` orange | −85…−75 |
-| Fair | `#FDAE61` amber | −75…−65 |
-| Strong | `#A6D96A` yellow-green | −65…−55 |
-| Very strong | `#1A9850` green | > −55 dBm |
+| Very weak | `#BAE6FD` light blue | < −85 dBm |
+| Weak | `#7DD3FC` sky blue | −85…−75 |
+| Fair | `#38BDF8` blue | −75…−65 |
+| Strong | `#0284C7` deep blue | −65…−55 |
+| Very strong | `#0C4A6E` dark blue | > −55 dBm |
 
 Each GPS fix takes the **strongest single** Wi-Fi/BLE signal heard in the last 15 s and
 maps it to 0–100 (`(dBm + 95) / 55 × 100`). Segments between fixes are drawn in the bin of
-the destination fix, so the path reads red where coverage was poor and green where it was hot.
-The scale is RdYlGn 5-class — the same palette used on wardriving maps, so it stays legible
-in daylight. Adjacent fixes are also drawn as dots at street zoom.
+the destination fix, so the path reads light blue where coverage was poor and dark blue where it
+was hot. The scale is a 5-class blue ramp, so it stays legible in daylight. Adjacent fixes are
+also drawn as dots at street zoom.
 
 **2. Logged entities — violet (`#C084FC`)**
 
@@ -350,9 +350,9 @@ Android APK, and so the F-Droid listing, links none of it.
 | **SENSORS** | every serial port on the machine; `LINK` opens one at 115200 and keeps it open, so a board that re-enumerates does not lose its banner. The chip, firmware and family are read from the console text only, so a C3 and a C5 are never confused |
 | **SCAN** | the board's assignment, as the same plan strings the app writes (`WI-FI 2.4`, `WI-FI 2.4+5`, `BLE`, `WI-FI 2.4+5 + BLE`); 5 GHz is offered only when the banner named a C5 |
 | **CONSOLE** | the live transcript, a verb box and the firmware's own quick verbs (`help`, `status`, `scanap`, `blescan`, `gps`, `reboot`) |
-| **TELEMETRY** | every reply parsed by the app's parser: fix, satellites, HDOP, position, altitude, and the AP and BLE tables sorted by signal on the app's red -> green scale. The **5 GHZ** count is the proof the C5's second pass ran: no single-band radio prints a 5 GHz network |
+| **TELEMETRY** | every reply parsed by the app's parser: fix, satellites, HDOP, position, altitude, and the AP and BLE tables sorted by signal on the app's light blue -> dark blue scale. The **5 GHZ** count is the proof the C5's second pass ran: no single-band radio prints a 5 GHz network |
 | **SESSION** | records every sighting with the board it came from and the fix that board had, then exports CSV or JSON through a native save dialog |
-| **MAP** | the globe, the INTEL table over it, and a phone drive drawn as one dot per fix on the app's red -> green scale. Drag to spin, `+`/`−` to size it, `◎` to reset |
+| **MAP** | the globe, the INTEL table over it, and a phone drive drawn as one dot per fix on the app's light blue -> dark blue scale. Drag to spin, `+`/`−` to size it, `◎` to reset |
 | **LOG** | the phone's drives above every recorded sighting, newest first, each with `SHOW ON MAP`; the per-session counts and the same CSV/JSON exports |
 | **SETUP** | the observer (a board's own fix, or a position typed in - the desk has no receiver of its own), the six CelesTrak groups, the two feed statuses, the link to the phone and its drives, and the cable import |
 
@@ -490,7 +490,7 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
   - SGP4 (Orekit) + TEME→WGS-84 matches `satellite.js` reference positions within 0.05° / 5 km at TLE epoch, +10 min, +45 min.
   - GMST matches the reference implementation; geodetic round-trip; overhead look-angle.
   - Remote ID single message, message pack, service-data extraction, garbage rejection.
-  - 5-bin scale boundaries, red-at-weak / green-at-strong, dBm mapping, peak-vs-mean, GeoJSON/CSV contents.
+  - 5-bin scale boundaries, light-blue-at-weak / dark-blue-at-strong, dBm mapping, peak-vs-mean, GeoJSON/CSV contents.
   - Wired ESP32 boards: USB id/transport classification for GhostESP, ESP32 Marauder and Biscuit, and the
     console parser - NMEA GGA/RMC with hemisphere signs, labelled lat/lon/sats/HDOP/fix, sweep counts, a
     silent console staying unknown instead of zero, and merge across polls.
@@ -1150,7 +1150,7 @@ own PEER card counts up is the third hop being starved.
 
 `SHOW ON MAP`, in the Log tab or in Setup's drives list, switches to the map, fits the camera to
 the drive and draws it the way the handset draws it: one dot per fix on the app's five-bin
-red -> green scale (weak to strong, `SignalScale` in `:shared`), nothing painted between the dots,
+light blue -> dark blue scale (weak to strong, `SignalScale` in `:shared`), nothing painted between the dots,
 and a small ring of dots around each fix for the radios heard there, coloured by their own dBm.
 A 715-fix drive is 715 dots; past 900 the track is sampled evenly, as the phone samples it, and
 the skipped dots sit under the kept ones. The camera fit inverts the map's own world scale against

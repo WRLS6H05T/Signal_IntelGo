@@ -284,7 +284,7 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("Hide weak dots", color = Sky.text, fontSize = 13.sp)
-                                    Text("Only plot entities above the red bin", color = Sky.textDim, fontSize = 10.sp)
+                                    Text("Only plot entities above the light blue bin", color = Sky.textDim, fontSize = 10.sp)
                                 }
                                 Switch(
                                     checked = settings.dropWeakDots,

@@ -162,11 +162,6 @@ data class MapHit(
 /** How many dots a drive gets before it is sampled, matching the phone's budget. */
 private const val DRIVE_DOT_BUDGET = 900
 
-/**
- * How many of the boards' heard networks get a dot of their own. A sweep can name hundreds, and
- * the cluster sits around a single fix, so past this the dots only paint over each other.
- */
-private const val SIGNAL_DOT_BUDGET = 100
 
 /**
  * A camera move asked for from outside, e.g. showing a drive recorded somewhere else.
@@ -635,7 +630,7 @@ private fun DrawScope.drawMap(
     }
 
     // ---- a drive from the phone, drawn the way the phone draws it ----
-    // One dot per fix on the five-bin red-to-green scale, weak to strong, with nothing painted
+    // One dot per fix on the five-bin light-blue-to-dark-blue scale, weak to strong, with nothing painted
     // between them: the drive reads as the sweep it was instead of as a line drawn over the map,
     // which is what the handset has always shown. A stride samples a long drive evenly - the
     // skipped dots sit under the kept ones - and the radios heard at a fix sit in a ring around it,
@@ -720,7 +715,7 @@ private fun DrawScope.drawMap(
             // cluster reads as networks, strongest nearest the pin, and each dot stays its own mark.
             val dotR = 1.6.dp.toPx()
             val gap = dotR * 2.0f
-            spots.sortedByDescending { it.rssi }.take(SIGNAL_DOT_BUDGET).forEachIndexed { index, spot ->
+            spots.sortedByDescending { it.rssi }.forEachIndexed { index, spot ->
                 val step = (index + 1).toDouble()
                 val ring = (gap * Math.sqrt(step)).toFloat()
                 val angle = step * 2.399963

@@ -114,7 +114,7 @@ class ParsersAndScaleTest {
     // ---------------- colour scale ----------------
 
     @Test
-    fun fiveBinsMapScoreToRedThroughGreen() {
+    fun fiveBinsMapScoreToLightBlueThroughDarkBlue() {
         val expected = listOf(0 to 0, 19 to 0, 20 to 1, 39 to 1, 40 to 2, 59 to 2, 60 to 3, 79 to 3, 80 to 4, 100 to 4)
         for ((score, bin) in expected) {
             assertEquals("score $score", bin, SignalScale.binOfScore(score))
@@ -122,15 +122,23 @@ class ParsersAndScaleTest {
         assertEquals(5, SignalScale.binArgb.size)
         assertEquals(5, SignalScale.binArgb.distinct().size)
 
-        // Weakest bin must read red, strongest must read green.
+        // Weakest bin must read light blue, strongest must read dark blue; both are blue-dominant
+        // and the scale gets darker as the signal gets stronger.
+        fun luma(argb: Int): Int =
+            ((argb shr 16) and 0xFF) * 299 + ((argb shr 8) and 0xFF) * 587 + (argb and 0xFF) * 114
+        for (argb in SignalScale.binArgb) {
+            val red = (argb shr 16) and 0xFF
+            val blue = argb and 0xFF
+            assertTrue("every bin should be blue-dominant", blue > red)
+        }
         val weakest = SignalScale.binArgb[0]
         val strongest = SignalScale.binArgb[4]
-        val weakRed = (weakest shr 16) and 0xFF
-        val weakGreen = (weakest shr 8) and 0xFF
-        val strongRed = (strongest shr 16) and 0xFF
-        val strongGreen = (strongest shr 8) and 0xFF
-        assertTrue("weak bin should be red-dominant", weakRed > weakGreen)
-        assertTrue("strong bin should be green-dominant", strongGreen > strongRed)
+        assertTrue("weak bin should be lighter than the strong bin", luma(weakest) > luma(strongest))
+        assertTrue("weak bin should be light blue, not dark", luma(weakest) > 180_000)
+        assertTrue("strong bin should be dark blue, not light", luma(strongest) < 100_000)
+        for (i in 0 until SignalScale.binArgb.size - 1) {
+            assertTrue("bins should darken as signal grows", luma(SignalScale.binArgb[i]) > luma(SignalScale.binArgb[i + 1]))
+        }
 
         assertEquals(SignalScale.binArgb[4], SignalScale.colorOfScore(100))
         assertEquals(SignalScale.binArgb[0], SignalScale.colorOfScore(0))

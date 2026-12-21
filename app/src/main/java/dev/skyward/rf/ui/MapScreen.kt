@@ -1180,7 +1180,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val colorCache = remember { java.util.concurrent.ConcurrentHashMap<String, Color>() }
     val signalDots by produceState(initialValue = emptyList<SignalDot>(), loggedSignals) {
         value = withContext(Dispatchers.Default) {
-            loggedSignals.take(3000).mapNotNull { s ->
+            loggedSignals.mapNotNull { s ->
                 val color = colorCache[s.color] ?: runCatching {
                     Color(android.graphics.Color.parseColor(s.color))
                 }.getOrNull()?.also { colorCache[s.color] = it } ?: return@mapNotNull null
@@ -1211,7 +1211,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             markers = markers,
             world = worldRings,
             path = if (settings.offlineMode) emptyList() else path,
-            signals = if (showSignals && !settings.offlineMode) signalDots else emptyList(),
+            signals = if (showSignals) signalDots else emptyList(),
             self = observer,
             accuracyM = null,
             selectedKey = selected?.key,
@@ -2960,7 +2960,7 @@ private fun TacticalMap(
             val pa = ProjectedSink()
             val pb = ProjectedSink()
 
-            // ---- wardrive path: dots only, 5-bin red -> green, weak to strong ----
+            // ---- wardrive path: dots only, 5-bin light blue -> dark blue, weak to strong ----
             // The segments used to be painted as a continuous line. A line that wide covers the
             // network dots along it and eats the taps meant for them, so the drive is shown as
             // its own points instead: each fix is a dot, and nothing is painted between them.
@@ -2987,11 +2987,9 @@ private fun TacticalMap(
             // Flat map only: on the ball a dot per network would be indistinguishable from
             // the logged-entity halos, and the sphere is for the sky, not the streets.
             if (signals.isNotEmpty() && !globeMode) {
-                // The same budget as the track, except while a dot is selected: its ring has
-                // to be drawn on the dot that was actually tapped.
-                val signalStep =
-                    if (selectedSignalKey != null) 1 else drawStride(signals.size, DotBudget)
-                for (si in signals.indices step signalStep) {
+                // Every signal gets its own dot: none is sampled away, so the map shows all
+                // the networks and devices the log holds.
+                for (si in signals.indices) {
                     val s = signals[si]
                     vp.surfaceInto(s.lat, s.lon, pb)
                     if (pb.x < -20f || pb.y < -20f ||

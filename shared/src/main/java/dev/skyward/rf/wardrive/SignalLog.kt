@@ -56,7 +56,6 @@ class SignalLog(private val store: FileStore) {
 
     companion object {
         private const val FILE = "signals_v1.json"
-        private const val MAX = 5_000
     }
 
     private val lock = Any()
@@ -122,11 +121,6 @@ class SignalLog(private val store: FileStore) {
                     companyId = if (o.companyId != 0) o.companyId else previous?.companyId ?: 0,
                     serviceUuids = o.serviceUuids.ifEmpty { previous?.serviceUuids.orEmpty() },
                 )
-            }
-            while (table.size > MAX) {
-                val oldest = table.keys.firstOrNull() ?: break
-                table.remove(oldest)
-                changed = true
             }
             // A sweep that found nothing stronger changes nothing. Publishing anyway copied the
             // whole table - up to 5,000 rows - and recomposed the map and its signal dots for

@@ -310,7 +310,7 @@ class WardriveEngine(
         sb.append(",\"km\":").append(String.format(Locale.US, "%.3f", session.km))
         sb.append(",\"wifi\":").append(session.wifiAps)
         sb.append(",\"ble\":").append(session.bleDevices)
-        sb.append(",\"scale\":\"5-bin RdYlGn weak(red)->strong(green)\"")
+        sb.append(",\"scale\":\"5-bin blue weak(light)->strong(dark)\"")
         sb.append("},\"features\":[")
         if (session.points.size > 1) {
             sb.append("{\"type\":\"Feature\",\"properties\":{\"kind\":\"track\"},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[")

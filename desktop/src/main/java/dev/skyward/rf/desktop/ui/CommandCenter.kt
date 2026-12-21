@@ -1954,7 +1954,7 @@ private fun SetupPane(
         SettingSwitch("Offline mode", "element sets and tiles already downloaded", cfg.offlineMode) { on ->
             settings.update { it.copy(offlineMode = on) }
         }
-        SettingSwitch("Hide weak dots", "only plot entities above the red bin", cfg.dropWeakDots) { on ->
+        SettingSwitch("Hide weak dots", "only plot entities above the light blue bin", cfg.dropWeakDots) { on ->
             settings.update { it.copy(dropWeakDots = on) }
         }
         Spacer(Modifier.height(10.dp))
