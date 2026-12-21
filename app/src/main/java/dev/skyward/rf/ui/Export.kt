@@ -21,6 +21,12 @@ fun shareBytes(context: Context, fileName: String, mime: String, bytes: ByteArra
     share(context, file, fileName, mime)
 }
 
+/** Hands a file that already lives in the app's shared folder to the system share sheet. */
+fun shareStoredFile(context: Context, path: String, fileName: String, mime: String = mimeForName(fileName)) {
+    val file = File(path)
+    if (file.isFile) share(context, file, fileName, mime)
+}
+
 /** Best effort from the extension; the share sheet cares more about the stream than the type. */
 fun mimeForName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
     "png" -> "image/png"

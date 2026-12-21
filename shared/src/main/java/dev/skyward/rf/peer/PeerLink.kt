@@ -49,6 +49,9 @@ class PeerLink(val address: String, val central: Boolean) {
     var busy: Boolean = false
 
     @Volatile
+    var lastPartAt: Long = 0L
+
+    @Volatile
     var lastQueuedAt: Long = 0L
 
     /**
@@ -74,8 +77,14 @@ class PeerLink(val address: String, val central: Boolean) {
     var sent: Int = 0
 
     private val queue = ArrayDeque<ByteArray>()
+    private val fileParts = ArrayDeque<PeerProtocol.FilePart>()
+    private var transferInfo: PeerProtocol.FileInfo? = null
+    private var headerQueued = false
     private val frames = AtomicInteger(0)
     private val lock = Any()
+
+    /** One file transfer on this link, as the card prints it. */
+    data class Progress(val name: String, val done: Int, val total: Int, val size: Long)
 
     /**
      * Reassembly for the frames arriving on this link.
@@ -96,6 +105,59 @@ class PeerLink(val address: String, val central: Boolean) {
     fun isEmpty(): Boolean = synchronized(lock) { queue.isEmpty() }
 
     fun idle(): Boolean = synchronized(lock) { queue.isEmpty() }
+
+    /** Whether a file is waiting or still moving on this link. */
+    fun hasTransfer(): Boolean = synchronized(lock) { transferInfo != null }
+
+    /** Starts [parts] under [info]; false when another transfer is already under way. */
+    fun startTransfer(info: PeerProtocol.FileInfo, parts: List<PeerProtocol.FilePart>): Boolean {
+        if (parts.isEmpty()) return false
+        synchronized(lock) {
+            if (transferInfo != null) return false
+            transferInfo = info
+            headerQueued = false
+            fileParts.clear()
+            fileParts.addAll(parts)
+            return true
+        }
+    }
+
+    /** The header to send once, or null while it has already been queued. */
+    fun nextHeader(): PeerProtocol.FileInfo? = synchronized(lock) {
+        val info = transferInfo ?: return null
+        if (headerQueued) return null
+        headerQueued = true
+        info
+    }
+
+    fun peekPart(): PeerProtocol.FilePart? = synchronized(lock) { fileParts.firstOrNull() }
+
+    /** Drops the part just queued and ends the transfer when it was the last one. */
+    fun dropPart() {
+        synchronized(lock) {
+            fileParts.removeFirstOrNull()
+            if (fileParts.isEmpty()) {
+                transferInfo = null
+                headerQueued = false
+            }
+        }
+        lastPartAt = System.currentTimeMillis()
+    }
+
+    fun progress(): Progress? = synchronized(lock) {
+        val info = transferInfo ?: return null
+        Progress(info.name, (info.total - fileParts.size).coerceAtLeast(0), info.total, info.size.toLong())
+    }
+
+    fun transferName(): String? = synchronized(lock) { transferInfo?.name }
+
+    fun giveUpTransfer() {
+        synchronized(lock) {
+            transferInfo = null
+            headerQueued = false
+            fileParts.clear()
+        }
+    }
 
     /**
      * Encodes [message] into frames for this link; false when it does not fit [cap].
@@ -135,7 +197,7 @@ class PeerLink(val address: String, val central: Boolean) {
     /** Counts a refused write; true when this link has refused for long enough to be wedged. */
     fun refused(limit: Int): Boolean = synchronized(lock) {
         failStreak++
-        if (failStreak < limit) {
+        if (failStreak < limit || transferInfo != null) {
             false
         } else {
             queue.clear()
@@ -156,6 +218,9 @@ class PeerLink(val address: String, val central: Boolean) {
     fun clear() {
         synchronized(lock) {
             queue.clear()
+            transferInfo = null
+            headerQueued = false
+            fileParts.clear()
             failStreak = 0
         }
     }

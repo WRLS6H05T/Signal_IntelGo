@@ -1,6 +1,7 @@
 package dev.skyward.rf.ui
 
 import android.Manifest
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -56,11 +57,14 @@ import dev.skyward.rf.core.Units
 import dev.skyward.rf.core.VoiceStyles
 import dev.skyward.rf.core.Watcher
 import dev.skyward.rf.meshcore.WadaTransfer
+import dev.skyward.rf.peer.PeerFiles
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.scan.UsbBoards
 import dev.skyward.rf.sky.AircraftSource
 import dev.skyward.rf.ui.theme.Sky
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,6 +92,49 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
             c.settingsStore.update { it.copy(voiceEnabled = true) }
         } else {
             micNote = "Microphone permission is needed for voice."
+        }
+    }
+
+    // A file is read through Android's own picker, never by walking the phone's storage: the
+    // link only ever gets the one file a person chose. 512 KB is the transfer limit.
+    var filePickerNote by remember { mutableStateOf<String?>(null) }
+    val fileScope = rememberCoroutineScope()
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        fileScope.launch {
+            val resolver = context.contentResolver
+            val name = runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "shared-file.bin"
+            val mime = resolver.getType(uri) ?: mimeForName(name)
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    resolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8_192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > PeerFiles.MAX_BYTES) break
+                        }
+                        out.toByteArray()
+                    }
+                }.getOrNull()
+            }
+            if (bytes == null) {
+                filePickerNote = "Could not read that file."
+            } else {
+                filePickerNote = null
+                c.peer.shareFile(name, mime, bytes)
+            }
         }
     }
 
@@ -1004,8 +1051,8 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                             Spacer(Modifier.height(10.dp))
                             Text("SHARING WITH", style = SkywardThemeLabel(), color = Sky.textDim)
                             Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ShareChip("MY OWN DEVICES", PeerProtocol.SHARE_OWN, settings) { c.settingsStore.update(it) }
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ShareChip("MY OWN DEVICES", PeerProtocol.SHARE_OWN, settings) { c.settingsStore.update(it) }
                                 ShareChip("A FRIEND", PeerProtocol.SHARE_FRIEND, settings) { c.settingsStore.update(it) }
                             }
                             Spacer(Modifier.height(4.dp))
@@ -1013,11 +1060,11 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                 if (settings.peerShareMode == PeerProtocol.SHARE_FRIEND) {
                                     "A friend's phone on the same setting shares radios, the fix, board " +
                                         "intel and the entity table. Whether a drive is recording stays " +
-                                        "private. Drives go by USB cable, not this link."
+                                        "private. A file you send with SEND FILE goes over this link."
                                 } else {
                                     "A second device of yours on the same setting shares radios, the fix, " +
-                                        "board intel, recording status and the entity table. Drives go by " +
-                                        "USB cable, not this link."
+                                        "board intel, recording status and the entity table. A file you send " +
+                                        "with SEND FILE goes over this link; drives still go by USB cable too."
                                 },
                                 color = Sky.textDim,
                                 fontSize = 10.sp,
@@ -1067,6 +1114,46 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                     color = Sky.cyan,
                                     fontSize = 10.sp,
                                 )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SmallAction(
+                                        "SEND FILE",
+                                        color = if (peer.connected) Sky.cyan else Sky.textDim,
+                                    ) {
+                                        filePickerNote = null
+                                        if (peer.connected) {
+                                            filePicker.launch(arrayOf("*/*"))
+                                        } else {
+                                            filePickerNote = "Link another device first."
+                                        }
+                                    }
+                                    peer.receivedFiles.firstOrNull()?.let { received ->
+                                        SmallAction("SHARE RECEIVED", Sky.mesh) {
+                                            shareStoredFile(context, received.path, received.name, received.mime)
+                                        }
+                                    }
+                                }
+                                val fileDetail = filePickerNote ?: peer.file?.detail
+                                if (!fileDetail.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        fileDetail,
+                                        color = if (peer.file?.failed == true) Sky.danger else Sky.cyan,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                peer.receivedFiles.firstOrNull()?.let { received ->
+                                    Text(
+                                        "Received " + received.name + " from " +
+                                            received.from.ifBlank { "the other device" } + " · " +
+                                            received.size + " bytes · saved in Android/data/dev.skyward.rf/files/shared",
+                                        color = Sky.textDim,
+                                        fontSize = 10.sp,
+                                    )
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     "Bluetooth must be on for both phones, and the link is peer to peer - nothing leaves the two devices.",

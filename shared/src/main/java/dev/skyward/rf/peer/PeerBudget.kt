@@ -13,7 +13,7 @@ package dev.skyward.rf.peer
  */
 object PeerBudget {
 
-    /** The most any message may be, whatever the pipe: a table, not a file transfer. */
+    /** The most any snapshot may be, whatever the pipe: a sweep, not a file transfer. */
     const val CAP = 4_800
 
     /**

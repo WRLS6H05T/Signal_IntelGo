@@ -12,11 +12,10 @@ import kotlinx.serialization.json.Json
  * entities it has logged - so your own two devices, or two friends' phones, end up holding the
  * same intel without either of them being in charge.
  *
- * Recorded drives are files, not observations, and do not cross this link. They used to: a list of
- * names, a request for one and a run of slices, all fitted to a twenty-byte pipe, which is a
- * transfer that works only while both apps are open and eats the wire the live sweeps use. A drive
- * goes over a cable instead - the same folder the desk already reads - so what is left here is
- * live data.
+ * A file crosses the link only when a person chooses one (see [KIND_FILE]). It is compressed when
+ * that helps, split into parts sized to that link, checked by size and SHA-256, and confirmed by
+ * the receiver. Snapshots pause while a file is in flight, so a big transfer does not starve the
+ * live sweep or silently corrupt a file.
  *
  * Data only, deliberately: nothing here asks the other end to do anything. There is no command
  * kind, no recording control and no screen role, because a shared observation is not an
@@ -32,14 +31,16 @@ import kotlinx.serialization.json.Json
 object PeerProtocol {
 
     /**
-     * Bumped when the link stops being what the old one was. Version 4 is the one without the
-     * drive transfer: the list of drives, the request for one, its slices and the refusal are
-     * gone, so a build that still offers or asks for a drive is refused rather than linked into
-     * half a feature - it would wait out its own clock for an answer nothing here sends.
+     * Bumped when the link stops being what the old one was. Version 5 adds the file transfer -
+     * a header, its parts and an acknowledgement - so a build that still speaks version 4 is
+     * refused rather than half-linked into a transfer it cannot finish.
      */
-    const val VERSION = 4
+    const val VERSION = 5
 
     const val KIND_SKY = "sky"
+
+    /** Messages carrying a file: its header, its parts and the receiver's acknowledgement. */
+    const val KIND_FILE = "file"
 
     /** Whose phone is on the other end: a second device of yours, or one a friend is holding. */
     const val SHARE_OWN = "own"
@@ -72,6 +73,26 @@ object PeerProtocol {
     ) {
         val key: String get() = "$layer:$id"
     }
+
+    /** The header of one file on its way over: what it is, how big, its checksum and part count. */
+    @Serializable
+    data class FileInfo(
+        val id: String,
+        val name: String,
+        val mime: String = "application/octet-stream",
+        val size: Int,
+        val sha256: String,
+        val total: Int,
+        val gzip: Boolean = false,
+    )
+
+    /** One base64 slice of a file; [idx] runs 0 until [FileInfo.total] - 1. */
+    @Serializable
+    data class FilePart(val id: String, val idx: Int, val data: String)
+
+    /** The receiver's answer once a file has been saved or refused. */
+    @Serializable
+    data class FileAck(val id: String, val ok: Boolean, val why: String = "")
 
     @Serializable
     data class Message(
@@ -113,6 +134,10 @@ object PeerProtocol {
         /** Entities this phone has logged; [entityTotal] is the table it was sampled from. */
         val entities: List<Entity> = emptyList(),
         val entityTotal: Int = 0,
+        /** A file's header, one of its parts, or the receiver's answer; at most one is set. */
+        val fileInfo: FileInfo? = null,
+        val filePart: FilePart? = null,
+        val fileAck: FileAck? = null,
     )
 
     private val json = Json {

@@ -628,6 +628,16 @@ private fun MapPane(
                             fontSize = 9.sp,
                             fontFamily = Desk.mono,
                         )
+                        if (peerState.fileNote.isNotBlank()) {
+                            Text(
+                                peerState.fileNote,
+                                color = Desk.accent,
+                                fontSize = 9.sp,
+                                fontFamily = Desk.mono,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
