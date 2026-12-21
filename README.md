@@ -148,6 +148,15 @@ connection, so each band button opens the operator's page already tuned with Kiw
 that stops at 10 MHz is never offered 15 m. Audio, waterfall and time limits belong to whoever
 owns the receiver; this app only points you at it.
 
+**Live cyber attacks** are the third layer no radio hears. The `CYBER` row in INTEL reads the
+public event stream behind Check Point's threat map (https://threatmap.checkpoint.com/): each
+attack names a source place and a target place, and the app draws a red-pink arc shooting along
+the great-circle path between them, lifting over the globe and fading after about four seconds.
+The stream is keyless and opens only while the `CYBER` row is on and the app is online; switching
+it off or going offline closes the connection and clears the arcs. The endpoint is not a
+documented product API and its terms are not published, so treat this layer as personal,
+non-commercial use and check Check Point's terms before redistributing the data.
+
 ---
 
 ## Zoom behaviour
@@ -221,6 +230,7 @@ The continent outline is Natural Earth 110m land, simplified to 0.01° and bundl
 | MeshCore | WADAMESH companion radio over Wi-Fi (TCP 5000), observer MQTT bridge (`meshcore/{IATA}/{device}/packets`), and public CoreScope node lists | Off by default, own switch and address in Setup. The direct link reads the radio's contact list (repeaters, room servers, sensors, chat nodes) and its own position. The observer bridge decodes node adverts from hex packets: role and advertised position. Only adverts are decoded — nothing is decrypted and app traffic is ignored. |
 | Wi-Fi | `WifiManager` scan table | BSSID/SSID/RSSI/channel/security. |
 | BLE | `BluetoothLeScanner` (low latency) | Address/name/RSSI, plus Remote ID payloads. |
+| Cyber attacks | Check Point threat map public event stream (`threatmap-api.checkpoint.com`) | Server-sent stream of `attack` records with source and destination latitude/longitude, keyless. Kept four seconds for the shooting-arc animation; 80 attacks at most. Public endpoint, not a documented API: personal, non-commercial use. |
 
 **WADAMESH direct radio link.** WADAMESH runs the MeshCore companion protocol on Wi-Fi
 port 5000. Setup -> Mesh -> *WADAMESH radio (MeshCore)* takes the address shown on the
@@ -346,7 +356,7 @@ Android APK, and so the F-Droid listing, links none of it.
 
 | Panel | What it does |
 | --- | --- |
-| **INTEL** | the layer switches, opened from the header over the rail: `SAT`, `AIR`, `UAV`, `MESH`, `ESP`, `WIFI`, `BLE`, live and logged counts, the feed's own status line, and the globe spin |
+| **INTEL** | the layer switches, opened from the header over the rail: `SAT`, `CYBER`, `AIR`, `UAV`, `MESH`, `ESP`, `WIFI`, `BLE`, live and logged counts, the feed's own status line, and the globe spin |
 | **SENSORS** | every serial port on the machine; `LINK` opens one at 115200 and keeps it open, so a board that re-enumerates does not lose its banner. The chip, firmware and family are read from the console text only, so a C3 and a C5 are never confused |
 | **SCAN** | the board's assignment, as the same plan strings the app writes (`WI-FI 2.4`, `WI-FI 2.4+5`, `BLE`, `WI-FI 2.4+5 + BLE`); 5 GHz is offered only when the banner named a C5 |
 | **CONSOLE** | the live transcript, a verb box and the firmware's own quick verbs (`help`, `status`, `scanap`, `blescan`, `gps`, `reboot`) |

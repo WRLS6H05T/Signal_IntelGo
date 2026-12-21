@@ -76,6 +76,7 @@ import dev.skyward.rf.Container
 import dev.skyward.rf.core.AircraftView
 import dev.skyward.rf.core.CameraKind
 import dev.skyward.rf.core.CameraView
+import dev.skyward.rf.core.CyberAttackView
 import dev.skyward.rf.core.CellView
 import dev.skyward.rf.core.CrashLog
 import dev.skyward.rf.core.KiwiSdrView
@@ -108,6 +109,8 @@ import dev.skyward.rf.core.WatchView
 import dev.skyward.rf.net.IssCrew
 import dev.skyward.rf.net.compassPoint
 import dev.skyward.rf.sky.AirspaceEngine
+import dev.skyward.rf.sky.CyberThreatSource
+import dev.skyward.rf.sky.greatCirclePoint
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.sdr.SdrCapture
 import dev.skyward.rf.sky.KiwiSource
@@ -123,6 +126,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.sin
 import kotlin.math.sqrt
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -459,6 +463,9 @@ private fun markerColor(m: MapMarker, entityRing: Color = Sky.logged): Color = w
         TrafficKind.ROAD_CLOSED -> Sky.warn
         TrafficKind.CONSTRUCTION -> Sky.traffic
     }
+    // Live cyber attacks are arcs drawn on their own, but a marker ever made in this layer
+    // wears the same hot colour.
+    m.layer == Layer.CYBER -> Sky.cyber
     m.layer == Layer.WATCH -> when (m.watch) {
         WatchKind.FLOCK -> Sky.watchFlock
         WatchKind.AXON -> Sky.watchAxon
@@ -1074,6 +1081,8 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     val showWrecks = Layer.WRECK in layers
     val showMedic = Layer.MEDIC in layers
     val showTraffic = Layer.TRAFFIC in layers
+    // Live cyber attacks from Check Point's public threat map feed: arcs across the globe.
+    val showCyber = Layer.CYBER in layers
     // Boards are status, not a layer: they no longer have a switch in the INTEL box.
     val showEsp32 = true
     var showPath by remember { mutableStateOf(true) }
@@ -1212,6 +1221,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             world = worldRings,
             path = if (settings.offlineMode) emptyList() else path,
             signals = if (showSignals) signalDots else emptyList(),
+            cyberAttacks = if (showCyber) sky.cyber else emptyList(),
             self = observer,
             accuracyM = null,
             selectedKey = selected?.key,
@@ -1706,6 +1716,11 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
                 IntelPairHeader()
                 IntelPairRow("SAT", sky.sats.size, sky.loggedSats, showSats) {
                     c.setLayer(Layer.SATELLITE, !showSats)
+                }
+                // Live cyber attacks: none is caught or logged here, so the LOGGED column is a
+                // dash like CAM, KIWI and the dispatch rows.
+                IntelPairRow("CYBER", sky.cyber.size, null, showCyber) {
+                    c.setLayer(Layer.CYBER, !showCyber)
                 }
                 IntelPairRow("AIR", sky.aircraft.size, sky.loggedAircraft, showAir) {
                     c.setLayer(Layer.AIRCRAFT, !showAir)
@@ -2571,6 +2586,8 @@ private fun TacticalMap(
     world: Array<FloatArray>,
     path: List<WardrivePoint>,
     signals: List<SignalDot>,
+    /** Live cyber attacks: each is an arc shooting from its source to its target. */
+    cyberAttacks: List<CyberAttackView> = emptyList(),
     self: LatLon?,
     accuracyM: Float?,
     selectedKey: String?,
@@ -2639,7 +2656,7 @@ private fun TacticalMap(
     }
     // Aircraft and satellites move every frame from their last reported fix. The clock is
     // read only in the draw phase, so it repaints the Canvas without recomposing the screen.
-    val hasMoving = markers.any {
+    val hasMoving = cyberAttacks.isNotEmpty() || markers.any {
         (it.layer == Layer.AIRCRAFT && it.seenAtMs > 0L) || it.satFix != null
     }
     var airClockMs by remember { mutableStateOf(0L) }
@@ -3030,6 +3047,86 @@ private fun TacticalMap(
                 }
             }
 
+            // ---- cyber attacks: live arcs shooting from source to target ----
+            if (cyberAttacks.isNotEmpty()) {
+                val now = airNow
+                val steps = 24
+                for (a in cyberAttacks) {
+                    val life = (now - a.at).toFloat() / CyberThreatSource.TTL_MS.toFloat()
+                    if (!life.isFinite() || life < 0f || life > 1f) continue
+                    val fade = (1f - life).coerceIn(0f, 1f)
+                    // The head reaches the target in the first part of the event's life, then
+                    // the trail and impact ring fade out.
+                    val head = (life / 0.55f).coerceIn(0f, 1f)
+                    val tail = (head - 0.30f).coerceAtLeast(0f)
+                    fun project(u: Double, sink: ProjectedSink): Boolean {
+                        val (lat, lon) = greatCirclePoint(a.srcLat, a.srcLon, a.dstLat, a.dstLon, u)
+                        // Lift the middle of the arc like a ballistic shot over the planet.
+                        val altM = 900_000.0 * sin(Math.PI * u)
+                        vp.elevatedInto(lat, lon, altM, sink)
+                        return !cull || sink.front > 0.02f
+                    }
+                    val arc = Path()
+                    var started = false
+                    for (i in 0..steps) {
+                        val u = i.toDouble() / steps
+                        if (!project(u, pa) || pa.x < -120f || pa.y < -120f ||
+                            pa.x > size.width + 120f || pa.y > size.height + 120f
+                        ) {
+                            started = false
+                            continue
+                        }
+                        if (started) arc.lineTo(pa.x, pa.y) else { arc.moveTo(pa.x, pa.y); started = true }
+                    }
+                    drawPath(
+                        path = arc,
+                        color = Sky.cyber.copy(alpha = 0.26f * fade),
+                        style = Stroke(width = 1.3f * density),
+                    )
+                    val trail = Path()
+                    var trailStarted = false
+                    var hx = 0f
+                    var hy = 0f
+                    var headVisible = false
+                    val tSteps = 14
+                    for (i in 0..tSteps) {
+                        val u = (tail + (head - tail) * i / tSteps).toDouble()
+                        val visible = project(u, pb) && pb.x > -120f && pb.y > -120f &&
+                            pb.x < size.width + 120f && pb.y < size.height + 120f
+                        if (visible) {
+                            if (trailStarted) trail.lineTo(pb.x, pb.y) else { trail.moveTo(pb.x, pb.y); trailStarted = true }
+                            if (i == tSteps) { hx = pb.x; hy = pb.y; headVisible = true }
+                        } else {
+                            trailStarted = false
+                        }
+                    }
+                    if (trailStarted) {
+                        drawPath(
+                            path = trail,
+                            color = Sky.cyber.copy(alpha = 0.9f * fade),
+                            style = Stroke(width = 2.2f * density),
+                        )
+                    }
+                    if (headVisible) {
+                        drawCircle(color = Sky.cyber.copy(alpha = 0.25f * fade), radius = 7f * density, center = Offset(hx, hy))
+                        drawCircle(color = Sky.cyber.copy(alpha = 0.95f * fade), radius = 2.6f * density, center = Offset(hx, hy))
+                    }
+                    if (head >= 1f) {
+                        val hit = vp.elevated(a.dstLat, a.dstLon, 0.0)
+                        if (!cull || hit.front > 0.02f) {
+                            val p = Offset(hit.x, hit.y)
+                            drawCircle(
+                                color = Sky.cyber.copy(alpha = 0.7f * fade),
+                                radius = (4f + 6f * life) * density,
+                                center = p,
+                                style = ringStroke,
+                            )
+                            drawCircle(color = Sky.cyber.copy(alpha = 0.9f * fade), radius = 2f * density, center = p)
+                        }
+                    }
+                }
+            }
+
             // ---- entities: lifted off the globe by their own altitude ----
             for (m in markers) {
                 // Aircraft belong to the flat map. They are the densest layer by far, and on the
@@ -3199,6 +3296,8 @@ private fun TacticalMap(
                             WatchKind.POLICE_RADIO -> drawRadioIcon(p, r, color)
                             else -> drawCameraIcon(p, r, color)
                         }
+                        // Cyber attacks are drawn as live arcs, not as markers.
+                        Layer.CYBER -> Unit
                     }
                 } catch (t: Throwable) {
                     if (glyphFaults.add(m.layer.name)) CrashLog.recordQuiet(appContext, "map-glyph", t)

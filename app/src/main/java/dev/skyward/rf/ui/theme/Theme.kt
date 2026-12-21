@@ -28,6 +28,9 @@ object Sky {
     val warn = Color(0xFFFB923C)
     val danger = Color(0xFFF87171)
 
+    /** Live cyber attacks: hot red-pink so the arcs stand apart from satellites and aircraft. */
+    val cyber = Color(0xFFF43F5E)
+
     /** Surveillance watch: one colour per family, so a hit names itself before it is tapped. */
     val watchFlock = Color(0xFFFB7185)
     val watchAxon = Color(0xFF60A5FA)

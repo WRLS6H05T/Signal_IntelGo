@@ -182,6 +182,8 @@ class Container(context: Context) {
      */
     val incidents = IncidentSource(http) { settingsStore.current.tomtomKey }
     val mesh = MeshSource { settingsStore.current }
+    /** Live cyber attacks from Check Point's public threat map feed. */
+    val cyberSource = dev.skyward.rf.sky.CyberThreatSource(http)
     val esp32Usb = UsbBoards(appContext)
     val esp32 = Esp32Source({ settingsStore.current }, esp32Usb)
 
@@ -340,6 +342,8 @@ class Container(context: Context) {
             // and matter before they are found by radio, so both open switched on.
             add(Layer.WRECK)
             add(Layer.MEDIC)
+            // Live cyber attacks: part of the sky picture like the satellites.
+            add(Layer.CYBER)
             // Traffic is the road rather than a call, and only a provider key fills it: with
             // no key there is nothing to draw there, and a country's roadworks opened over a
             // map meant for the sky is noise. With a key it opens, because the road reports
@@ -399,6 +403,7 @@ class Container(context: Context) {
         cameraSource = cameras,
         kiwiSource = kiwi,
         incidentSource = incidents,
+        cyberSource = cyberSource,
         mesh = mesh,
         esp32 = esp32,
         rf = rf,

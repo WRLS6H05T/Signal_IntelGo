@@ -2,6 +2,7 @@ package dev.skyward.rf.sky
 
 import dev.skyward.rf.core.AircraftView
 import dev.skyward.rf.core.CameraView
+import dev.skyward.rf.core.CyberAttackView
 import dev.skyward.rf.core.CellView
 import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.Esp32Node
@@ -55,6 +56,8 @@ class AirspaceEngine(
     private val kiwiSource: KiwiSource,
     /** Live dispatch calls: wrecks and medical emergencies, read from public CAD feeds. */
     private val incidentSource: IncidentSource,
+    /** Live cyber attacks from Check Point's public threat map feed. */
+    private val cyberSource: CyberThreatSource,
     private val mesh: MeshSource,
     private val esp32: Esp32Source,
     private val rf: RfScanner,
@@ -80,6 +83,8 @@ class AirspaceEngine(
         val kiwi: List<KiwiSdrView> = emptyList(),
         /** Live dispatch calls around the fix: wrecks and medical emergencies. */
         val incidents: List<IncidentView> = emptyList(),
+        /** Live cyber attacks, recent enough for their arcs to still be animating. */
+        val cyber: List<CyberAttackView> = emptyList(),
         val satStatus: FeedStatus = FeedStatus(),
         val acStatus: FeedStatus = FeedStatus(),
         /** The mesh feeds as their clients report them: connection, refusals and message age. */
@@ -88,6 +93,7 @@ class AirspaceEngine(
         val kiwiStatus: FeedStatus = FeedStatus(),
         /** The dispatch feeds as they report themselves: coverage, failure and call count. */
         val incidentStatus: FeedStatus = FeedStatus(),
+        val cyberStatus: FeedStatus = FeedStatus(),
         val tleCount: Int = 0,
         val tleAgeMs: Long = 0L,
         val lastTick: Long = 0L,
@@ -135,6 +141,7 @@ class AirspaceEngine(
     private var aircraftJob: Job? = null
     private var cameraJob: Job? = null
     private var incidentJob: Job? = null
+    private var cyberJob: Job? = null
     private var started = false
 
     /** Whether the satellite layer was being propagated on the previous tick. */
@@ -159,6 +166,7 @@ class AirspaceEngine(
         aircraftJob = scope.launch(Dispatchers.IO) { aircraftLoop() }
         cameraJob = scope.launch(Dispatchers.IO) { cameraLoop() }
         incidentJob = scope.launch(Dispatchers.IO) { incidentLoop() }
+        cyberJob = scope.launch(Dispatchers.IO) { cyberLoop() }
     }
 
     fun stop() {
@@ -167,6 +175,8 @@ class AirspaceEngine(
         aircraftJob?.cancel()
         cameraJob?.cancel()
         incidentJob?.cancel()
+        cyberJob?.cancel()
+        cyberSource.stop()
     }
 
     /**
@@ -217,6 +227,44 @@ class AirspaceEngine(
      * Both layers read one table, so one read fills both, and neither is asked for unless one of
      * them is on screen. Offline mode clears them: a call is a street fact like any other.
      */
+    /**
+     * Live cyber attacks, streamed while the CYBER layer is on and the phone is online.
+     *
+     * Unlike the polling feeds this one is a server-sent stream. The source keeps its own
+     * connection, this loop copies what arrived and prunes arcs whose short life has ended;
+     * switching the layer off or going offline closes the stream and clears the layer.
+     */
+    private suspend fun cyberLoop() {
+        cyberSource.start(scope) {
+            started && !settings.current.offlineMode && layerOn(Layer.CYBER)
+        }
+        while (scope.isActive && started) {
+            val cfg = settings.current
+            val on = !cfg.offlineMode && layerOn(Layer.CYBER)
+            val now = System.currentTimeMillis()
+            if (on) {
+                val list = cyberSource.prune(now)
+                val st = cyberSource.status.value
+                val old = _state.value
+                if (old.cyber != list || old.cyberStatus != st) {
+                    _state.value = old.copy(cyber = list, cyberStatus = st)
+                }
+            } else {
+                val detail = if (cfg.offlineMode) "offline mode" else "cyber layer off"
+                val old = _state.value
+                if (old.cyber.isNotEmpty() || old.cyberStatus.ok != false ||
+                    old.cyberStatus.detail != detail
+                ) {
+                    _state.value = old.copy(
+                        cyber = emptyList(),
+                        cyberStatus = FeedStatus(false, detail, now, 0),
+                    )
+                }
+            }
+            delay(250L)
+        }
+    }
+
     private suspend fun incidentLoop() {
         while (scope.isActive && started) {
             val cfg = settings.current
@@ -709,6 +757,7 @@ class AirspaceEngine(
         camStatus = next.camStatus.copy(at = old.camStatus.at),
         kiwiStatus = next.kiwiStatus.copy(at = old.kiwiStatus.at),
         incidentStatus = next.incidentStatus.copy(at = old.incidentStatus.at),
+        cyberStatus = next.cyberStatus.copy(at = old.cyberStatus.at),
     ) != old
 
     private fun watchKey(w: WatchView): String = "${w.kind.name}:${w.id}"

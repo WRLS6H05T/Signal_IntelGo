@@ -66,8 +66,30 @@ data class RfObservation(
  */
 @Serializable
 enum class Layer {
-    SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI, WRECK, MEDIC, TRAFFIC,
+    SATELLITE, AIRCRAFT, DRONE, MESH, CELL, ESP32, WATCH, CAMERA, KIWI, WRECK, MEDIC, TRAFFIC, CYBER,
 }
+
+/**
+ * One live cyber attack reported by Check Point's public threat map feed.
+ *
+ * Each event is two places - where the attack came from and where it landed - so the map can
+ * shoot an arc between them. Coordinates are the feed's own, not rows this app heard.
+ */
+data class CyberAttackView(
+    val id: String,
+    /** When this app received the event, for the arc's short animation. */
+    val at: Long,
+    /** `exploit`, `malware`, `phishing` or whatever type the feed names. */
+    val kind: String,
+    val name: String,
+    val srcCountry: String,
+    val dstCountry: String,
+    val srcLat: Double,
+    val srcLon: Double,
+    val dstLat: Double,
+    val dstLon: Double,
+    val count: Int = 1,
+)
 
 /**
  * The two kinds of camera a street carries: a plate reader and a surveillance camera.
