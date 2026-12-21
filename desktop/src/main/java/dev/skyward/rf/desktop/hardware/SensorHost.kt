@@ -63,14 +63,12 @@ data class BoardState(
     /**
      * Link state to the second chip, or null on a board that has no second chip.
      *
-     * The CYD and Attaky field firmwares print `link: off` in their status reply. Showing that
-     * as a C5 link made their panel claim a radio that is not fitted.
+     * Only the bare SignalSensor can bridge the C5. The CYD and Attaky field firmwares print
+     * `link: off` in their status reply; showing that as a C5 link made their panel claim a radio
+     * that is not fitted, and the other families have no second chip either.
      */
     val peerLink: String?
-        get() = when (identity?.family) {
-            BoardFamily.CYD, BoardFamily.ATTAKY -> null
-            else -> reading.link
-        }
+        get() = if (identity?.family == BoardFamily.SIGNALSENSOR) reading.link else null
 }
 
 /**

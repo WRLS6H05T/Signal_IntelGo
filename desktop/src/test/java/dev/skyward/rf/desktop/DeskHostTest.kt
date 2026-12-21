@@ -108,6 +108,12 @@ class DeskHostTest {
             reading = Esp32Console.parse("link: ok, aps 12, heard 40\r\n"),
         )
         assertEquals("ok", sensor.peerLink)
+        val ghost = BoardState(
+            path = "COM9",
+            identity = SensorIdentity.from("GhostESP v2.1 · scanap bledetect badble karma"),
+            reading = reading,
+        )
+        assertNull(ghost.peerLink)
     }
 
     @Test

@@ -84,6 +84,11 @@ class CydFirmwareTest {
         val sensor = UsbBoards.Board(2, 0, 0, "SignalSensor", BoardFamily.SIGNALSENSOR, reading = r)
         assertTrue(sensor.hasPeerChip)
         assertEquals("off", sensor.peerLink)
+        for (family in listOf(
+            BoardFamily.GHOSTESP, BoardFamily.MARAUDER, BoardFamily.BISCUIT, BoardFamily.ESP32,
+        )) {
+            assertFalse(UsbBoards.Board(3, 0, 0, "x", family, reading = r).hasPeerChip)
+        }
     }
 
     @Test
