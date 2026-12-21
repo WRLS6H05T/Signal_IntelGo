@@ -24,8 +24,9 @@
 A native Android app for live airspace + RF awareness, built around a **Wi-Fi / BLE war-driving recorder**.
 
 One screen shows what is above you: **satellites** (SGP4), **aircraft** (ADS-B), **drones**
-(ASTM F3411 Remote ID over BLE) and **mesh nodes** (Meshtastic, plus **MeshCore** repeaters
-from WADAMESH firmware and the MQTT observer bridges). The recorder logs
+(ASTM F3411 Remote ID over BLE), **mesh nodes** (Meshtastic, plus **MeshCore** repeaters
+from WADAMESH firmware and the MQTT observer bridges) and **live cyber attacks** from Check
+Point's public threat map feed, drawn as arcs shooting from source to target. The recorder logs
 **Wi-Fi and BLE** as you drive, and the driven path is painted on a **5-colour light blue → dark blue
 scale** by how strong the best signal was at each fix.
 
@@ -35,6 +36,7 @@ scale** by how strong the best signal was at each fix.
 - [Install](#install)
 - [Screenshots](#screenshots)
 - [The colour language](#the-colour-language)
+- [Live cyber attacks](#live-cyber-attacks)
 - [Zoom behaviour](#zoom-behaviour)
 - [Data sources](#data-sources)
 - [Build](#build)
@@ -85,6 +87,11 @@ Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_Inte
 | --- | --- |
 | ![Setup side by side: app, location, offline mode, MQTT, ESP32 sensors](docs/screenshots/signal-intelgo-4.png) | ![Setup side by side: data folder, satellite groups, Meshtastic, WADAMESH, MeshCore](docs/screenshots/signal-intelgo-5.png) |
 | Setup in the side-by-side split. On the left: the community aircraft feed, Phone GPS and offline mode. On the right: the MQTT broker and password, and the switches for ESP32 boards, board GPS fallback, MQTT ingest, USB boards and Sub-GHz. | The other half of Setup: the data folder printed as a plain path so a drive can be copied off, 10,994 CelesTrak element sets with a switch per group, and the switches for Meshtastic MQTT, WADAMESH direct transfer and radio, and the MeshCore observer bridge. |
+
+| Live cyber attacks |
+| --- |
+| ![Globe with red-pink live cyber attack arcs shooting across it between smaller satellite markers](docs/screenshots/live-cyber-attacks.jpg) |
+| The phone's globe with the `CYBER` layer on: red-pink arcs shoot from source to target across the smaller satellite markers, while the golden ISS stays easy to find. INTEL lists the live count. |
 
 ---
 
@@ -148,15 +155,27 @@ connection, so each band button opens the operator's page already tuned with Kiw
 that stops at 10 MHz is never offered 15 m. Audio, waterfall and time limits belong to whoever
 owns the receiver; this app only points you at it.
 
+---
+
+## Live cyber attacks
+
 **Live cyber attacks** are the third layer no radio hears. The `CYBER` row in INTEL reads the
 public event stream behind Check Point's threat map (https://threatmap.checkpoint.com/): each
 attack names a source place and a target place, and the app draws a red-pink arc shooting along
 the great-circle path between them, lifting over the globe and fading after about four seconds.
+The layer is on by default, and the satellite markers are kept small so the arcs stay visible.
 The desktop command centre reads the same feed with its own `CYBER` row and draws the same arcs.
+
+![Live cyber attack arcs over the phone's globe](docs/screenshots/live-cyber-attacks.jpg)
+
+*The phone's globe with the `CYBER` layer on: red-pink arcs shoot from source to target across
+the smaller satellite markers, while the golden ISS stays easy to find.*
+
 The stream is keyless and opens only while the `CYBER` row is on and the app is online; switching
-it off or going offline closes the connection and clears the arcs. The endpoint is not a
-documented product API and its terms are not published, so treat this layer as personal,
-non-commercial use and check Check Point's terms before redistributing the data.
+it off or going offline closes the connection and clears the arcs. The stream uses its own HTTP
+client with no call or read timeout, so it stays open instead of reconnecting on a timer. The
+endpoint is not a documented product API and its terms are not published, so treat this layer as
+personal, non-commercial use and check Check Point's terms before redistributing the data.
 
 ---
 
@@ -331,7 +350,8 @@ above three thousand markers the shell is sampled in catalogue order and anythin
 skipped, so eleven thousand satellites still turn with the globe - aircraft from api.adsb.lol's
 30 mile ring, the Wi-Fi and BLE the desk's own boards hear at the fix
 the board reported, mesh nodes from the same Meshtastic and MeshCore MQTT brokers the app reads,
-and BLE Remote ID drones decoded by the app's own parser. **BOARD** is the console, **LOG** is what
+and BLE Remote ID drones decoded by the app's own parser, plus the live cyber attacks from
+Check Point's public threat map feed shown as shooting arcs. **BOARD** is the console, **LOG** is what
 the session caught, and **SETUP** holds the observer, the feeds and the satellite groups.
 
 **INTEL** is a dropdown at the top of the sensor rail rather than a panel over the map: a header
