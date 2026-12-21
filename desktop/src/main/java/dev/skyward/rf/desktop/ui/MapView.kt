@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -305,7 +306,7 @@ fun MapView(
 
     Box(
         modifier
-            .background(Color(0xFF070C12))
+            .background(Desk.bg)
             .onSizeChanged { viewW = it.width.toFloat(); viewH = it.height.toFloat() },
     ) {
         Canvas(
@@ -544,7 +545,7 @@ private fun DrawScope.drawMap(
     val camNx = Geo.lonToNorm(camLon)
     val camNy = Geo.latToNorm(camLat)
 
-    drawRect(if (t > 0.5f) Color(0xFF04090F) else Color(0xFF0B1219))
+    drawRect(Desk.bg)
 
     // ---- the flat map: OSM tiles, faded in as the ball turns into a plane ----
     if (t < 0.999f) {
@@ -573,7 +574,7 @@ private fun DrawScope.drawMap(
             while (gx < width) { grid.moveTo(gx, 0f); grid.lineTo(gx, height); gx += view.size }
             var gy = view.originY
             while (gy < height) { grid.moveTo(0f, gy); grid.lineTo(width, gy); gy += view.size }
-            drawPath(grid, Color(0xFF16212C).copy(alpha = 0.5f * alpha), style = Stroke(1f))
+            drawPath(grid, Desk.line.copy(alpha = 0.5f * alpha), style = Stroke(1f))
         }
     }
 
@@ -698,10 +699,10 @@ private fun DrawScope.drawMap(
             cubicTo(tip.x + headR, headY + headR * 0.35f, tip.x + headR * 0.9f, tip.y - headR * 1.1f, tip.x, tip.y)
             close()
         }
-        drawPath(pin, Desk.accent)
+        drawPath(pin, Desk.cyan)
         drawCircle(Desk.panel, radius = headR * 0.42f, center = Offset(tip.x, headY))
         drawCircle(
-            Desk.accent.copy(alpha = 0.3f),
+            Desk.cyan.copy(alpha = 0.3f),
             radius = 13.dp.toPx(),
             center = tip,
             style = Stroke(1.dp.toPx()),
@@ -755,12 +756,7 @@ private fun DrawScope.drawMap(
                 )
             }
         }
-        if (place(track.first().lat, track.first().lon, 0.0)) {
-            drawCircle(Desk.text, radius = 3.dp.toPx(), center = Offset(pt[0], pt[1]))
-        }
-        if (place(track.last().lat, track.last().lon, 0.0)) {
-            drawCircle(Desk.accent, radius = 3.5.dp.toPx(), center = Offset(pt[0], pt[1]))
-        }
+        // No white or green endpoint markers: the path is one blue scale from first fix to last.
     }
 
     // ---- the Wi-Fi and BLE the boards hear, fanned around the fix that heard them ----
@@ -812,7 +808,11 @@ private fun DrawScope.drawMap(
         val lon = node.lon ?: return@forEach
         if (!place(lat, lon, 0.0)) return@forEach
         val at = Offset(pt[0], pt[1])
-        val color = Color(SignalScale.colorOfScore(node.score))
+        val color = if (node.logged) Desk.logged else Desk.mesh
+        if (node.logged) {
+            drawCircle(Desk.logged.copy(alpha = 0.18f), radius = 10.dp.toPx(), center = at)
+            drawCircle(Desk.logged.copy(alpha = 0.9f), radius = 7.dp.toPx(), center = at, style = Stroke(1.2.dp.toPx()))
+        }
         drawRect(color, topLeft = Offset(at.x - 2.5f, at.y - 2.5f), size = Size(5f, 5f))
         // A relayed node is drawn open: it is on the mesh, but not on the air this desk can hear.
         if (node.hops > 0) {
@@ -835,7 +835,7 @@ private fun DrawScope.drawMap(
     cameras.forEach { cam ->
         if (!place(cam.lat, cam.lon, 0.0)) return@forEach
         val at = Offset(pt[0], pt[1])
-        val color = if (cam.kind == CameraKind.FLOCK) Color(0xFFF48FB1) else Color(0xFF94A3B8)
+        val color = if (cam.kind == CameraKind.FLOCK) Desk.watchFlock else Desk.cctv
         val s = 4.dp.toPx()
         drawRoundRect(
             color = color,
@@ -851,8 +851,8 @@ private fun DrawScope.drawMap(
     kiwis.forEach { k ->
         if (!place(k.lat, k.lon, 0.0)) return@forEach
         val at = Offset(pt[0], pt[1])
-        drawLine(Desk.cyan, at, Offset(at.x, at.y - 7.dp.toPx()), 1.2.dp.toPx())
-        drawCircle(Desk.cyan, radius = 2.4.dp.toPx(), center = Offset(at.x, at.y - 7.dp.toPx()))
+        drawLine(Desk.kiwi, at, Offset(at.x, at.y - 7.dp.toPx()), 1.2.dp.toPx())
+        drawCircle(Desk.kiwi, radius = 2.4.dp.toPx(), center = Offset(at.x, at.y - 7.dp.toPx()))
     }
 
     // ---- live dispatch: wrecks, medical calls and the road itself ----
@@ -868,11 +868,11 @@ private fun DrawScope.drawMap(
         val color = when {
             traffic -> when (i.trafficKind) {
                 TrafficKind.ROAD_CLOSED -> Desk.warn
-                TrafficKind.CONSTRUCTION -> Color(0xFFD8B26E)
-                else -> Desk.bad
+                TrafficKind.CONSTRUCTION -> Desk.traffic
+                else -> Desk.danger
             }
-            wreck -> Color(0xFFF97316)
-            else -> Color(0xFF7BD88F)
+            wreck -> Desk.wreck
+            else -> Desk.medic
         }
         drawCircle(color.copy(alpha = 0.18f), radius = r * 2.2f, center = at)
         if (traffic) {
@@ -908,7 +908,7 @@ private fun DrawScope.drawMap(
             lineTo(at.x + cos(heading - 2.5).toFloat() * wing, at.y + sin(heading - 2.5).toFloat() * wing)
             close()
         }
-        drawPath(tri, Desk.warn)
+        drawPath(tri, Desk.drone)
     }
 
     // ---- aircraft ----
@@ -918,12 +918,12 @@ private fun DrawScope.drawMap(
         if (!place(at_.lat, at_.lon, lift)) return@forEach
         val at = Offset(pt[0], pt[1])
         if (t > 0.5f && place(at_.lat, at_.lon, 0.0)) {
-            drawLine(Desk.text.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
+            drawLine(Desk.aircraft.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
         }
-        drawCircle(Desk.text, radius = 1.8.dp.toPx(), center = at)
+        drawCircle(Desk.aircraft, radius = 1.8.dp.toPx(), center = at)
         val heading = Math.toRadians(ease.headingDeg(plane, airNowMs))
         drawLine(
-            Desk.text.copy(alpha = 0.8f),
+            Desk.aircraft.copy(alpha = 0.8f),
             at,
             Offset(at.x + (cos(heading) * 6).toFloat(), at.y + (sin(heading) * 6).toFloat()),
             strokeWidth = 1.2.dp.toPx(),
@@ -966,25 +966,44 @@ private fun DrawScope.drawMap(
         }
         if (!place(sLat, sLon, lift)) return@forEach
         val at = Offset(pt[0], pt[1])
+        val face = pt[2].coerceIn(0f, 1f)
         if (station) {
-            // A halo and a tether: the eye has to find one mark among hundreds.
-            if (place(sLat, sLon, 0.0)) {
-                drawLine(Desk.accent.copy(alpha = 0.4f), Offset(pt[0], pt[1]), at, 1.2f)
-            }
-            drawCircle(Desk.accent.copy(alpha = 0.16f), radius = 10.dp.toPx(), center = at)
-            drawSatGlyph(at, 12.dp.toPx(), Desk.text)
+            // The phone's gold station: a warm glow, a gold halo and the four-wing truss glyph.
+            val stationR = 6.dp.toPx() * 0.42f * 1.9f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Desk.issGold.copy(alpha = 0.55f), Color.Transparent),
+                    center = at,
+                    radius = stationR * 5.5f,
+                ),
+                radius = stationR * 5.5f,
+                center = at,
+            )
+            drawCircle(Desk.issGold.copy(alpha = 0.22f), radius = stationR * 1.8f, center = at)
+            drawStationGlyph(at, stationR, Desk.issGold)
             return@forEach
         }
         if (t > 0.5f && Math.floorMod(sat.noradId.hashCode(), every * tetherStep) == 0 &&
             place(sLat, sLon, 0.0)
         ) {
-            drawLine(Desk.cyan.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
+            drawLine(Desk.satellite.copy(alpha = 0.18f), Offset(pt[0], pt[1]), at, 1f)
         }
         // A satellite reads as a satellite rather than as a dot: the layer glyph's body and two
         // wings. Fading towards the limb keeps the marks near the edge from drawing a hard ring of
         // identical squares, which is what made the sky look tiled.
-        val face = pt[2].coerceIn(0f, 1f)
-        drawSatGlyph(at, 6.dp.toPx(), Desk.cyan.copy(alpha = 0.45f + 0.55f * face))
+        val birds = sat.noradId in SatTracker.BIRDS3_IDS
+        val tint = when {
+            birds && sat.logged -> Desk.birdsGold
+            sat.logged -> Desk.logged
+            else -> Desk.satellite
+        }
+        if (sat.logged && !birds) {
+            drawCircle(Desk.logged.copy(alpha = 0.18f * face), radius = 6.dp.toPx() * 0.42f * 3.2f, center = at)
+            drawCircle(Desk.logged.copy(alpha = 0.9f * face), radius = 6.dp.toPx() * 0.42f * 2.4f, center = at, style = Stroke(1.2.dp.toPx()))
+        } else if (birds && sat.logged) {
+            drawCircle(Desk.birdsGold.copy(alpha = 0.30f * face), radius = 6.dp.toPx() * 0.42f * 5.5f, center = at)
+        }
+        drawSatGlyph(at, 6.dp.toPx(), tint.copy(alpha = 0.45f + 0.55f * face))
     }
 }
 
@@ -992,6 +1011,54 @@ private fun DrawScope.drawMap(
  * The satellite mark, copied from the phone's marker: a flat body with two solar wings and one
  * notch. Square-on, no shading - a few hundred of these are on the ball at once.
  */
+private fun Color.dim(f: Float): Color = Color(red * f, green * f, blue * f, alpha)
+
+/**
+ * The station: the phone's four-wing truss glyph, so the ISS is identifiable at a glance
+ * instead of hiding as one more generic satellite.
+ */
+private fun DrawScope.drawStationGlyph(at: Offset, r: Float, tint: Color) {
+    val trussW = r * 2.5f
+    val trussH = r * 0.22f
+    val panelW = r * 0.82f
+    val panelH = r * 0.54f
+    val gap = r * 0.12f
+    for (side in -1..1 step 2) {
+        for (vertical in -1..1 step 2) {
+            val cx = at.x + side * trussW * 0.29f
+            val cy = at.y + vertical * (trussH / 2f + gap + panelH / 2f)
+            drawRect(
+                color = tint.dim(0.9f),
+                topLeft = Offset(cx - panelW / 2f, cy - panelH / 2f),
+                size = Size(panelW, panelH),
+            )
+            drawLine(
+                color = tint.dim(0.45f),
+                start = Offset(cx, cy - panelH / 2f),
+                end = Offset(cx, cy + panelH / 2f),
+                strokeWidth = r * 0.09f,
+            )
+        }
+    }
+    drawLine(
+        color = tint,
+        start = Offset(at.x - trussW / 2f, at.y),
+        end = Offset(at.x + trussW / 2f, at.y),
+        strokeWidth = trussH,
+    )
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(at.x - r * 0.27f, at.y - r * 0.86f),
+        size = Size(r * 0.54f, r * 1.72f),
+        cornerRadius = CornerRadius(r * 0.2f),
+    )
+    drawRect(
+        color = tint.dim(0.35f),
+        topLeft = Offset(at.x - r * 0.27f, at.y - r * 0.13f),
+        size = Size(r * 0.54f, r * 0.26f),
+    )
+}
+
 private fun DrawScope.drawSatGlyph(at: Offset, size: Float, color: Color) {
     val r = size * 0.42f
     val wingW = r * 1.5f

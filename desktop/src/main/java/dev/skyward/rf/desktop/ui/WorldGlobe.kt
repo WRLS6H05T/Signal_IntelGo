@@ -36,14 +36,15 @@ import kotlin.math.sqrt
  * renderer thrash: one scratch buffer, one path per ink colour.
  */
 
-private const val OCEAN_LIT = 0xFF12283F
-private const val OCEAN_MID = 0xFF08131E
-private const val OCEAN_DARK = 0xFF04090F
-private const val LAND_LIT = 0xFF2C4C68
-private const val LAND_MID = 0xFF3C5F7A
-private const val LAND_DARK = 0xFF0D1B29
+// The phone's renderer values, so the globe has the same tones on both screens.
+private const val OCEAN_LIT = 0xFF0B1B2B
+private const val OCEAN_MID = 0xFF040C13
+private const val OCEAN_DARK = 0xFF020509
+private const val LAND_LIT = 0xFF1E3549
+private const val LAND_MID = 0xFF2A4559
+private const val LAND_DARK = 0xFF08121C
 private const val COAST = 0xFF86BCDF
-private const val GRID_WATER = 0xFF24405A
+private const val GRID_WATER = 0xFF182B3C
 private const val RIM = 0xFF5AC8FF
 
 /**

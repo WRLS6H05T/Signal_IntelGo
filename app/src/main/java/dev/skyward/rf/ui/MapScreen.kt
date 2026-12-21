@@ -114,6 +114,7 @@ import dev.skyward.rf.sky.greatCirclePoint
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.sdr.SdrCapture
 import dev.skyward.rf.sky.KiwiSource
+import dev.skyward.rf.core.MapColors
 import dev.skyward.rf.wardrive.LoggedSignal
 import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.wardrive.WardriveSession
@@ -427,10 +428,10 @@ internal fun drawnOnGlobe(layer: Layer): Boolean = when (layer) {
 internal fun entityColor(name: String): Color = EntityColors[name] ?: Sky.logged
 
 /** The station is gold: one object, the one everyone looks for, so it never shares a colour. */
-private val IssGold = Color(0xFFFFC53D)
+private val IssGold = Color(MapColors.ISS_GOLD)
 
 /** The BIRDS-3 set takes a warmer gold when caught: three first satellites, not the station. */
-private val BirdsGold = Color(0xFFFFD166)
+private val BirdsGold = Color(MapColors.BIRDS_GOLD)
 
 /** NORAD 25544 is the station; the name never decides, because SWISSCUBE also contains "ISS". */
 private fun isIss(m: MapMarker): Boolean = m.station
@@ -1186,14 +1187,13 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     // colour string, and a sweep rewrites the table while it runs.
     // Five signal colours repeat across thousands of rows: decode each string once instead of
     // parsing thousands of colour strings on every new signal.
-    val colorCache = remember { java.util.concurrent.ConcurrentHashMap<String, Color>() }
     val signalDots by produceState(initialValue = emptyList<SignalDot>(), loggedSignals) {
         value = withContext(Dispatchers.Default) {
             loggedSignals.mapNotNull { s ->
-                val color = colorCache[s.color] ?: runCatching {
-                    Color(android.graphics.Color.parseColor(s.color))
-                }.getOrNull()?.also { colorCache[s.color] = it } ?: return@mapNotNull null
-                SignalDot(s.lat, s.lon, color, s)
+                if (!s.lat.isFinite() || !s.lon.isFinite()) return@mapNotNull null
+                // Always derive the dot colour from the current strength scale, so rows saved
+                // under the old red-green palette still draw on the light-to-dark blue one.
+                SignalDot(s.lat, s.lon, Color(SignalScale.colorOfScore(s.score)), s)
             }
         }
     }
@@ -2392,8 +2392,7 @@ private fun SignalCard(
     onClose: () -> Unit,
     onFoxhunt: () -> Unit = {},
 ) {
-    val color = runCatching { android.graphics.Color.parseColor(signal.color) }.getOrNull()
-        ?.let { Color(it) } ?: Sky.logged
+    val color = Color(SignalScale.colorOfScore(signal.score))
     val heard = remember(signal.at) {
         SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(Date(signal.at))
     }
@@ -2489,8 +2488,7 @@ private fun FoxhuntCard(
     onCenter: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val color = runCatching { android.graphics.Color.parseColor(signal.color) }.getOrNull()
-        ?.let { Color(it) } ?: Sky.logged
+    val color = Color(SignalScale.colorOfScore(signal.score))
     val name = rfLabel(signal.kind, signal.id, signal.name)
     Column(
         modifier
@@ -2848,11 +2846,12 @@ private fun TacticalMap(
                         // own and only wins when it is nearer than any icon under the tap.
                         var bestSignal: LoggedSignal? = null
                         var bestSignalDist = 26f * density
-                        if (!globeModeNow) {
+                        run {
                             val sink = ProjectedSink()
                             for (s in latestSignals) {
                                 val sig = s.signal ?: continue
                                 vp.surfaceInto(s.lat, s.lon, sink)
+                                if (globeModeNow && sink.front <= 0.02f) continue
                                 val d = sqrt((sink.x - tap.x).pow(2) + (sink.y - tap.y).pow(2))
                                 if (d < bestSignalDist) {
                                     bestSignalDist = d
@@ -3001,25 +3000,28 @@ private fun TacticalMap(
             }
 
             // ---- logged signals: each network where it was actually heard ----
-            // Flat map only: on the ball a dot per network would be indistinguishable from
-            // the logged-entity halos, and the sphere is for the sky, not the streets.
-            if (signals.isNotEmpty() && !globeMode) {
+            // Shown on both the street map and the globe: past wardrives stay visible when
+            // the view is pinched out, with only points on the far side of the ball dropped.
+            if (signals.isNotEmpty()) {
                 // Every signal gets its own dot: none is sampled away, so the map shows all
                 // the networks and devices the log holds.
                 for (si in signals.indices) {
                     val s = signals[si]
                     vp.surfaceInto(s.lat, s.lon, pb)
+                    if (cull && pb.front <= 0.02f) continue
+                    val a = if (cull) smoothstep(pb.front) else 1f
+                    if (a <= 0.02f) continue
                     if (pb.x < -20f || pb.y < -20f ||
                         pb.x > size.width + 20f || pb.y > size.height + 20f
                     ) {
                         continue
                     }
                     val p = Offset(pb.x, pb.y)
-                    drawCircle(color = s.color.copy(alpha = 0.20f), radius = 3.6f * density, center = p)
-                    drawCircle(color = s.color, radius = 1.7f * density, center = p)
+                    drawCircle(color = s.color.copy(alpha = 0.20f * a), radius = 3.6f * density, center = p)
+                    drawCircle(color = s.color.copy(alpha = a), radius = 1.7f * density, center = p)
                     val sig = s.signal
                     if (sig != null && selectedSignalKey == sig.kind.name + ":" + sig.id) {
-                        drawCircle(color = Sky.cyan, radius = 6.5f * density, center = p, style = ringStroke)
+                        drawCircle(color = Sky.cyan.copy(alpha = a), radius = 6.5f * density, center = p, style = ringStroke)
                     }
                 }
             }

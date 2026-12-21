@@ -636,7 +636,7 @@ private fun MapPane(
                 val meshMqtt = skyState.mesh.count { it.source.equals("mqtt", ignoreCase = true) }
                 DeskStatusCard(
                     title = "MESH",
-                    accent = Color(0xFF7BD88F),
+                    accent = Desk.mesh,
                     trailing = skyState.mesh.size.toString(),
                     open = meshOpen,
                     onToggle = { meshOpen = !meshOpen },

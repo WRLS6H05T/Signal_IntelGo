@@ -69,7 +69,14 @@ class SignalLog(private val store: FileStore) {
     val entries: StateFlow<List<LoggedSignal>> = _entries
 
     init {
-        store.read<List<LoggedSignal>>(FILE)?.forEach { table[keyOf(it.kind, it.id)] = it }
+        store.read<List<LoggedSignal>>(FILE)?.forEach {
+            // Repaint old rows on the current blue scale: a stored colour may predate the scale.
+            val fixed = it.copy(
+                bin = SignalScale.binOfScore(it.score),
+                color = hex(SignalScale.colorOfScore(it.score)),
+            )
+            table[keyOf(fixed.kind, fixed.id)] = fixed
+        }
         _count.value = table.size
         _entries.value = table.values.toList()
     }

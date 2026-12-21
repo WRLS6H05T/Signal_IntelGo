@@ -6,30 +6,46 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import dev.skyward.rf.core.MapColors
 
 /**
  * The app's palette, on a desktop-shaped canvas.
  *
- * The phone is dark because it lives on a windscreen; the desk is dark for the same reason a
- * command console is - the operator stares at it for hours and the RF colours have to be the
- * only colours that mean anything. The accent is the same mint the ESP32 layer uses in the app,
- * so a board reads as the same board in both places.
+ * It is the phone's palette, read from the shared [MapColors]: the same dark surfaces and the
+ * same RF colours, so a layer, a logged catch or the station looks the same on either screen.
  */
 object Desk {
-    val bg = Color(0xFF0B0F14)
-    val panel = Color(0xFF121821)
-    val panelHi = Color(0xFF18202B)
-    val line = Color(0xFF22303D)
-    val text = Color(0xFFE6EDF3)
-    val dim = Color(0xFF8B98A5)
-    val accent = Color(0xFF5BE49B)
-    val cyan = Color(0xFF38BDF8)
-    val violet = Color(0xFFC084FC)
-    val warn = Color(0xFFFDAE61)
-    val bad = Color(0xFFD73027)
+    val bg = Color(MapColors.BG)
+    val panel = Color(MapColors.SURFACE)
+    val panelHi = Color(MapColors.SURFACE_HIGH)
+    val line = Color(MapColors.OUTLINE)
+    val text = Color(MapColors.TEXT)
+    val dim = Color(MapColors.TEXT_DIM)
+    val accent = Color(MapColors.ESP32)
+    val cyan = Color(MapColors.CYAN)
+    val satellite = Color(MapColors.SATELLITE)
+    val aircraft = Color(MapColors.AIRCRAFT)
+    val drone = Color(MapColors.DRONE)
+    val mesh = Color(MapColors.MESH)
+    val esp32 = Color(MapColors.ESP32)
+    val logged = Color(MapColors.LOGGED)
+    val violet = Color(MapColors.LOGGED)
+    val warn = Color(MapColors.WARN)
+    val bad = Color(MapColors.DANGER)
+    val danger = Color(MapColors.DANGER)
 
     /** Live cyber attacks: the phone's red-pink, so the same arcs read the same on both screens. */
-    val cyber = Color(0xFFF43F5E)
+    val cyber = Color(MapColors.CYBER)
+
+    val watchFlock = Color(MapColors.WATCH_FLOCK)
+    val cctv = Color(MapColors.CCTV)
+    val kiwi = Color(MapColors.KIWI)
+    val wreck = Color(MapColors.WRECK)
+    val medic = Color(MapColors.MEDIC)
+    val traffic = Color(MapColors.TRAFFIC)
+
+    val issGold = Color(MapColors.ISS_GOLD)
+    val birdsGold = Color(MapColors.BIRDS_GOLD)
 
     val mono: FontFamily = FontFamily.Monospace
 }

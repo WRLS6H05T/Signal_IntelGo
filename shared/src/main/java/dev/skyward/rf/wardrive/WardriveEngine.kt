@@ -16,7 +16,7 @@ import java.util.Locale
 
 /**
  * Records a drive: every GPS fix is paired with whatever the radios heard at it and stored with
- * a 0..100 signal score. The score is what the map turns into the 5-colour red->green path.
+ * a 0..100 signal score. The score is what the map turns into the 5-colour light-to-dark blue path.
  *
  * The radios are handed in rather than read from a scanner, so the recorder has no opinion about
  * how the world was heard: local chips, a peer's table or a board's sweep arrive the same way.
