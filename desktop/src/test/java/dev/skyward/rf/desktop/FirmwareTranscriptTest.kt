@@ -18,13 +18,14 @@ class FirmwareTranscriptTest {
 
     /** Exactly what the tool prints for `status`. */
     private val status = """
-        Signal IntelGo sensor field 1.2.0 (Attaky Core, ESP32-S3)
+        Signal IntelGo sensor field v1.3.0 (Attaky Cyber Deck Plus, ESP32-S3)
         APs found: 2
         BLE devices: 2
         GPS: not detected
         link: off
-        modules: gamepad=ok keyboard=absent
-        battery: 84% 4.02V
+        board: Attaky Cyber Deck Plus (ESP32-S3, 16MB)
+        touch: ok
+        battery: 84% (4020 mV)
     """.trimIndent()
 
     /** Exactly what the tool prints for `scanap`, including a hidden network with no SSID. */

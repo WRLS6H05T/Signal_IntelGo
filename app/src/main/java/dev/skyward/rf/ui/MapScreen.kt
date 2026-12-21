@@ -249,7 +249,7 @@ private fun buildHardware(
                 // The wire to the second chip is on the summary line, not only inside the card:
                 // an operator looking at a rig that has stopped hearing 5 GHz needs to see the
                 // link state without opening anything.
-                detail = "USB \u00b7 ${b.transport.label}" +
+                detail = (if (b.transport == UsbBoards.Transport.BLE) "BLE" else "USB \u00b7 ${b.transport.label}") +
                     (r.link?.let { " \u00b7 C5 link $it" } ?: ""),
                 lines = listOf(
                     "Firmware" to b.version.ifBlank { "\u2014" },

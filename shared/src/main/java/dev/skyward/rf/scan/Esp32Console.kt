@@ -138,6 +138,10 @@ object Esp32Console {
         // touch panel, `scanap` and `blescan` return the Wi-Fi and BLE listings.
         BoardFamily.CYD ->
             listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
+        // The Attaky field firmware answers the same console verbs as the CYD, with its own
+        // banner and board line; `status` reports its touch panel and battery too.
+        BoardFamily.ATTAKY ->
+            listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
         // An unidentified board is not a board without a console: it is usually one that was
         // mid-sweep for the whole probe window. It is asked who it is - `status` is answered with
         // the banner that names the firmware - and given a fix request, which is all a headless

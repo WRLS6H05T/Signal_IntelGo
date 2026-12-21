@@ -53,6 +53,40 @@ class DeskHostTest {
     }
 
     @Test
+    fun `the Attaky field firmware is its own board with the S3 chip`() {
+        val banner = "Signal IntelGo sensor field v1.3.0 (Attaky Cyber Deck Plus, ESP32-S3)"
+        val id = SensorIdentity.from(banner)
+        assertNotNull(id)
+        assertEquals(BoardFamily.ATTAKY, id!!.family)
+        assertEquals("Attaky", id.name)
+        assertEquals("ESP32-S3", id.chip)
+        assertEquals("1.3.0", id.firmware)
+        assertFalse(id.dualBand)
+        assertTrue(id.hasBle)
+    }
+
+    @Test
+    fun `a full Attaky status reply keeps its identity and its sweep verbs`() {
+        val reply = """
+            Signal IntelGo sensor field v1.3.0 (Attaky Cyber Deck Plus, ESP32-S3)
+            APs found: 12
+            BLE devices: 3
+            GPS: not detected
+            link: off
+            board: Attaky Cyber Deck Plus (ESP32-S3, 16MB)
+            touch: ok
+        """.trimIndent()
+        val id = SensorIdentity.from(reply)!!
+        assertEquals(BoardFamily.ATTAKY, id.family)
+        val verbs = Esp32Console.commandsFor(id.family, null, "w24+ble").map { it.trim() }
+        assertEquals(listOf("status", "gps", "scanap", "blescan"), verbs)
+        val reading = Esp32Console.parse(reply)
+        assertEquals(12, reading.wifi)
+        assertEquals(3, reading.ble)
+        assertEquals("ok", reading.touch)
+    }
+
+    @Test
     fun `somebody else's firmware is not called a SignalSensor`() {
         val ghost = SensorIdentity.from("GhostESP v2.1 · scanap bledetect badble karma")
         assertEquals(BoardFamily.GHOSTESP, ghost!!.family)

@@ -44,6 +44,9 @@ import java.util.concurrent.locks.ReentrantLock
  *  - **CYD firmware** (the Signal IntelGo field tool for the Freenove/ESP32 Cheap Yellow
  *    Display) prints `Signal IntelGo sensor field vX.Y.Z (Freenove CYD 2.8 ..., ESP32)` and a
  *    `CYD 2.8:` line on boot, so it is told apart from the bare SignalSensor by the word CYD.
+ *  - **Attaky firmware** (the Signal IntelGo field tool for the Attaky Cyber Deck Plus) prints
+ *    `Signal IntelGo sensor field vX.Y.Z (Attaky Cyber Deck Plus, ESP32-S3)`, so it is told
+ *    apart from both the bare SignalSensor and the CYD by the word Attaky.
  */
 object UsbBoardMatch {
 
@@ -54,6 +57,7 @@ object UsbBoardMatch {
     private val ANY_VERSION = Regex("""\b(\d+\.\d+(?:\.\d+)?)\b""")
     private val GHOST_VERBS = listOf("scanap", "bledetect", "badble", "karma", "pineap", "blebridge")
     private val CYD_WORD = Regex("""\bcyd\b""")
+    private val ATTAKY_WORD = Regex("""\battaky\b""")
 
     /**
      * [text] is everything the board printed while being probed; [dualPort] is true when two
@@ -69,6 +73,7 @@ object UsbBoardMatch {
         if (d.contains("marauder")) return Hit(BoardFamily.MARAUDER, versionOf(text))
         if (d.contains("biscuit")) return Hit(BoardFamily.BISCUIT, versionOf(text))
         if (d.contains("cyd")) return Hit(BoardFamily.CYD, versionOf(text))
+        if (d.contains("attaky")) return Hit(BoardFamily.ATTAKY, versionOf(text))
         if (d.contains("signal intelgo")) return Hit(BoardFamily.SIGNALSENSOR, versionOf(text))
         val t = text.trim()
         if (t.isEmpty()) return if (dualPort) Hit(BoardFamily.BISCUIT, "") else null
@@ -78,10 +83,15 @@ object UsbBoardMatch {
         // vocabulary below: its help text lists scanap and bledetect on purpose, so that an app
         // build that predates this family still finds two GhostESP words and polls it.
         if (lower.contains("signal intelgo sensor") || lower.contains("sig-sensor")) {
-            // The CYD field firmware shares the sensor banner and console, and adds CYD to its
-            // first two lines (`Freenove CYD 2.8 FNK0103` / `CYD 2.8: Wi-Fi 2.4 GHz + BLE`).
-            val cyd = CYD_WORD.containsMatchIn(lower)
-            return Hit(if (cyd) BoardFamily.CYD else BoardFamily.SIGNALSENSOR, versionOf(t))
+            // The field firmwares share the sensor banner and console, and add their board
+            // name to the first two lines. Attaky is checked first because its banner has no
+            // CYD word, while CYD's banner names its own board.
+            val family = when {
+                ATTAKY_WORD.containsMatchIn(lower) -> BoardFamily.ATTAKY
+                CYD_WORD.containsMatchIn(lower) -> BoardFamily.CYD
+                else -> BoardFamily.SIGNALSENSOR
+            }
+            return Hit(family, versionOf(t))
         }
 
         val marauder = lower.contains("@marauder:{") ||
@@ -166,6 +176,9 @@ class UsbBoards(private val context: Context) {
         // line ending depending on build, so both are sent before giving up on it.
         private val PROBES = listOf(
             "\r\n",
+            // `status` prints the banner and board line, which names the Attaky and CYD field
+            // firmware even when the board booted before the cable was plugged in.
+            "status\r\n",
             "help\r\n",
             "help\n",
             "version\r\n",
@@ -262,6 +275,7 @@ class UsbBoards(private val context: Context) {
                 BoardFamily.BISCUIT -> "Biscuit"
                 BoardFamily.SIGNALSENSOR -> "SignalSensor"
                 BoardFamily.CYD -> "CYD"
+                BoardFamily.ATTAKY -> "Attaky"
                 BoardFamily.ESP32 -> "ESP32"
             }
 
@@ -636,12 +650,16 @@ class UsbBoards(private val context: Context) {
                             val sweep = Esp32Console.parseScan(text)
                             val board = devices[id] ?: break
                             // A transcript that names the firmware is a better identification
-                            // than the silence the probe heard. Only the fallback is upgraded: a
-                            // Marauder whose lore mentions `scanap` must not be relabelled by a
-                            // sweep listing.
-                            val better = if (board.family == BoardFamily.ESP32) {
+                            // than the silence the probe heard. The generic fallback and a bare
+                            // SignalSensor are upgraded when a poll names the CYD or Attaky field
+                            // firmware: a board that booted before it was plugged in answers
+                            // `status` with its banner. A Marauder or GhostESP is left alone, so
+                            // a sweep listing or help text can never relabel it.
+                            val better = if (board.family == BoardFamily.ESP32 ||
+                                board.family == BoardFamily.SIGNALSENSOR
+                            ) {
                                 UsbBoardMatch.classify(text, dualPortPresent(device), describe(device))
-                                    ?.takeIf { it.family != BoardFamily.ESP32 }
+                                    ?.takeIf { it.family != BoardFamily.ESP32 && it.family != board.family }
                             } else {
                                 null
                             }
@@ -1082,6 +1100,7 @@ class UsbBoards(private val context: Context) {
             BoardFamily.BISCUIT -> "Biscuit"
             BoardFamily.SIGNALSENSOR -> "SignalSensor"
             BoardFamily.CYD -> "CYD"
+            BoardFamily.ATTAKY -> "Attaky"
             BoardFamily.ESP32 -> chip.ifBlank { "ESP32 board" }
         }
         return when {
@@ -1147,16 +1166,25 @@ class UsbBoards(private val context: Context) {
         val prev = wireless[id]
         val reading = Esp32Console.parse(text)
         val sweep = Esp32Console.parseScan(text)
+        // The BLE dump carries the same status block as a cable poll, so the same classifier
+        // names CYD and Attaky boards here instead of filing every wireless dump as a bare
+        // SignalSensor.
+        val hit = UsbBoardMatch.classify(text, dualPort = false)
+        val family = hit?.family ?: prev?.family ?: BoardFamily.SIGNALSENSOR
+        val version = hit?.version?.takeIf { it.isNotBlank() }
+            ?: prev?.version?.takeIf { it.isNotBlank() }
+            ?: Regex("""field\s+v?(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty()
+        val chip = chipOf(text).ifBlank { prev?.chip.orEmpty() }
+        val label = labelOf(family, version, chip) + " (BLE)"
         val board = Board(
             deviceId = id,
             vendorId = 0,
             productId = 0,
-            label = "SignalSensor (BLE)",
-            family = BoardFamily.SIGNALSENSOR,
-            version = prev?.version?.takeIf { it.isNotBlank() }
-                ?: Regex("""field\s+(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty(),
+            label = label,
+            family = family,
+            version = version,
             transport = Transport.BLE,
-            chip = "ESP32-S3",
+            chip = chip,
             raw = text.replace('\n', ' ').trim().take(160),
             // The banner only has to be captured once: a dump repeats it, but a later
             // transcript without one must not erase what named the silicon.
@@ -1170,6 +1198,16 @@ class UsbBoards(private val context: Context) {
         wireless[id] = board
         publish()
         if (!sweep.isEmpty) onSweep?.invoke(board.key, sweep)
+    }
+
+    /** The chip named by a console transcript, for a board that arrives without USB descriptors. */
+    private fun chipOf(text: String): String = when {
+        Regex("(?i)esp32[- _]?s3\\b").containsMatchIn(text) -> "ESP32-S3"
+        Regex("(?i)esp32[- _]?c5\\b|\\bc5[- _]?mini\\b").containsMatchIn(text) -> "ESP32-C5"
+        Regex("(?i)esp32[- _]?c6\\b").containsMatchIn(text) -> "ESP32-C6"
+        Regex("(?i)esp32[- _]?c3\\b").containsMatchIn(text) -> "ESP32-C3"
+        Regex("(?i)\\besp32\\b").containsMatchIn(text) -> "ESP32"
+        else -> ""
     }
 
     /** The tool stopped answering; its card goes rather than showing a stale sweep. */

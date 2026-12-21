@@ -556,9 +556,15 @@ hardware signature - a Biscuit Pro/Ultra presents the C5 core and the WROOM modu
 serial ports at once. The **CYD** field firmware (the Signal IntelGo field tool for a
 Freenove/ESP32 Cheap Yellow Display) prints `Signal IntelGo sensor field vX.Y.Z (Freenove CYD
 2.8 ..., ESP32)` and a `CYD 2.8:` boot line; the app lists it as **CYD** with its version,
-labels it `CYD` on the board card, and reads its `board:` and `touch:` status lines. A board
-whose console stays quiet is still listed, as an ESP32 on the bridge that was detected. Wired
-boards never age out; they leave the roster when unplugged.
+labels it `CYD` on the board card, and reads its `board:` and `touch:` status lines. The
+**Attaky** field firmware (the Signal IntelGo field tool for the Attaky Cyber Deck Plus)
+prints `Signal IntelGo sensor field vX.Y.Z (Attaky Cyber Deck Plus, ESP32-S3)` and a `board:
+Attaky Cyber Deck Plus (ESP32-S3, 16MB)` status line; both the app and the desktop list it as
+**Attaky** with its version and ESP32-S3 chip. Both field firmwares also stream the same
+status and sweep transcript over their BLE service (`7a1f5e20-...`), which the Android app
+reads as a BLE board with the same annotations and sweep data. A board whose console stays
+quiet is still listed, as an ESP32 on the bridge that was detected. Wired boards never age
+out; they leave the roster when unplugged.
 
 Recognition is not the end of it: a wired board is polled, not just identified. Every few seconds the
 port is reopened, `gps`, `scanap` and the family's BLE verb (`bledetect` on GhostESP, `blescan` on

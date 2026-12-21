@@ -28,6 +28,7 @@ data class SensorIdentity(
         get() = when (family) {
             BoardFamily.SIGNALSENSOR -> "SignalSensor"
             BoardFamily.CYD -> "CYD"
+            BoardFamily.ATTAKY -> "Attaky"
             BoardFamily.GHOSTESP -> "GhostESP"
             BoardFamily.MARAUDER -> "Marauder"
             BoardFamily.BISCUIT -> "Biscuit"
@@ -53,6 +54,7 @@ data class SensorIdentity(
                 .firstOrNull { it.isNotEmpty() && (CHIP.containsMatchIn(it) || GENERIC.containsMatchIn(it) || FAMILY_WORDS.containsMatchIn(it)) }
                 ?: return null
             val family = when {
+                FAMILY_ATTAKY.containsMatchIn(text) -> BoardFamily.ATTAKY
                 FAMILY_CYD.containsMatchIn(text) -> BoardFamily.CYD
                 FAMILY_SENSOR.containsMatchIn(text) -> BoardFamily.SIGNALSENSOR
                 FAMILY_GHOST.containsMatchIn(text) -> BoardFamily.GHOSTESP
@@ -67,13 +69,16 @@ data class SensorIdentity(
             return SensorIdentity(family, chip, firmware, line.take(160))
         }
 
-        private val FAMILY_WORDS = Regex("""(?i)\b(?:ghostesp|marauder|biscuit|cyd)\b""")
+        private val FAMILY_WORDS = Regex("""(?i)\b(?:ghostesp|marauder|biscuit|cyd|attaky)\b""")
 
         /** The project's own firmware prints this on every boot and every `status`. */
         private val FAMILY_SENSOR = Regex("""(?i)\bsignal\s*intelgo\s*sensor\b""")
 
         /** The CYD field firmware names its board `Freenove CYD 2.8 ...` and `CYD 2.8: ...`. */
         private val FAMILY_CYD = Regex("""(?i)\bcyd\b""")
+
+        /** The Attaky field firmware names its board `Attaky Cyber Deck Plus, ESP32-S3`. */
+        private val FAMILY_ATTAKY = Regex("""(?i)\battaky\b""")
 
         private val FAMILY_GHOST = Regex("""(?i)\bghostesp\b""")
 

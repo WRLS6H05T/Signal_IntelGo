@@ -7,4 +7,4 @@ package dev.skyward.rf.scan
  * package is written in terms of it, and both the phone and the desk host have to name a board
  * the same way - a poll is a list of verbs, and the verbs depend on the family.
  */
-enum class BoardFamily { MARAUDER, GHOSTESP, BISCUIT, SIGNALSENSOR, CYD, ESP32 }
+enum class BoardFamily { MARAUDER, GHOSTESP, BISCUIT, SIGNALSENSOR, CYD, ATTAKY, ESP32 }
