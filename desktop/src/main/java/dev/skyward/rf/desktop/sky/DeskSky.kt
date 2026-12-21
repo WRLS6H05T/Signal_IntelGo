@@ -98,7 +98,7 @@ class DeskSky(
     private val cameras = CameraSource(http)
     private val kiwis = KiwiSource(http)
     private val incidents = IncidentSource(http, apiKey)
-    private val cyber = CyberThreatSource(http)
+    private val cyber = CyberThreatSource()
 
     /**
      * The mesh feed is the app's own source, moved into `:shared`, reading the same public brokers

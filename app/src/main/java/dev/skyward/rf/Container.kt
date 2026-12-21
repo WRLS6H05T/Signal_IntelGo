@@ -183,7 +183,7 @@ class Container(context: Context) {
     val incidents = IncidentSource(http) { settingsStore.current.tomtomKey }
     val mesh = MeshSource { settingsStore.current }
     /** Live cyber attacks from Check Point's public threat map feed. */
-    val cyberSource = dev.skyward.rf.sky.CyberThreatSource(http)
+    val cyberSource = dev.skyward.rf.sky.CyberThreatSource()
     val esp32Usb = UsbBoards(appContext)
     val esp32 = Esp32Source({ settingsStore.current }, esp32Usb)
 

@@ -20,6 +20,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.acos
 import kotlin.math.atan2
@@ -36,7 +37,7 @@ import kotlin.math.sqrt
  * to the other. No key is used. The endpoint is not a documented product API, so a failure here
  * leaves the rest of the map alone and the layer shows why it is empty.
  */
-class CyberThreatSource(private val http: OkHttpClient) {
+class CyberThreatSource {
 
     companion object {
         const val FEED_URL = "https://threatmap-api.checkpoint.com/ThreatMap/api/feed"
@@ -90,6 +91,18 @@ class CyberThreatSource(private val http: OkHttpClient) {
             )
         }
     }
+
+    /**
+     * The stream's own HTTP client. A server-sent event stream is one long read, so call and
+     * read timeouts are off: a shared client with a 25-second call timeout cut the feed every
+     * 25 seconds and forced a reconnect. Only the connect step has a limit.
+     */
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
 
     private val _attacks = MutableStateFlow<List<CyberAttackView>>(emptyList())
     val attacks: StateFlow<List<CyberAttackView>> = _attacks
