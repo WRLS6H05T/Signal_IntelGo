@@ -152,6 +152,7 @@ owns the receiver; this app only points you at it.
 public event stream behind Check Point's threat map (https://threatmap.checkpoint.com/): each
 attack names a source place and a target place, and the app draws a red-pink arc shooting along
 the great-circle path between them, lifting over the globe and fading after about four seconds.
+The desktop command centre reads the same feed with its own `CYBER` row and draws the same arcs.
 The stream is keyless and opens only while the `CYBER` row is on and the app is online; switching
 it off or going offline closes the connection and clears the arcs. The endpoint is not a
 documented product API and its terms are not published, so treat this layer as personal,

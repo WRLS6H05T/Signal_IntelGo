@@ -28,6 +28,9 @@ object Desk {
     val warn = Color(0xFFFDAE61)
     val bad = Color(0xFFD73027)
 
+    /** Live cyber attacks: the phone's red-pink, so the same arcs read the same on both screens. */
+    val cyber = Color(0xFFF43F5E)
+
     val mono: FontFamily = FontFamily.Monospace
 }
 

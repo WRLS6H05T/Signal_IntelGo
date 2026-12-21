@@ -2,6 +2,7 @@ package dev.skyward.rf.desktop.sky
 
 import dev.skyward.rf.core.AircraftView
 import dev.skyward.rf.core.CameraView
+import dev.skyward.rf.core.CyberAttackView
 import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.FileStore
 import dev.skyward.rf.core.IncidentKind
@@ -14,6 +15,7 @@ import dev.skyward.rf.core.Settings
 import dev.skyward.rf.desktop.drones.RidFeed
 import dev.skyward.rf.sky.AircraftSource
 import dev.skyward.rf.sky.CameraSource
+import dev.skyward.rf.sky.CyberThreatSource
 import dev.skyward.rf.sky.IncidentSource
 import dev.skyward.rf.sky.KiwiSource
 import dev.skyward.rf.sky.MeshSource
@@ -55,6 +57,8 @@ class DeskSky(
         val cameras: List<CameraView> = emptyList(),
         val kiwis: List<KiwiSdrView> = emptyList(),
         val incidents: List<IncidentView> = emptyList(),
+        /** Live cyber attacks from Check Point's public threat map feed. */
+        val cyber: List<CyberAttackView> = emptyList(),
         val satNote: String = "loading element sets…",
         val airNote: String = "no observer yet",
         val meshNote: String = "feed off",
@@ -62,6 +66,7 @@ class DeskSky(
         val camNote: String = "feed off",
         val kiwiNote: String = "feed off",
         val incidentNote: String = "feed off",
+        val cyberNote: String = "connecting…",
         val groups: Set<String> = emptySet(),
         val satsLive: Boolean = true,
         val airLive: Boolean = true,
@@ -72,6 +77,8 @@ class DeskSky(
         val wreckLive: Boolean = false,
         val medicLive: Boolean = false,
         val trafficLive: Boolean = false,
+        /** On by default, as on the phone: the same live arcs above the desk globe. */
+        val cyberLive: Boolean = true,
         /** Who is aboard the station, from the same roster feed the phone reads. */
         val crew: IssCrew.Crew? = null,
         val lastTick: Long = 0,
@@ -91,6 +98,7 @@ class DeskSky(
     private val cameras = CameraSource(http)
     private val kiwis = KiwiSource(http)
     private val incidents = IncidentSource(http, apiKey)
+    private val cyber = CyberThreatSource(http)
 
     /**
      * The mesh feed is the app's own source, moved into `:shared`, reading the same public brokers
@@ -182,6 +190,11 @@ class DeskSky(
                 "wreck" -> it.copy(wreckLive = on, incidentNote = if (on) "asking…" else "feed off")
                 "medic" -> it.copy(medicLive = on, incidentNote = if (on) "asking…" else "feed off")
                 "traffic" -> it.copy(trafficLive = on, incidentNote = if (on) "asking…" else "feed off")
+                "cyber" -> it.copy(
+                    cyberLive = on,
+                    cyberNote = if (on) "connecting…" else "feed off",
+                    cyber = if (on) it.cyber else emptyList(),
+                )
                 else -> it
             }
         }
@@ -192,6 +205,7 @@ class DeskSky(
                 _state.update { it.copy(meshNote = if (on) "connecting…" else "feed off", mesh = if (on) it.mesh else emptyList()) }
             }
             "uav" -> if (on) rid.start() else rid.stop()
+            "cyber" -> if (on) cyber.start(scope) { _state.value.cyberLive }
             "kiwi" -> if (on) refreshKiwis(observer) else _state.update { it.copy(kiwis = emptyList()) }
             "cam" -> if (on) {
                 val where = observer
@@ -222,6 +236,31 @@ class DeskSky(
 
     fun start() {
         reload()
+        // The cyber stream is the phone's own source, moved into `:shared`: one feed, one parser,
+        // the same arcs on both screens. It runs while the CYBER layer is on and stops when off.
+        cyber.start(scope) { _state.value.cyberLive }
+        scope.launch(Dispatchers.Default) {
+            while (isActive) {
+                val live = _state.value.cyberLive
+                val now = System.currentTimeMillis()
+                if (live) {
+                    val list = cyber.prune(now)
+                    val st = cyber.status.value
+                    val note = if (st.ok == true) {
+                        st.detail.ifBlank { "Check Point live feed" }
+                    } else {
+                        st.detail.takeUnless { it.contains("off") } ?: _state.value.cyberNote
+                    }
+                    val cur = _state.value
+                    if (cur.cyber != list || cur.cyberNote != note) {
+                        _state.update { it.copy(cyber = list, cyberNote = note) }
+                    }
+                } else if (_state.value.cyber.isNotEmpty() || _state.value.cyberNote != "feed off") {
+                    _state.update { it.copy(cyber = emptyList(), cyberNote = "feed off") }
+                }
+                delay(250L)
+            }
+        }
         scope.launch(Dispatchers.Default) {
             while (isActive) {
                 val positions = runCatching { tracker.positions(observer) }.getOrDefault(emptyList())

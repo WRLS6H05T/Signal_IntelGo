@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import dev.skyward.rf.core.AircraftView
 import dev.skyward.rf.core.CameraKind
 import dev.skyward.rf.core.CameraView
+import dev.skyward.rf.core.CyberAttackView
 import dev.skyward.rf.core.DroneView
 import dev.skyward.rf.core.IncidentKind
 import dev.skyward.rf.core.IncidentView
@@ -69,7 +70,9 @@ import dev.skyward.rf.core.MeshNode
 import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.SatView
 import dev.skyward.rf.sky.AircraftEase
+import dev.skyward.rf.sky.CyberThreatSource
 import dev.skyward.rf.sky.SatTracker
+import dev.skyward.rf.sky.greatCirclePoint
 import dev.skyward.rf.sky.SatelliteEase
 import dev.skyward.rf.desktop.hardware.BoardState
 import kotlin.math.abs
@@ -84,6 +87,8 @@ import kotlin.math.sqrt
 /** Which layers are drawn. The INTEL rows switch them, exactly as the app's table does. */
 data class GlobeLayers(
     val sats: Boolean = true,
+    /** Live cyber attacks: on by default, matching the phone. */
+    val cyber: Boolean = true,
     val aircraft: Boolean = true,
     val boards: Boolean = true,
     val wifi: Boolean = true,
@@ -202,6 +207,8 @@ fun MapView(
     cameras: List<CameraView> = emptyList(),
     kiwis: List<KiwiSdrView> = emptyList(),
     incidents: List<IncidentView> = emptyList(),
+    /** Live cyber attacks: arcs shooting from each source to its target. */
+    cyberAttacks: List<CyberAttackView> = emptyList(),
     /** The other device's shared catches: fixed ones only, moving catches are skipped. */
     peerEntities: List<PeerProtocol.Entity> = emptyList(),
 ) {
@@ -286,7 +293,8 @@ fun MapView(
         satEase.retain(satKeys)
     }
     var airClockMs by remember { mutableStateOf(0L) }
-    val hasMoving = (layers.aircraft && aircraft.isNotEmpty()) ||
+    val hasMoving = (layers.cyber && cyberAttacks.isNotEmpty()) ||
+        (layers.aircraft && aircraft.isNotEmpty()) ||
         (layers.sats && sats.isNotEmpty())
     LaunchedEffect(hasMoving) {
         if (!hasMoving) return@LaunchedEffect
@@ -409,6 +417,7 @@ fun MapView(
                 cameras = if (layers.cameras) cameras else emptyList(),
                 kiwis = if (layers.kiwis) kiwis else emptyList(),
                 incidents = incidents,
+                cyberAttacks = if (layers.cyber) cyberAttacks else emptyList(),
                 peerEntities = peerEntities,
             )
         }
@@ -517,6 +526,7 @@ private fun DrawScope.drawMap(
     cameras: List<CameraView>,
     kiwis: List<KiwiSdrView>,
     incidents: List<IncidentView>,
+    cyberAttacks: List<CyberAttackView>,
     peerEntities: List<PeerProtocol.Entity>,
 ) {
     @Suppress("UNUSED_EXPRESSION")
@@ -603,6 +613,75 @@ private fun DrawScope.drawMap(
         // slideshow. The margin keeps arrows and links that start just off the edge intact.
         if (pt[0] < -60f || pt[0] > width + 60f || pt[1] < -60f || pt[1] > height + 60f) return false
         return pt[2] > 0.02f
+    }
+
+    // ---- live cyber attacks: arcs shooting from source to target, the phone's own drawing ----
+    if (cyberAttacks.isNotEmpty()) {
+        val now = airNowMs
+        val steps = 24
+        val cyberColor = Desk.cyber
+        for (a in cyberAttacks) {
+            val life = (now - a.at).toFloat() / CyberThreatSource.TTL_MS.toFloat()
+            if (!life.isFinite() || life < 0f || life > 1f) continue
+            val fade = (1f - life).coerceIn(0f, 1f)
+            // The head reaches the target in the first part of the event's life, then the trail
+            // and impact ring fade out, exactly as on the phone.
+            val head = (life / 0.55f).coerceIn(0f, 1f)
+            val tail = (head - 0.30f).coerceAtLeast(0f)
+            val screen = FloatArray(2)
+            fun project(u: Double, out: FloatArray): Boolean {
+                val (lat, lon) = greatCirclePoint(a.srcLat, a.srcLon, a.dstLat, a.dstLon, u)
+                val altM = 900_000.0 * sin(Math.PI * u)
+                val lift = (ln(1.0 + altM / 500.0) * 0.022).coerceIn(0.0, 0.30)
+                if (!place(lat, lon, lift)) return false
+                out[0] = pt[0]
+                out[1] = pt[1]
+                return true
+            }
+            val arc = Path()
+            var started = false
+            for (i in 0..steps) {
+                val u = i.toDouble() / steps
+                if (!project(u, screen)) {
+                    started = false
+                    continue
+                }
+                if (started) arc.lineTo(screen[0], screen[1]) else { arc.moveTo(screen[0], screen[1]); started = true }
+            }
+            drawPath(arc, cyberColor.copy(alpha = 0.26f * fade), style = Stroke(1.3f * density))
+            val trail = Path()
+            var trailStarted = false
+            var hx = 0f
+            var hy = 0f
+            var headVisible = false
+            val tSteps = 14
+            for (i in 0..tSteps) {
+                val u = tail + (head - tail) * i / tSteps
+                if (project(u.toDouble(), screen)) {
+                    if (trailStarted) trail.lineTo(screen[0], screen[1]) else { trail.moveTo(screen[0], screen[1]); trailStarted = true }
+                    if (i == tSteps) { hx = screen[0]; hy = screen[1]; headVisible = true }
+                } else {
+                    trailStarted = false
+                }
+            }
+            if (trailStarted) {
+                drawPath(trail, cyberColor.copy(alpha = 0.9f * fade), style = Stroke(2.2f * density))
+            }
+            if (headVisible) {
+                drawCircle(cyberColor.copy(alpha = 0.25f * fade), radius = 7f * density, center = Offset(hx, hy))
+                drawCircle(cyberColor.copy(alpha = 0.95f * fade), radius = 2.6f * density, center = Offset(hx, hy))
+            }
+            if (head >= 1f && place(a.dstLat, a.dstLon, 0.0)) {
+                val hit = Offset(pt[0], pt[1])
+                drawCircle(
+                    cyberColor.copy(alpha = 0.7f * fade),
+                    radius = (4f + 6f * life) * density,
+                    center = hit,
+                    style = Stroke(1.5f * density),
+                )
+                drawCircle(cyberColor.copy(alpha = 0.9f * fade), radius = 2f * density, center = hit)
+            }
+        }
     }
 
     // ---- observer: the pin is the operator's own fix, so it does not belong to a layer ----

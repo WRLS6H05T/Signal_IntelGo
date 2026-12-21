@@ -234,7 +234,7 @@ class CyberThreatSource(private val http: OkHttpClient) {
  * instead of a straight line across Mercator space. The endpoints are returned exactly; two
  * identical points stay where they are.
  */
-internal fun greatCirclePoint(
+fun greatCirclePoint(
     lat1: Double,
     lon1: Double,
     lat2: Double,

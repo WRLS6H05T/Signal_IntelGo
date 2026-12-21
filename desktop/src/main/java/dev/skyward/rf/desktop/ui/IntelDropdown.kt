@@ -54,6 +54,7 @@ fun IntelDropdown(
 ) {
     val rows = listOf(
         LayerRow("SAT", "sat", Glyph.SAT, Desk.cyan),
+        LayerRow("CYBER", "cyber", Glyph.CYBER, Desk.cyber),
         LayerRow("AIR", "air", Glyph.AIR, Desk.text),
         LayerRow("UAV", "uav", Glyph.UAV, Desk.warn),
         LayerRow("MESH", "mesh", Glyph.MESH, Color(0xFF7BD88F)),
@@ -143,6 +144,7 @@ fun IntelDropdown(
             rows.forEach { row ->
                 val on = when (row.key) {
                     "sat" -> layers.sats
+                    "cyber" -> layers.cyber
                     "air" -> layers.aircraft
                     "uav" -> layers.drones
                     "mesh" -> layers.mesh
@@ -168,7 +170,7 @@ fun IntelDropdown(
             Spacer(Modifier.height(8.dp))
             // Each feed says what it is doing, so an empty layer is never mistaken for a working
             // one: "feed off" and "no BLE radio" are different facts from "nothing in range".
-            listOf("sat", "air", "mesh", "uav", "cam", "kiwi", "wreck").forEach { key ->
+            listOf("sat", "cyber", "air", "mesh", "uav", "cam", "kiwi", "wreck").forEach { key ->
                 val note = notes[key].orEmpty()
                 if (note.isNotBlank()) {
                     Text(

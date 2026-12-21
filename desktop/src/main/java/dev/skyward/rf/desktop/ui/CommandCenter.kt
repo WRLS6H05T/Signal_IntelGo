@@ -293,6 +293,7 @@ fun CommandCenter(
                 onLayer = { key, on ->
                     layers = when (key) {
                         "sat" -> layers.copy(sats = on)
+                        "cyber" -> layers.copy(cyber = on)
                         "air" -> layers.copy(aircraft = on)
                         "boards" -> layers.copy(boards = on)
                         "wifi" -> layers.copy(wifi = on)
@@ -310,6 +311,7 @@ fun CommandCenter(
                     // not keep spending the community feed's allowance, and the mesh brokers and
                     // the BLE scanner should not be left running behind a hidden layer either.
                     if (key == "sat") sky.setLayer("sat", on)
+                    if (key == "cyber") sky.setLayer("cyber", on)
                     if (key == "air") sky.setLayer("air", on)
                     if (key == "mesh") sky.setLayer("mesh", on)
                     if (key == "uav") sky.setLayer("uav", on)
@@ -507,6 +509,7 @@ private fun MapPane(
             cameras = skyState.cameras,
             kiwis = skyState.kiwis,
             incidents = skyState.incidents,
+            cyberAttacks = if (layers.cyber) skyState.cyber else emptyList(),
             peerEntities = peerIntel,
         )
 
@@ -670,6 +673,7 @@ private fun MapPane(
                 onLayer = onLayer,
                 counts = mapOf(
                     "SAT" to skyState.sats.size,
+                    "CYBER" to skyState.cyber.size,
                     "AIR" to skyState.aircraft.size,
                     "UAV" to skyState.drones.size,
                     "MESH" to skyState.mesh.size,
@@ -685,6 +689,7 @@ private fun MapPane(
                 logged = logged,
                 notes = mapOf(
                     "sat" to skyState.satNote,
+                    "cyber" to skyState.cyberNote,
                     "air" to skyState.airNote,
                     "mesh" to skyState.meshNote,
                     "uav" to skyState.droneNote,

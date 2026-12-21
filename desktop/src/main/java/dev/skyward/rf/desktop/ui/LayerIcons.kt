@@ -28,7 +28,7 @@ import kotlin.math.sin
  */
 enum class Glyph {
     SAT, AIR, UAV, MESH, ESP, WIFI, BLE, SPIN, CHEVRON, MAP, BOARD, LOG, SETUP,
-    LINK, SWEEP, RECORD, EXPORT, CAM, KIWI, WRECK, MEDIC, TRAFFIC,
+    LINK, SWEEP, RECORD, EXPORT, CAM, KIWI, WRECK, MEDIC, TRAFFIC, CYBER,
 }
 
 @Composable
@@ -267,6 +267,20 @@ private fun DrawScope.drawGlyph(glyph: Glyph, color: Color, filled: Boolean) {
             }
             drawPath(path, color, style = Stroke(width = stroke.width * 0.85f, cap = StrokeCap.Round))
             drawLine(color, Offset(cx, cy - s * 0.1f), Offset(cx, cy + s * 0.1f), stroke.width * 0.85f, StrokeCap.Round)
+        }
+
+        // A lightning bolt: an attack in flight.
+        Glyph.CYBER -> {
+            val path = Path().apply {
+                moveTo(cx + s * 0.05f, cy - s * 0.42f)
+                lineTo(cx - s * 0.26f, cy + s * 0.04f)
+                lineTo(cx - s * 0.02f, cy + s * 0.04f)
+                lineTo(cx - s * 0.12f, cy + s * 0.42f)
+                lineTo(cx + s * 0.28f, cy - s * 0.08f)
+                lineTo(cx + s * 0.03f, cy - s * 0.08f)
+                close()
+            }
+            drawPath(path, color)
         }
 
         // A gear's ring with teeth.
