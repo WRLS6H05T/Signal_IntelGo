@@ -3196,6 +3196,9 @@ private fun TacticalMap(
                 // globe is a disc with a meridian cut through it.
                 val baseR = if (m.logged) 5.4f * density else 4.4f * density
                 val r = baseR * when (m.layer) {
+                    // The desk's satellite glyph spans about 10 dp, so the phone's wings are cut
+                    // to the same size: a sky full of satellites must not hide the cyber arcs.
+                    Layer.SATELLITE -> 0.57f
                     Layer.CAMERA -> 1.5f
                     Layer.KIWI -> 1.6f
                     // A call is the smallest layer on the map and the one being looked for, so
