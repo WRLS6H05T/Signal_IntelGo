@@ -20,8 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +51,10 @@ import dev.skyward.rf.core.WifiSecurity
 import dev.skyward.rf.core.WifiVendor
 import dev.skyward.rf.peer.PeerProtocol
 import dev.skyward.rf.ui.theme.Sky
+import dev.skyward.rf.wardrive.LoggedCounts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,7 +63,6 @@ import java.util.Locale
 fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: () -> Unit) {
     val wd by c.wardrive.state.collectAsState()
     val rf by c.airspace.rfSnapshot.collectAsState()
-    val observer by c.observer.collectAsState()
     val counts by c.airspace.loggedCounts.collectAsState()
     val sky by c.airspace.state.collectAsState()
 
@@ -65,7 +72,46 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
     val wifiOn by c.rf.wifiEnabled.collectAsState()
     val bleOn by c.rf.bleEnabled.collectAsState()
 
-    val bestNow = rf.all.maxByOrNull { it.rssi }
+    val radios = remember(rf) { rf.all }
+    val bestNow = remember(radios) { radios.maxByOrNull { it.rssi } }
+    val clockFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    val scope = rememberCoroutineScope()
+    // Row text and facts are decoded off the main thread once per scan; each row is immutable,
+    // so a new sweep skips every row whose text did not change.
+    val radioRows by produceState(initialValue = emptyList<RadioRowState>(), radios) {
+        value = withContext(Dispatchers.Default) {
+            radios.map { o ->
+                RadioRowState(
+                    key = "${o.kind.name}:${o.id}",
+                    kind = o.kind,
+                    label = rfLabel(o.kind, o.id, o.name),
+                    detail = (if (o.kind == RfKind.BLE) o.name else o.id) +
+                        (if (o.channel > 0) " · ch ${o.channel}" else "") +
+                        (if (o.source.isNotBlank() && o.source != "local") " · ${o.source}" else ""),
+                    facts = observationFacts(o),
+                    open = WifiSecurity.isOpen(o.security),
+                    rssi = o.rssi,
+                    score = Geo.rssiToScore(o.rssi),
+                )
+            }
+        }
+    }
+    // The distribution walks every fix of a long drive, so it is counted off the main thread.
+    val distribution by produceState(
+        initialValue = SignalDistribution(List(5) { 0 }, true),
+        wd.points, radios,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val bins = IntArray(5)
+            val live = wd.points.isEmpty()
+            if (live) {
+                radios.forEach { bins[SignalScale.binOfScore(Geo.rssiToScore(it.rssi))]++ }
+            } else {
+                wd.points.forEach { bins[SignalScale.binOfScore(it.score)]++ }
+            }
+            SignalDistribution(bins.toList(), live)
+        }
+    }
 
     LazyColumn(
         modifier
@@ -96,7 +142,8 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                         .background(if (wd.active) Sky.danger else Sky.cyan)
                         .clickable {
                             if (wd.active) {
-                                c.wardrive.stop()
+                                // Stopping writes the whole drive and refreshes the session list.
+                                scope.launch(Dispatchers.IO) { c.wardrive.stop() }
                             } else if (!locOk) {
                                 onFixPermissions()
                             } else {
@@ -129,8 +176,7 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                     Spacer(Modifier.height(2.dp))
                     Text(
                         if (wd.active) {
-                            val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
-                            "since ${fmt.format(Date(wd.startedAt))} · ${wd.points.size} fixes"
+                            "since ${clockFmt.format(Date(wd.startedAt))} · ${wd.points.size} fixes"
                         } else {
                             "Path is coloured by the strongest signal at each fix"
                         },
@@ -191,11 +237,7 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                     StatCell("Now", "${bestNow?.rssi ?: 0} dBm", Modifier.weight(1f), accent = Color(SignalScale.colorOfDbm(bestNow?.rssi ?: -127)))
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    StatCell("GPS", if (observer != null) "lock" else "none", Modifier.weight(1f), accent = if (observer != null) Sky.cyan else Sky.danger)
-                    StatCell("Sats logged", counts.sats.toString(), Modifier.weight(1f), accent = Sky.logged)
-                    StatCell("Aircraft logged", counts.aircraft.toString(), Modifier.weight(1f), accent = Sky.logged)
-                }
+                LiveGpsRow(c, counts)
             }
         }
 
@@ -244,15 +286,10 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
 
         // ---- colour distribution ----
         item {
-            val bins = IntArray(5)
+            val bins = distribution.bins
             // Idle drives have no fixes yet, so the live radios fill the bars instead of an
             // all-zero chart. Once a drive has points, the drive's bins win.
-            val live = wd.points.isEmpty()
-            if (live) {
-                rf.all.forEach { bins[SignalScale.binOfScore(Geo.rssiToScore(it.rssi))]++ }
-            } else {
-                wd.points.forEach { bins[SignalScale.binOfScore(it.score)]++ }
-            }
+            val live = distribution.live
             val max = bins.maxOrNull()?.coerceAtLeast(1) ?: 1
             SectionCard(title = "Signal distribution", trailing = if (live) "live" else "5 bins") {
                 Row(
@@ -288,7 +325,7 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
 
         // ---- heard now ----
         item {
-            SectionCard(title = "Heard now", trailing = "${rf.all.size} radios") {
+            SectionCard(title = "Heard now", trailing = "${radios.size} radios") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ToggleChip("WIFI", rf.wifi.size, Sky.cyan, wifiOn) { c.rf.setWifiEnabled(!wifiOn) }
                     ToggleChip("BLE", rf.ble.size, Sky.mesh, bleOn) { c.rf.setBleEnabled(!bleOn) }
@@ -300,7 +337,7 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                if (rf.all.isEmpty()) {
+                if (radios.isEmpty()) {
                     Text(
                         if (wifiOk || bleOk) "No radios heard yet — scanning continues."
                         else "Grant permissions to scan.",
@@ -309,14 +346,14 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rf.all.forEach { o -> ObservationRow(o) }
+                        radioRows.forEach { row -> ObservationRow(row) }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
                 // The same table carries three radios now, so it says which one heard the row:
                 // a network in this list may have come from this phone, the peer or a board.
                 Text(
-                    "heard here ${rf.all.count { it.source == "local" }} \u00b7 by peer " +
+                    "heard here ${radios.count { it.source == "local" }} \u00b7 by peer " +
                         "${c.rf.peerCount()} \u00b7 by board ${c.rf.boardCount()}",
                     color = Sky.textDim,
                     fontSize = 9.sp,
@@ -374,45 +411,69 @@ internal fun observationFacts(o: RfObservation): List<String> = listOfNotNull(
     MacAddress.identity(o.id, o.kind).takeIf { it.isNotBlank() },
 )
 
+/** Row text, decoded once off the main thread and compared by value on later sweeps. */
+@Immutable
+private data class RadioRowState(
+    val key: String,
+    val kind: RfKind,
+    val label: String,
+    val detail: String,
+    val facts: List<String>,
+    val open: Boolean,
+    val rssi: Int,
+    val score: Int,
+)
+
+/** Five-bin distribution, counted off the main thread. */
+@Immutable
+private data class SignalDistribution(val bins: List<Int>, val live: Boolean)
+
 @Composable
-private fun ObservationRow(o: RfObservation) {
-    val color = Color(SignalScale.colorOfDbm(o.rssi))
-    val score = Geo.rssiToScore(o.rssi)
+private fun LiveGpsRow(c: Container, counts: LoggedCounts) {
+    val observer by c.observer.collectAsState()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        StatCell(
+            "GPS",
+            if (observer != null) "lock" else "none",
+            Modifier.weight(1f),
+            accent = if (observer != null) Sky.cyan else Sky.danger,
+        )
+        StatCell("Sats logged", counts.sats.toString(), Modifier.weight(1f), accent = Sky.logged)
+        StatCell("Aircraft logged", counts.aircraft.toString(), Modifier.weight(1f), accent = Sky.logged)
+    }
+}
+
+@Composable
+private fun ObservationRow(row: RadioRowState) {
+    val color = Color(SignalScale.colorOfScore(row.score))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (o.kind == RfKind.WIFI) "WIFI" else "BLE ",
+            if (row.kind == RfKind.WIFI) "WIFI" else "BLE ",
             style = SkywardThemeLabel(),
-            color = if (o.kind == RfKind.WIFI) Sky.cyan else Sky.mesh,
+            color = if (row.kind == RfKind.WIFI) Sky.cyan else Sky.mesh,
             modifier = Modifier.width(38.dp),
         )
         Column(Modifier.weight(1f)) {
             Text(
-                rfLabel(o.kind, o.id, o.name),
+                row.label,
                 color = Sky.text,
                 fontSize = 12.sp,
                 maxLines = 1,
             )
             Text(
-                // The address is already the headline for a BLE device, so its name goes here.
-                (if (o.kind == RfKind.BLE) o.name else o.id) +
-                    (if (o.channel > 0) " · ch ${o.channel}" else "") +
-                    // Which radio heard it: this handset, the other phone, or a board on the
-                    // cable. Without the tag a peer's find looked like the phone's own.
-                    (if (o.source.isNotBlank() && o.source != "local") " · ${o.source}" else ""),
+                row.detail,
                 color = Sky.textDim,
                 fontSize = 9.sp,
                 maxLines = 1,
             )
-            val facts = observationFacts(o)
-            if (facts.isNotEmpty()) {
+            if (row.facts.isNotEmpty()) {
                 // An open network is the one a scan is out looking for, so the word that says
                 // so is the only coloured part of the line.
-                val open = WifiSecurity.isOpen(o.security)
                 Text(
                     buildAnnotatedString {
-                        facts.forEachIndexed { i, fact ->
+                        row.facts.forEachIndexed { i, fact ->
                             if (i > 0) append(" \u00b7 ")
-                            if (i == 0 && open) {
+                            if (i == 0 && row.open) {
                                 withStyle(SpanStyle(color = Sky.warn)) { append(fact) }
                             } else {
                                 append(fact)
@@ -435,14 +496,14 @@ private fun ObservationRow(o: RfObservation) {
         ) {
             Box(
                 Modifier
-                    .fillMaxWidth(score / 100f)
+                    .fillMaxWidth(row.score / 100f)
                     .height(5.dp)
                     .background(color),
             )
         }
         Spacer(Modifier.width(6.dp))
         Text(
-            "${o.rssi}",
+            "${row.rssi}",
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
             color = color,

@@ -52,14 +52,24 @@ data class LoggedSignal(
     val serviceUuids: List<String> = emptyList(),
 )
 
-class SignalLog(private val store: FileStore) {
+class SignalLog(
+    private val store: FileStore,
+    /** False lets the app load the table off the main thread; tests and tools load at once. */
+    autoLoad: Boolean = true,
+) {
 
     companion object {
         private const val FILE = "signals_v1.json"
+
+        /** The five bin colours already written as hex: no String.format per loaded row. */
+        private val BIN_HEX = Array(SignalScale.BIN_COUNT) { bin ->
+            String.format(Locale.US, "#%06X", SignalScale.binArgb[bin] and 0xFFFFFF)
+        }
     }
 
     private val lock = Any()
     private val table = LinkedHashMap<String, LoggedSignal>()
+    private var loaded = false
 
     private val _count = MutableStateFlow(0)
     val count: StateFlow<Int> = _count
@@ -69,12 +79,20 @@ class SignalLog(private val store: FileStore) {
     val entries: StateFlow<List<LoggedSignal>> = _entries
 
     init {
+        if (autoLoad) load()
+    }
+
+    /** Reads the saved table. Safe to call from a background thread. */
+    fun load() = synchronized(lock) { ensureLoaded() }
+
+    /** Caller holds [lock]. */
+    private fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
         store.read<List<LoggedSignal>>(FILE)?.forEach {
             // Repaint old rows on the current blue scale: a stored colour may predate the scale.
-            val fixed = it.copy(
-                bin = SignalScale.binOfScore(it.score),
-                color = hex(SignalScale.colorOfScore(it.score)),
-            )
+            val bin = SignalScale.binOfScore(it.score)
+            val fixed = it.copy(bin = bin, color = BIN_HEX[bin])
             table[keyOf(fixed.kind, fixed.id)] = fixed
         }
         _count.value = table.size
@@ -82,8 +100,6 @@ class SignalLog(private val store: FileStore) {
     }
 
     private fun keyOf(kind: RfKind, id: String) = kind.name + ":" + id
-
-    private fun hex(argb: Int) = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
 
     /**
      * Records [observations] at one fix. A null or non-finite fix drops them: a signal with no
@@ -99,6 +115,7 @@ class SignalLog(private val store: FileStore) {
         if (lat == null || lon == null) return
         if (!lat.isFinite() || !lon.isFinite()) return
         synchronized(lock) {
+            ensureLoaded()
             var changed = false
             for (o in observations) {
                 if (o.id.isBlank()) continue
@@ -107,6 +124,7 @@ class SignalLog(private val store: FileStore) {
                 val previous = table[key]
                 if (previous != null && previous.score >= score) continue
                 changed = true
+                val bin = SignalScale.binOfScore(score)
                 table[key] = LoggedSignal(
                     id = o.id,
                     kind = o.kind,
@@ -117,8 +135,8 @@ class SignalLog(private val store: FileStore) {
                     name = o.name.ifBlank { previous?.name.orEmpty() },
                     rssi = o.rssi,
                     score = score,
-                    bin = SignalScale.binOfScore(score),
-                    color = hex(SignalScale.colorOfScore(score)),
+                    bin = bin,
+                    color = BIN_HEX[bin],
                     lat = lat,
                     lon = lon,
                     at = now,
@@ -142,7 +160,10 @@ class SignalLog(private val store: FileStore) {
         _entries.value = table.values.toList()
     }
 
-    fun snapshot(): List<LoggedSignal> = synchronized(lock) { table.values.toList() }
+    fun snapshot(): List<LoggedSignal> = synchronized(lock) {
+        ensureLoaded()
+        table.values.toList()
+    }
 
     fun save() {
         val list = snapshot()
@@ -150,8 +171,11 @@ class SignalLog(private val store: FileStore) {
     }
 
     fun clear() {
-        synchronized(lock) { table.clear() }
-        publish()
+        synchronized(lock) {
+            ensureLoaded()
+            table.clear()
+            publish()
+        }
         store.write(FILE, emptyList<LoggedSignal>())
     }
 

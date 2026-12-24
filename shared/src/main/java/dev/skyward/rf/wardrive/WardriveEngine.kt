@@ -25,6 +25,8 @@ class WardriveEngine(
     private val store: FileStore,
     private val logged: LoggedRegistry,
     private val maxNetworksPerPoint: Int = 10,
+    /** False lets the app read the session list off the main thread; tests load at once. */
+    autoLoad: Boolean = true,
 ) {
 
     data class State(
@@ -64,7 +66,7 @@ class WardriveEngine(
     private var lastLon = 0.0
 
     init {
-        refreshSessions()
+        if (autoLoad) refreshSessions()
     }
 
     fun start(name: String? = null): Boolean {

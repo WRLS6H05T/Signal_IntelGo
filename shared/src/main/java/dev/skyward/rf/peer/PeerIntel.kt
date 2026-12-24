@@ -19,7 +19,12 @@ import kotlinx.serialization.Serializable
  * grow the table, only refresh it. Oldest first, so a trim drops the oldest and the newest share is
  * what is offered first.
  */
-class PeerIntel(private val store: FileStore, private val keep: Int = KEEP) {
+class PeerIntel(
+    private val store: FileStore,
+    private val keep: Int = KEEP,
+    /** False lets the app read the table off the main thread; tests and tools load at once. */
+    autoLoad: Boolean = true,
+) {
 
     /** One shared entity, with when it arrived and the device that gave it. */
     @Serializable
@@ -45,17 +50,36 @@ class PeerIntel(private val store: FileStore, private val keep: Int = KEEP) {
     /** Counts merges, so a write that raced a merge does not clear the flag for it. */
     private var generation = 0L
 
+    @Volatile
+    private var loaded = false
+
     init {
-        store.read<List<Shared>>(FILE)?.forEach { table[it.entity.key] = it }
+        if (autoLoad) load()
+    }
+
+    /** Reads the saved table. Safe to call from a background thread. */
+    fun load() {
+        if (loaded) return
+        synchronized(lock) {
+            if (loaded) return
+            store.read<List<Shared>>(FILE)?.forEach { table[it.entity.key] = it }
+            loaded = true
+        }
     }
 
     /** The intel held now, oldest first. */
-    fun all(): List<PeerProtocol.Entity> = synchronized(lock) { table.values.map { it.entity } }
+    fun all(): List<PeerProtocol.Entity> {
+        load()
+        return synchronized(lock) { table.values.map { it.entity } }
+    }
 
     /** As [all], newest first: the order to offer it in. */
     fun newestFirst(): List<PeerProtocol.Entity> = all().asReversed()
 
-    fun count(): Int = synchronized(lock) { table.size }
+    fun count(): Int {
+        load()
+        return synchronized(lock) { table.size }
+    }
 
     /**
      * Merges what [from] just shared, and returns the whole table oldest first.
@@ -69,6 +93,7 @@ class PeerIntel(private val store: FileStore, private val keep: Int = KEEP) {
         from: String = "",
         now: Long = System.currentTimeMillis(),
     ): List<PeerProtocol.Entity> {
+        load()
         synchronized(lock) {
             for (e in incoming) {
                 if (e.id.isBlank() || !e.lat.isFinite() || !e.lon.isFinite()) continue
@@ -101,6 +126,7 @@ class PeerIntel(private val store: FileStore, private val keep: Int = KEEP) {
 
     /** Writes the table out if it has changed; false when there was nothing to write. */
     fun saveIfDirty(): Boolean {
+        load()
         val snapshot: List<Shared>
         val stamp: Long
         synchronized(lock) {

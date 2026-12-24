@@ -84,6 +84,58 @@ object Spectrum {
         return out
     }
 
+    /**
+     * One centred frame of dBFS, low frequency first, for a raw complex capture.
+     *
+     * [analyse] keeps the positive half of the FFT, which suits a pipe that has no tuner control.
+     * A burst from ESP-SDR is a full complex capture around its tuned centre, so the FFT is
+     * shifted: negative frequencies first, then DC, then positive frequencies. The bar in the
+     * middle of the trace is then the frequency the radio was tuned to.
+     */
+    fun analyseCentred(iq: ByteArray, bins: Int = BINS): FloatArray {
+        val frames = iq.size / 2
+        val n = pow2Floor(minOf(frames, FFT_SIZE))
+        if (n < 64 || bins < 1) return FloatArray(bins.coerceAtLeast(1)) { FLOOR }
+        val start = frames - n
+        val re = FloatArray(n)
+        val im = FloatArray(n)
+        var meanI = 0f
+        var meanQ = 0f
+        for (i in 0 until n) {
+            val at = (start + i) * 2
+            meanI += (iq[at].toInt() and 0xFF)
+            meanQ += (iq[at + 1].toInt() and 0xFF)
+        }
+        meanI /= n
+        meanQ /= n
+        val denom = (n - 1).coerceAtLeast(1)
+        for (i in 0 until n) {
+            val at = (start + i) * 2
+            val w = 0.5f - 0.5f * cos(2.0 * PI * i / denom).toFloat()
+            re[i] = (((iq[at].toInt() and 0xFF) - meanI) / 128f) * w
+            im[i] = (((iq[at + 1].toInt() and 0xFF) - meanQ) / 128f) * w
+        }
+        fft(re, im)
+
+        val out = FloatArray(bins)
+        val per = (n / bins).coerceAtLeast(1)
+        for (b in 0 until bins) {
+            var sum = 0.0
+            var count = 0
+            for (k in 0 until per) {
+                val raw = b * per + k
+                if (raw >= n) break
+                val i = (raw + n / 2) % n
+                val power = (re[i] * re[i] + im[i] * im[i]).toDouble()
+                sum += power
+                count++
+            }
+            val power = if (count == 0) 0.0 else sum / count
+            out[b] = (10.0 * log10(power + 1e-12)).toFloat().coerceIn(FLOOR, 0f)
+        }
+        return out
+    }
+
     /** Index of the strongest bar: where the carrier is, as far as this frame can tell. */
     fun peakBin(bins: FloatArray): Int {
         var best = 0

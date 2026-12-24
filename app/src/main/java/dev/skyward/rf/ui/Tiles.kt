@@ -436,10 +436,26 @@ class TileStore(
     }
 
     /**
-     * Nearest cached ancestor covering the same ground. A zoom step then never shows an empty
-     * map while the exact level downloads: the parent is stretched over the child's area.
+     * A tile ready for `drawImage`. Memory only on purpose: the draw phase must never open a
+     * file, decode a bitmap or recolour 65,536 pixels, because all of that is a dropped frame.
+     * [load] fills these caches on a background thread and bumps the tile version when ready.
      */
-    fun ancestor(z: Int, x: Int, y: Int): TileFallback? {
+    fun cachedImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): ImageBitmap? {
+        val k = key(z, x, y)
+        val cache = cacheFor(palette)
+        cache.get(k)?.let { return it }
+        // The plain palette is just a wrapper around the decoded bitmap, which is cheap enough
+        // to rebuild once if its wrapper was evicted ahead of the bitmap itself.
+        if (palette == MapPalettes.GREY) {
+            val bmp = memory.get(k) ?: return null
+            return bmp.asImageBitmap().also { images.put(k, it) }
+        }
+        return null
+    }
+
+    /** Nearest ancestor already toned for this palette; memory only, for the draw phase. */
+    fun ancestorImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): TileImage? {
+        val cache = cacheFor(palette)
         var cz = z
         var cx = x
         var cy = y
@@ -447,33 +463,15 @@ class TileStore(
             cz -= 1
             cx = cx shr 1
             cy = cy shr 1
-            val bmp = cached(cz, cx, cy) ?: continue
+            val image = cache.get(key(cz, cx, cy)) ?: continue
             val n = 1 shl (z - cz)
-            val span = bmp.width / n
+            val span = image.width / n
             if (span < 1) continue
             val subX = x - (cx shl (z - cz))
             val subY = y - (cy shl (z - cz))
-            return TileFallback(bmp, subX * span, subY * span, span, cz, cx, cy)
+            return TileImage(image, subX * span, subY * span, span)
         }
         return null
-    }
-
-    /** A tile ready for `drawImage`: [cached], with its image wrapper made once per palette. */
-    fun cachedImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): ImageBitmap? {
-        val k = key(z, x, y)
-        val cache = cacheFor(palette)
-        cache.get(k)?.let { return it }
-        val bmp = cached(z, x, y) ?: return null
-        return toned(palette, bmp).also { cache.put(k, it) }
-    }
-
-    /** [ancestor], with the parent's image wrapper reused rather than rebuilt. */
-    fun ancestorImage(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): TileImage? {
-        val fb = ancestor(z, x, y) ?: return null
-        val pk = key(fb.z, fb.x, fb.y)
-        val cache = cacheFor(palette)
-        val image = cache.get(pk) ?: toned(palette, fb.bitmap).also { cache.put(pk, it) }
-        return TileImage(image, fb.srcX, fb.srcY, fb.srcSize)
     }
 
     /**
@@ -489,39 +487,67 @@ class TileStore(
         x: Int,
         y: Int,
         palette: String = MapPalettes.GREY,
+        /** False in offline mode: read the disk cache, never the network. */
+        allowDownload: Boolean = true,
     ): Boolean {
-        if (cached(z, x, y) != null) return false
         val k = key(z, x, y)
-        if (!inFlight.add(k)) return false
+        val target = cacheFor(palette)
+        if (memory.get(k) != null && target.get(k) != null) return false
+        // Keyed by palette too: a palette switch must not be skipped because the old tone is
+        // still downloading for the same tile.
+        val flight = k * 31L + palette.hashCode()
+        if (!inFlight.add(flight)) return false
         try {
             return withContext(Dispatchers.IO) {
-                val req = Request.Builder()
-                    .url(TileSources.url(source, z, x, y))
-                    .header("User-Agent", "Signal_IntelGo/1.0 (Android; wardriving app)")
-                    .build()
-                runCatching {
-                    http.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use false
-                        val bytes = resp.body?.bytes() ?: return@use false
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use false
-                        memory.put(k, bmp)
-                        // A toned palette is built here, on the download's own thread, instead of
-                        // inside the frame that first draws the tile.
-                        if (palette != MapPalettes.GREY) {
-                            val cache = cacheFor(palette)
-                            if (cache.get(k) == null) cache.put(k, toned(palette, bmp))
+                var fresh = false
+                var bmp = memory.get(k)
+                if (bmp == null) {
+                    // A tile already on disk is decoded here rather than inside the draw call.
+                    val f = fileFor(z, x, y)
+                    if (f.exists()) {
+                        bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                        if (bmp != null) {
+                            memory.put(k, bmp)
+                            fresh = true
                         }
-                        runCatching {
-                            val f = fileFor(z, x, y)
-                            f.parentFile?.mkdirs()
-                            f.writeBytes(bytes)
-                        }
-                        true
                     }
-                }.getOrDefault(false)
+                }
+                if (bmp == null && allowDownload) {
+                    val req = Request.Builder()
+                        .url(TileSources.url(source, z, x, y))
+                        .header("User-Agent", "Signal_IntelGo/1.0 (Android; wardriving app)")
+                        .build()
+                    val bytes = runCatching {
+                        http.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            resp.body?.bytes()
+                        }
+                    }.getOrNull()
+                    if (bytes != null) {
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded != null) {
+                            bmp = decoded
+                            memory.put(k, decoded)
+                            fresh = true
+                            runCatching {
+                                val f = fileFor(z, x, y)
+                                f.parentFile?.mkdirs()
+                                f.writeBytes(bytes)
+                            }
+                        }
+                    }
+                }
+                if (bmp != null) {
+                    // A toned palette is built here, on a background thread, never in a frame.
+                    if (target.get(k) == null) {
+                        target.put(k, toned(palette, bmp))
+                        fresh = true
+                    }
+                }
+                fresh
             }
         } finally {
-            inFlight.remove(k)
+            inFlight.remove(flight)
         }
     }
 
@@ -598,7 +624,8 @@ class TileStore(
         var saved = 0
         var done = 0
         for (t in list) {
-            if (cached(t.z, t.x, t.y) == null && load(source, t.z, t.x, t.y)) saved++
+            val missing = withContext(Dispatchers.IO) { cached(t.z, t.x, t.y) == null }
+            if (missing && load(source, t.z, t.x, t.y)) saved++
             done++
             // Not every tile: a few hundred recompositions of the label is wasted work.
             if (done % 8 == 0 || done == list.size) onProgress(done, list.size)

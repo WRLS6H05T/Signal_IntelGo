@@ -29,6 +29,8 @@ import java.util.concurrent.ConcurrentHashMap
 class SatTracker(
     private val store: FileStore,
     private val http: OkHttpClient,
+    /** False lets the app read the TLE cache off the main thread; tools load at once. */
+    autoLoad: Boolean = true,
 ) {
 
     companion object {
@@ -105,12 +107,25 @@ class SatTracker(
     data class RefreshResult(val ok: Boolean, val count: Int, val detail: String, val fetchedAt: Long)
 
     private val propagators = ConcurrentHashMap<String, TLEPropagator>()
+    @Volatile
     private var cache: CacheFile = CacheFile()
     private var lastError: String? = null
+    @Volatile
+    private var loaded = false
 
     init {
-        // Collapse on load too: a cache written by an older build still holds every module.
-        store.read<CacheFile>(CACHE_FILE)?.let { cache = it.copy(sats = collapseIss(it.sats)) }
+        if (autoLoad) load()
+    }
+
+    /** Reads the cached element sets. Safe to call from a background thread. */
+    fun load() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            // Collapse on load too: a cache written by an older build still holds every module.
+            store.read<CacheFile>(CACHE_FILE)?.let { cache = it.copy(sats = collapseIss(it.sats)) }
+            loaded = true
+        }
     }
 
     /**
@@ -139,14 +154,20 @@ class SatTracker(
     }
 
     fun knownGroups(): List<String> = KNOWN_GROUPS
-    fun cacheAgeMs(now: Long = System.currentTimeMillis()): Long =
-        if (cache.fetchedAt == 0L) Long.MAX_VALUE else (now - cache.fetchedAt).coerceAtLeast(0L)
+    fun cacheAgeMs(now: Long = System.currentTimeMillis()): Long {
+        load()
+        return if (cache.fetchedAt == 0L) Long.MAX_VALUE else (now - cache.fetchedAt).coerceAtLeast(0L)
+    }
 
-    fun cachedCount(): Int = cache.sats.size
+    fun cachedCount(): Int {
+        load()
+        return cache.sats.size
+    }
     fun error(): String? = lastError
 
     /** Downloads and stores element sets for the requested CelesTrak groups. */
     suspend fun refresh(groups: List<String>, force: Boolean = false): RefreshResult = withContext(Dispatchers.IO) {
+        load()
         val wanted = groups.ifEmpty { listOf("stations") }
         val fresh = !force && cacheAgeMs() < MAX_AGE_MS && cache.groups.containsAll(wanted) && cache.sats.isNotEmpty()
         if (fresh) {
@@ -254,7 +275,10 @@ class SatTracker(
     }
 
     /** How many BIRDS-3 objects currently have live elements; normally zero. */
-    fun birds3Count(): Int = cache.sats.count { it.noradId in BIRDS3_IDS }
+    fun birds3Count(): Int {
+        load()
+        return cache.sats.count { it.noradId in BIRDS3_IDS }
+    }
 
     private fun parseTle(text: String): List<CachedTle> {
         val lines = text.split('\n').map { it.trimEnd('\r') }.filter { it.isNotBlank() }
@@ -306,6 +330,7 @@ class SatTracker(
         gpsOnly: Boolean = false,
     ): List<SatView> =
         withContext(Dispatchers.Default) {
+            load()
             if (cache.sats.isEmpty()) return@withContext emptyList()
             val date = AbsoluteDate(Date(nowMs), TimeScalesFactory.getTAI())
             val out = ArrayList<SatView>(cache.sats.size)

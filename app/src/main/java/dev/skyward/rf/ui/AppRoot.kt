@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,8 @@ import androidx.core.content.ContextCompat
 import dev.skyward.rf.Container
 import dev.skyward.rf.core.Watcher
 import dev.skyward.rf.ui.theme.Sky
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private fun requiredPermissions(): List<String> {
     val list = mutableListOf(
@@ -66,6 +69,9 @@ private fun requiredPermissions(): List<String> {
 fun AppRoot(c: Container) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
+    // Kept above the tabs so returning to the map lands where the operator left it.
+    val mapCamera = remember { MapCameraState(startZoom = 11.0) }
+    val scope = rememberCoroutineScope()
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -100,7 +106,9 @@ fun AppRoot(c: Container) {
         c.voice.nav.collect { request ->
             when (request) {
                 is Watcher.Nav.Go -> {
-                    if (request.tab == Watcher.Tab.LOG) c.wardrive.refreshSessions()
+                    if (request.tab == Watcher.Tab.LOG) {
+                        scope.launch(Dispatchers.IO) { c.wardrive.refreshSessions() }
+                    }
                     tab = request.tab.index
                     barOpen = false
                 }
@@ -127,7 +135,7 @@ fun AppRoot(c: Container) {
                 .padding(inner),
         ) {
             when (tab) {
-                0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 })
+                0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 }, camera = mapCamera)
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
                 else -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
@@ -157,7 +165,9 @@ fun AppRoot(c: Container) {
                 ) {
                     tabs.forEach { (label, icon, index) ->
                         BottomTab(label, icon, tab == index) {
-                            if (index == 2) c.wardrive.refreshSessions()
+                            if (index == 2) {
+                                scope.launch(Dispatchers.IO) { c.wardrive.refreshSessions() }
+                            }
                             tab = index
                             barOpen = false
                         }

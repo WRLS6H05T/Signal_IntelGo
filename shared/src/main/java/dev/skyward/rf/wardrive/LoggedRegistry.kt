@@ -13,7 +13,11 @@ import java.util.concurrent.ConcurrentHashMap
  * The map paints these entities in the "logged" colour (see SignalScale.LOGGED_COLOR) and
  * the HUD shows how many of each layer have been caught on this device.
  */
-class LoggedRegistry(private val store: FileStore) {
+class LoggedRegistry(
+    private val store: FileStore,
+    /** False lets the app read the file off the main thread; tests and tools load at once. */
+    autoLoad: Boolean = true,
+) {
 
     private val file = "logged_entities_v1.json"
     private val map = ConcurrentHashMap<String, LoggedEntity>()
@@ -23,10 +27,23 @@ class LoggedRegistry(private val store: FileStore) {
     @Volatile
     private var dirty = false
 
+    @Volatile
+    private var loaded = false
+
     init {
-        val loaded = store.read<List<LoggedEntity>>(file).orEmpty()
-        loaded.forEach { map[it.key] = it }
-        _state.value = map.toMap()
+        if (autoLoad) load()
+    }
+
+    /** Reads the saved table. Safe to call from a background thread. */
+    fun load() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            val saved = store.read<List<LoggedEntity>>(file).orEmpty()
+            saved.forEach { map[it.key] = it }
+            _state.value = map.toMap()
+            loaded = true
+        }
     }
 
     fun key(layer: Layer, id: String): String = "${layer.name}:$id"
@@ -43,6 +60,7 @@ class LoggedRegistry(private val store: FileStore) {
     )
 
     fun log(layer: Layer, id: String, name: String, lat: Double, lon: Double, now: Long = System.currentTimeMillis()) {
+        load()
         put(layer, id, name, lat, lon, "", now)
         publish()
     }
@@ -57,6 +75,7 @@ class LoggedRegistry(private val store: FileStore) {
      */
     fun logBatch(now: Long, sightings: List<Sighting>) {
         if (sightings.isEmpty()) return
+        load()
         for (s in sightings) put(s.layer, s.id, s.name, s.lat, s.lon, s.detail, now)
         publish()
     }
@@ -108,19 +127,35 @@ class LoggedRegistry(private val store: FileStore) {
         _state.value = map.toMap()
     }
 
-    fun contains(layer: Layer, id: String): Boolean = map.containsKey(key(layer, id))
+    fun contains(layer: Layer, id: String): Boolean {
+        load()
+        return map.containsKey(key(layer, id))
+    }
 
     /** One entity if the registry holds it, so a caller can borrow what it already knows. */
-    fun find(layer: Layer, id: String): LoggedEntity? = map[key(layer, id)]
+    fun find(layer: Layer, id: String): LoggedEntity? {
+        load()
+        return map[key(layer, id)]
+    }
 
-    fun count(layer: Layer): Int = map.values.count { it.layer == layer }
+    fun count(layer: Layer): Int {
+        load()
+        return map.values.count { it.layer == layer }
+    }
 
-    fun entitiesFor(layer: Layer): List<LoggedEntity> = map.values.filter { it.layer == layer }
+    fun entitiesFor(layer: Layer): List<LoggedEntity> {
+        load()
+        return map.values.filter { it.layer == layer }
+    }
 
-    fun all(): List<LoggedEntity> = map.values.toList()
+    fun all(): List<LoggedEntity> {
+        load()
+        return map.values.toList()
+    }
 
     /** Flush to disk; call on pause/stop rather than on every sighting. */
     fun save() {
+        load()
         if (!dirty) return
         // Only a write that reached the disk clears the flag. Clearing it regardless made a
         // failed save permanent: the table in memory kept growing while the file on disk stayed
@@ -129,6 +164,7 @@ class LoggedRegistry(private val store: FileStore) {
     }
 
     fun clear() {
+        load()
         map.clear()
         _state.value = emptyMap()
         store.write(file, emptyList<LoggedEntity>())

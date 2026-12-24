@@ -52,6 +52,12 @@ import java.util.Locale
 private val SdrPresets = listOf(100.0, 145.0, 315.0, 433.92, 868.0, 915.0)
 
 /**
+ * ESP-SDR hears around 2.4 GHz: the Wi-Fi channel centres the ESP32 receiver actually locks onto.
+ * The RTL-SDR presets sit far below that band and would not tune.
+ */
+private val EspSdrPresets = listOf(2400.0, 2412.0, 2437.0, 2462.0, 2484.0)
+
+/**
  * The RTL-SDR drop-down, top centre of the map.
  *
  * Nothing is drawn unless the SDR switch is on and a dongle is actually attached: a panel for
@@ -84,7 +90,7 @@ fun SdrPanel(c: Container, modifier: Modifier = Modifier, onSaved: (SdrCapture) 
         ) {
             Dot(if (status.streaming) Sky.sdr else Sky.textDim, 6)
             Spacer(Modifier.width(6.dp))
-            Text("SDR", style = SkywardThemeLabel(), color = Sky.text, fontSize = 9.sp)
+            Text(if (status.esp) "ESP-SDR" else "SDR", style = SkywardThemeLabel(), color = Sky.text, fontSize = 9.sp)
             Spacer(Modifier.width(6.dp))
             Text(
                 if (status.recording) {
@@ -119,6 +125,7 @@ private fun SdrBody(
             .padding(10.dp),
     ) {
         val span = status.sampleRate / 1_000_000.0
+        val presets = if (status.esp) EspSdrPresets else SdrPresets
         SpectrumView(bins)
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth()) {
@@ -155,8 +162,8 @@ private fun SdrBody(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            SdrPresets.forEach { mhz ->
-                val chosen = kotlin.math.abs(status.centerMhz - mhz) < 0.001
+            presets.forEach { mhz ->
+                val chosen = kotlin.math.abs(status.centerMhz - mhz) < if (status.esp) 0.5 else 0.001
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(6.dp))

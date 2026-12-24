@@ -74,7 +74,7 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
     val sky by c.airspace.state.collectAsState()
     val voice by c.voice.state.collectAsState()
     val context = LocalContext.current
-    val tileStore = remember { TileStore(context, c.http) }
+    val tileStore = c.tileStore
     // The WADAMESH session belongs to the screen, not to a list row: scrolling Setup past the
     // mesh card would cancel the item's composition and close a device connection the user
     // is still using.
@@ -356,7 +356,9 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            SmallAction("CLEAR TILE CACHE") { tileStore.clear() }
+                            SmallAction("CLEAR TILE CACHE") {
+                                fileScope.launch(Dispatchers.IO) { tileStore.clear() }
+                            }
                         }
                     }
                     item {
@@ -971,9 +973,9 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                         SectionCard(title = "SDR", trailing = if (settings.sdrEnabled) "on" else "off") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("RTL-SDR dongle", color = Sky.text, fontSize = 13.sp)
+                                    Text("RTL-SDR or ESP-SDR", color = Sky.text, fontSize = 13.sp)
                                     Text(
-                                        "Spectrum on the map, recording and saved pins",
+                                        "RTL-SDR dongle, or an Attaky/ESP32 board running ESP-SDR",
                                         color = Sky.textDim,
                                         fontSize = 10.sp,
                                     )
@@ -988,10 +990,12 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Plugged into the USB port, an RTL-SDR (0bda:2832 or 0bda:2838) opens a " +
-                                    "spectrum drop-down at the top of the map. Recording saves the trace it " +
+                                "Plugged into the USB port, an RTL-SDR (0bda:2832 or 0bda:2838) or an " +
+                                    "ESP-SDR board (Attaky Core over its CH340 bridge, or native ESP32 USB) " +
+                                    "opens a spectrum drop-down at the top of the map. ESP-SDR tunes the 2.4 GHz " +
+                                    "band and shows burst I/Q or on-chip spectra. Recording saves the trace it " +
                                     "drew and pins it where the fix was, so a capture can be read back later " +
-                                    "without the dongle. Off, the dongle is left alone and no panel is drawn.",
+                                    "without the board. Off, the receiver is left alone and no panel is drawn.",
                                 color = Sky.textDim,
                                 fontSize = 10.sp,
                             )

@@ -43,8 +43,10 @@ import dev.skyward.rf.core.Units
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.wardrive.LoggedCategories
 import dev.skyward.rf.wardrive.SessionSummary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,6 +68,7 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
     val signals by c.signalLog.entries.collectAsState()
     val context = LocalContext.current
     val df = remember { SimpleDateFormat("MMM d · HH:mm", Locale.US) }
+    val scope = rememberCoroutineScope()
 
     LazyColumn(
         modifier
@@ -118,8 +121,10 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
                         )
                     }
                     SmallAction("CLEAR", color = Sky.danger) {
-                        c.logged.clear()
-                        c.wardrive.refreshSessions()
+                        scope.launch(Dispatchers.IO) {
+                            c.logged.clear()
+                            c.wardrive.refreshSessions()
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -159,7 +164,9 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
                             c.signalLog.exportCsv(),
                         )
                     }
-                    SmallAction("CLEAR", color = Sky.danger) { c.signalLog.clear() }
+                    SmallAction("CLEAR", color = Sky.danger) {
+                        scope.launch(Dispatchers.IO) { c.signalLog.clear() }
+                    }
                 }
             }
         }
@@ -194,31 +201,44 @@ fun LogScreen(c: Container, modifier: Modifier = Modifier, onShowOnMap: () -> Un
                 df = df,
                 distanceUnit = c.settings.distanceUnit,
                 onShow = {
-                    c.wardrive.showSession(s.id)
-                    onShowOnMap()
+                    // A drive file can hold thousands of fixes: read it off the main thread.
+                    scope.launch {
+                        withContext(Dispatchers.IO) { c.wardrive.showSession(s.id) }
+                        onShowOnMap()
+                    }
                 },
                 onExportGeo = {
-                    val full = c.wardrive.loadSession(s.id)
-                    if (full != null) {
-                        shareExport(
-                            context,
-                            "signal_intelgo_${s.id}.geojson",
-                            "application/geo+json",
-                            c.wardrive.exportGeoJson(full),
-                        )
+                    scope.launch {
+                        val json = withContext(Dispatchers.IO) {
+                            c.wardrive.loadSession(s.id)?.let { c.wardrive.exportGeoJson(it) }
+                        }
+                        if (json != null) {
+                            shareExport(
+                                context,
+                                "signal_intelgo_${s.id}.geojson",
+                                "application/geo+json",
+                                json,
+                            )
+                        }
                     }
                 },
                 onExportCsv = {
-                    val full = c.wardrive.loadSession(s.id)
-                    if (full != null) {
-                        shareExport(context, "signal_intelgo_${s.id}.csv", "text/csv", c.wardrive.exportCsv(full))
+                    scope.launch {
+                        val csv = withContext(Dispatchers.IO) {
+                            c.wardrive.loadSession(s.id)?.let { c.wardrive.exportCsv(it) }
+                        }
+                        if (csv != null) {
+                            shareExport(context, "signal_intelgo_${s.id}.csv", "text/csv", csv)
+                        }
                     }
                 },
                 onDelete = {
-                    c.wardrive.deleteSession(s.id)
-                    // The exported copy goes with it: the mirror is read back as a drop folder,
-                    // so a drive deleted here must not come back off its own file on the next pass.
-                    c.usbExport.forget(s.id)
+                    scope.launch(Dispatchers.IO) {
+                        c.wardrive.deleteSession(s.id)
+                        // The exported copy goes with it: the mirror is read back as a drop folder,
+                        // so a drive deleted here must not come back off its own file on the next pass.
+                        c.usbExport.forget(s.id)
+                    }
                 },
             )
         }

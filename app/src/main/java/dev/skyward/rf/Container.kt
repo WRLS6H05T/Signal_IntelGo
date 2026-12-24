@@ -41,6 +41,7 @@ import dev.skyward.rf.wardrive.CableInbox
 import dev.skyward.rf.wardrive.CableStorage
 import dev.skyward.rf.wardrive.UsbExport
 import dev.skyward.rf.wardrive.WardriveEngine
+import dev.skyward.rf.ui.TileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +70,9 @@ class Container(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
+    /** One tile store for every screen: tile wrappers and bitmaps stay warm across tab switches. */
+    val tileStore = TileStore(appContext, http)
+
     /**
      * Where the intel lives: a plain folder on shared storage, not app-private space.
      *
@@ -93,7 +97,10 @@ class Container(context: Context) {
     val settingsStore = SettingsStore(FileStore(rootData))
     val settings get() = settingsStore.current
 
-    val logged = LoggedRegistry(FileStore(File(rootData, "logged").apply { mkdirs() }))
+    val logged = LoggedRegistry(
+        FileStore(File(rootData, "logged").apply { mkdirs() }),
+        autoLoad = false,
+    )
 
     /**
      * Watch hits in the order they appeared, with the moment they did.
@@ -105,10 +112,14 @@ class Container(context: Context) {
         java.util.concurrent.CopyOnWriteArrayList<Pair<Long, dev.skyward.rf.core.WatchView>>()
 
     /** Every signal heard with a fix, placed where it was heard and coloured by strength. */
-    val signalLog = SignalLog(FileStore(File(rootData, "signals").apply { mkdirs() }))
+    val signalLog = SignalLog(
+        FileStore(File(rootData, "signals").apply { mkdirs() }),
+        autoLoad = false,
+    )
     val wardrive = WardriveEngine(
         store = FileStore(File(rootData, "wardrives").apply { mkdirs() }),
         logged = logged,
+        autoLoad = false,
     )
 
     /**
@@ -143,11 +154,18 @@ class Container(context: Context) {
         cableInbox.import(cableRoots(), CableStorage.places(appContext))
 
     init {
+        // The saved tables are read on the background dispatcher, not in the constructor: parsing
+        // thousands of signals and entities on the main thread delayed the first frame.
+        scope.launch {
+            logged.load()
+            signalLog.load()
+        }
         // Both halves of the cable sit behind one switch. Writing the drive library into shared
         // storage is a choice, and so is taking files back out of it, so neither runs while the
         // switch is off - checked on every drive rather than once, so turning it off stops the
         // writes immediately instead of at the next launch.
         scope.launch {
+            wardrive.refreshSessions()
             wardrive.sessions.collect {
                 if (settingsStore.current.usbShareEnabled) usbExport.export()
             }
@@ -164,6 +182,7 @@ class Container(context: Context) {
     val sat = SatTracker(
         store = FileStore(File(rootData, "tle").apply { mkdirs() }),
         http = http,
+        autoLoad = false,
     )
     val aircraft = AircraftSource(http)
 
@@ -210,7 +229,10 @@ class Container(context: Context) {
      * nothing to show in the afternoon. Kept here it is kept for good, and offered onward to
      * whatever device is linked next.
      */
-    val peerIntel = PeerIntel(FileStore(File(rootData, "peer").apply { mkdirs() }))
+    val peerIntel = PeerIntel(
+        FileStore(File(rootData, "peer").apply { mkdirs() }),
+        autoLoad = false,
+    )
 
     /**
      * What the other phone has shared, merged by layer and id, as the map draws it.
@@ -220,7 +242,16 @@ class Container(context: Context) {
      * to show that the link is carrying intel. Newest last, so the map draws the most recently
      * shared over the older ones when two land on the same place.
      */
-    val peerEntities = MutableStateFlow<List<PeerProtocol.Entity>>(peerIntel.all())
+    val peerEntities = MutableStateFlow<List<PeerProtocol.Entity>>(emptyList())
+
+    init {
+        // The TLE cache and shared intel are read off the main thread with the other tables.
+        scope.launch {
+            sat.load()
+            peerIntel.load()
+            peerEntities.value = peerIntel.all()
+        }
+    }
 
     /** Entities offered in one snapshot. The table itself is bounded by [PeerIntel]. */
     private val ENTITY_SHARE = 8
@@ -611,6 +642,7 @@ class Container(context: Context) {
                 if (cfg.sdrEnabled) {
                     sdr.setCentre(cfg.sdrCenterMhz)
                     sdr.start()
+                    esp32Usb.yieldToSdr()
                 } else {
                     sdr.stop()
                 }
@@ -808,6 +840,7 @@ class Container(context: Context) {
         if (settingsStore.current.sdrEnabled) {
             sdr.setCentre(settingsStore.current.sdrCenterMhz)
             sdr.start()
+            esp32Usb.yieldToSdr()
         }
         if (settingsStore.current.peerEnabled && !settingsStore.current.offlineMode) peer.start()
         airspace.start()

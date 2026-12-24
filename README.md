@@ -896,21 +896,29 @@ the map where the board was listening, counted in the Log tab as **Sub-GHz hits*
 last in the Watcher's intel report. Carriers stay out of the WiGLE export: WiGLE wants a MAC,
 an SSID and a channel, and a keyfob has none of the three.
 
-### RTL-SDR
+### RTL-SDR and ESP-SDR
 
 With the Setup switch on, plugging in an RTL-SDR (Realtek `0bda:2832`, or `0bda:2838` with an
-R820T/R828D tuner) drops a spectrum panel open at the top centre of the map; it folds back to a
-pill, and is not drawn at all when no dongle is attached or the switch is off. The panel shows
-the live trace with its peak, the tuned centre and span, preset bands (100/145/315/433.92/868/915
-MHz), and **REC** / **STOP · SAVE**.
+R820T/R828D tuner) or an ESP-SDR board drops a spectrum panel open at the top centre of the map;
+it folds back to a pill, and is not drawn at all when no receiver is attached or the switch is
+off. The panel shows the live trace with its peak, the tuned centre and span, preset bands, and
+**REC** / **STOP · SAVE**.
+
+**ESP-SDR** support covers an Attaky Core (ESP32-S3 behind its CH340X USB-UART bridge) and any
+ESP32 board running ESP-SDR on native USB. The app identifies the firmware with `INFO` at
+2 Mbaud, tunes the 2.4 GHz band with `FREQ`, and reads either on-chip spectra (`SPEC`/SPC1 on
+native USB) or `CAP16` burst I/Q over the Attaky bridge and computes the trace on the phone.
+ESP-SDR presets are 2400/2412/2437/2462/2484 MHz; an RTL-SDR centre such as 433.92 MHz moves to
+2437 MHz when an ESP-SDR board attaches. While the SDR switch is on, the ESP32 board watcher
+yields a cable that ESP-SDR claims.
 
 Stopping saves the capture: the averaged trace plus a waterfall strip, the centre, span, peak,
 length and the fix it started on. The capture is pinned on the map as a small pennant and stays
-there - tapping it opens the trace again without the dongle, which is why the spectrum is what is
-stored rather than the raw I/Q. Captures live in `sdr/sdr_v1.json` beside the rest of the data.
+there - tapping it opens the trace again without the receiver, which is why the spectrum is what
+is stored rather than the raw I/Q. Captures live in `sdr/sdr_v1.json` beside the rest of the data.
 
-The dongle is detected, opened and read as an I/Q pipe; programming the tuner (demod init and
-the R820T/R828D PLL) is not implemented, so on real hardware the panel reports that it is waiting
+The RTL-SDR is detected, opened and read as an I/Q pipe; programming its tuner (demod init and
+the R820T/R828D PLL) is not implemented, so on real hardware that path reports that it is waiting
 for I/Q instead of drawing an invented spectrum.
 
 ### Timed intel updates

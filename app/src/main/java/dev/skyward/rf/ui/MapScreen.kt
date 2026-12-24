@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -123,6 +124,9 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -1045,22 +1049,25 @@ internal fun foldCoincident(markers: List<MapMarker>, places: Int = 4): List<Map
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Unit) {
+fun MapScreen(
+    c: Container,
+    modifier: Modifier = Modifier,
+    onOpenDrive: () -> Unit,
+    // Hoisted so switching tabs and coming back keeps the same view of the map.
+    camera: MapCameraState = remember { MapCameraState(startZoom = 11.0) },
+) {
     val sky by c.airspace.state.collectAsState()
     val wd by c.wardrive.state.collectAsState()
     val overlay by c.wardrive.overlay.collectAsState()
-    val observer by c.observer.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
     val wifiOn by c.rf.wifiEnabled.collectAsState()
     val bleOn by c.rf.bleEnabled.collectAsState()
-    val rfSnap by c.airspace.rfSnapshot.collectAsState()
     val context = LocalContext.current
     val worldRings = remember { WorldOutline.load(context) }
-
-    // Open on the street map, not in the globe transition: 4.0 used to start the app inside
-    // the morph zone, which looked like a half-drawn globe with no basemap.
-    val camera = remember { MapCameraState(startZoom = 11.0) }
-    val tileStore = remember { TileStore(context, c.http) }
+    val tileStore = c.tileStore
+    // Read in the draw phase and in click handlers, never in composition: a fix once a second
+    // must repaint the GPS pin without recomposing every card and overlay on the map.
+    val observerState = c.observer.collectAsState()
 
     // Every switch starts off and a layer is a deliberate tap in the INTEL box. The switches live
     // in the container, not here: the map is recomposed away when the bottom bar opens Setup or
@@ -1106,14 +1113,16 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
     var offlineNote by remember { mutableStateOf<String?>(null) }
 
     // Follow the phone on the first fix and whenever the user re-enables follow.
-    LaunchedEffect(observer) {
-        val obs = observer ?: return@LaunchedEffect
-        if (camera.follow) {
-            // Keep the observer centred without fighting a deliberate zoom-out.
-            camera.centerOn(obs.lat, obs.lon, resumeFollow = true)
-        } else if (!camera.centredOnce) {
-            camera.centredOnce = true
-            camera.centerOn(obs.lat, obs.lon, 13.0, resumeFollow = false)
+    LaunchedEffect(Unit) {
+        c.observer.collect { obs ->
+            if (obs == null) return@collect
+            if (camera.follow) {
+                // Keep the observer centred without fighting a deliberate zoom-out.
+                camera.centerOn(obs.lat, obs.lon, resumeFollow = true)
+            } else if (!camera.centredOnce) {
+                camera.centredOnce = true
+                camera.centerOn(obs.lat, obs.lon, 13.0, resumeFollow = false)
+            }
         }
     }
 
@@ -1222,7 +1231,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             path = if (settings.offlineMode) emptyList() else path,
             signals = if (showSignals) signalDots else emptyList(),
             cyberAttacks = if (showCyber) sky.cyber else emptyList(),
-            self = observer,
+            selfState = observerState,
             accuracyM = null,
             selectedKey = selected?.key,
             onSelect = {
@@ -1888,7 +1897,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             horizontalAlignment = Alignment.End,
         ) {
             if (settings.showLiveTime) {
-                LiveClock(c, observer, settings.distanceUnit, settings.tempUnit, settings.clockSeconds)
+                LiveClock(c, settings.distanceUnit, settings.tempUnit, settings.clockSeconds)
             }
             if (settings.voiceEnabled) {
                 if (settings.showLiveTime) Spacer(Modifier.height(6.dp))
@@ -1922,7 +1931,7 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
             )
             IconButton(
                 onClick = {
-                    val obs = observer
+                    val obs = c.observer.value
                     if (obs != null) camera.centerOn(obs.lat, obs.lon, 14.0) else camera.follow = true
                 },
                 modifier = Modifier
@@ -1998,13 +2007,9 @@ fun MapScreen(c: Container, modifier: Modifier = Modifier, onOpenDrive: () -> Un
 
         if (foxhunt != null && selectedSignal == null && selected == null && selectedCapture == null) {
             val target = foxhunt!!
-            val liveRssi = rfSnap.all.firstOrNull {
-                it.kind == target.kind && it.id.equals(target.id, ignoreCase = true)
-            }?.rssi
-            FoxhuntCard(
+            FoxhuntCardLive(
+                c = c,
                 signal = target,
-                observer = observer,
-                liveRssi = liveRssi,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
@@ -2474,6 +2479,28 @@ private fun compassPoint(deg: Double): String {
 }
 
 /**
+ * Collects the live fix and radio table for the card alone, so a 1 Hz fix or a 2 s scan
+ * updates this card without touching the rest of the map screen.
+ */
+@Composable
+private fun FoxhuntCardLive(
+    c: Container,
+    signal: LoggedSignal,
+    modifier: Modifier = Modifier,
+    onCenter: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val observer by c.observer.collectAsState()
+    val rfSnap by c.airspace.rfSnapshot.collectAsState()
+    val liveRssi = remember(rfSnap, signal.kind, signal.id) {
+        rfSnap.all.firstOrNull {
+            it.kind == signal.kind && it.id.equals(signal.id, ignoreCase = true)
+        }?.rssi
+    }
+    FoxhuntCard(signal, observer, liveRssi, modifier, onCenter, onStop)
+}
+
+/**
  * The foxhunt card: a live guide to one logged signal.
  *
  * Distance and bearing come from the phone's fix to the spot the signal was logged at; the
@@ -2586,7 +2613,7 @@ private fun TacticalMap(
     signals: List<SignalDot>,
     /** Live cyber attacks: each is an arc shooting from its source to its target. */
     cyberAttacks: List<CyberAttackView> = emptyList(),
-    self: LatLon?,
+    selfState: State<LatLon?>,
     accuracyM: Float?,
     selectedKey: String?,
     onSelect: (MapMarker?) -> Unit,
@@ -2733,28 +2760,38 @@ private fun TacticalMap(
         }
 
         LaunchedEffect(tileSource, tilePalette, offline, showTiles, w, h) {
-            // Offline: the tiles already on the phone are drawn, and nothing is asked for.
-            if (offline || !showTiles) return@LaunchedEffect
+            if (!showTiles) return@LaunchedEffect
             // A pan moves the camera on every touch event, and a load pass per event used to
-            // restart mid-download and re-request the same tiles. Following the camera and
-            // waiting for the finger to settle keeps one load pass per settled view.
+            // restart mid-download and re-request the same tiles. The first pass and a palette
+            // switch load at once; a moving finger waits until it settles.
+            var firstPass = true
             snapshotFlow { CameraSpot(camera.lat, camera.lon, camera.zoom) }
                 .collectLatest { spot ->
-                    delay(150)
+                    if (!firstPass) delay(150)
+                    firstPass = false
                     val list = tileStore.visible(
                         tileSource, spot.lat, spot.lon, spot.zoom, w, h, viewShiftX(w),
                     )
-                    var loaded = false
-                    for (t in list) {
-                        if (tileStore.load(tileSource, t.z, t.x, t.y, tilePalette)) loaded = true
-                    }
-                    // Pull one level out as well, so the next zoom step already has pixels.
-                    for (t in list) {
-                        if (t.z > 2) {
-                            tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1, tilePalette)
+                    // Decode, download and palette tones run on the IO dispatcher, a few tiles at
+                    // a time: a tile never appears by doing work inside the frame.
+                    val fresh = coroutineScope {
+                        val exact = list.map { t ->
+                            async {
+                                tileStore.load(
+                                    tileSource, t.z, t.x, t.y, tilePalette,
+                                    allowDownload = !offline,
+                                )
+                            }
                         }
+                        // Pull one level out as well, so the next zoom step already has pixels.
+                        val parents = if (offline) emptyList() else list.filter { it.z > 2 }.map { t ->
+                            async {
+                                tileStore.load(tileSource, t.z - 1, t.x shr 1, t.y shr 1, tilePalette)
+                            }
+                        }
+                        (exact + parents).awaitAll().any { it }
                     }
-                    if (loaded) tileVersion++
+                    if (fresh) tileVersion++
                 }
         }
 
@@ -2886,6 +2923,7 @@ private fun TacticalMap(
             try {
             tileVersion // read state so new tiles repaint
             val airNow = airClockMs // read the plane clock so aircraft redraw every frame
+            val self = selfState.value // repaints the GPS pin without recomposing the screen
             val proj = Projection(
                 camera.lat,
                 camera.lon,
@@ -3423,7 +3461,6 @@ private fun CrashPill() {
 @Composable
 private fun LiveClock(
     c: Container,
-    observer: LatLon?,
     distanceUnit: String,
     tempUnit: String,
     /** Seconds under the clock; off, the hour and minute take their space instead. */
@@ -3431,6 +3468,7 @@ private fun LiveClock(
     modifier: Modifier = Modifier,
 ) {
     val weather by c.weather.state.collectAsState()
+    val observer by c.observer.collectAsState()
     val scope = rememberCoroutineScope()
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var open by remember { mutableStateOf(false) }

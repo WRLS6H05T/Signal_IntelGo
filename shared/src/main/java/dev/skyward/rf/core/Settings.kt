@@ -136,11 +136,15 @@ data class Settings(
      */
     val subGhzCommand: String = "subghz rx",
     /**
-     * RTL-SDR dongle: the spectrum drop-down on the map, its recording and its pins. Off, the
-     * dongle is left alone - not opened, not recorded from, and no panel is drawn.
+     * SDR receiver (RTL-SDR dongle or ESP-SDR board): the spectrum drop-down on the map, its
+     * recording and its pins. Off, the receiver is left alone - not opened, not recorded from,
+     * and no panel is drawn.
      */
     val sdrEnabled: Boolean = false,
-    /** Tuned centre for the dongle, in MHz. Ignored below 24 MHz or above 1766 MHz. */
+    /**
+     * Tuned centre for the receiver, in MHz, kept between 24 and 6000 MHz. An ESP-SDR board
+     * moves a value outside its 2.4 GHz band to 2437 MHz when it attaches.
+     */
     val sdrCenterMhz: Double = 433.92,
     /** Which GPIO the board's GPS module transmits on, set from the in-app serial terminal. */
     // GPIO8: where the C3 rig's GPS module is wired. A board with the module elsewhere is set

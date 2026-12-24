@@ -483,6 +483,24 @@ class UsbBoards(private val context: Context) {
         runCatching { for (device in mgr.deviceList.values) onAttached(device) }
     }
 
+    /**
+     * Hands candidate SDR cables to [dev.skyward.rf.sdr.SdrStream].
+     *
+     * Turned on while a board is already being polled, the ESP-SDR probe needs the same port.
+     * Dropping the candidate stops its poll loop; reconciliation picks it up again if the SDR
+     * probe rules it out as a regular board.
+     */
+    fun yieldToSdr() {
+        val mgr = manager ?: return
+        val live = runCatching { mgr.deviceList.values.toList() }.getOrDefault(emptyList())
+        for (device in live) {
+            if (SdrStream.wants(device)) {
+                polling.remove(device.deviceId)
+                drop(device.deviceId)
+            }
+        }
+    }
+
     private fun ensureWatchdog() {
         if (watchdog?.isAlive == true) return
         watchdog = Thread({
@@ -521,6 +539,7 @@ class UsbBoards(private val context: Context) {
 
     private fun onAttached(device: UsbDevice) {
         val mgr = manager ?: return
+        if (SdrStream.wants(device)) return
         if (!mgr.hasPermission(device)) {
             requestPermission(device, mgr)
             return
@@ -554,9 +573,9 @@ class UsbBoards(private val context: Context) {
     // ---------------- probe ----------------
 
     private fun probe(device: UsbDevice) {
-        // An RTL-SDR is not a board: it is a raw I/Q receiver with no console, and opening it as
-        // a serial port would both mislabel it and take the cable from the SDR stream.
-        if (SdrStream.isDongle(device.vendorId, device.productId)) return
+        // An RTL-SDR or a cable being probed for ESP-SDR is not a board: opening it as a serial
+        // console would both mislabel it and take the cable from the SDR stream.
+        if (SdrStream.wants(device)) return
         val id = device.deviceId
         // A board that is already polled is left alone: sounding it again would send help and
         // version commands into the middle of its sweep for no reason.
@@ -651,6 +670,7 @@ class UsbBoards(private val context: Context) {
             poller.execute {
                 try {
                     while (id in polling) {
+                        if (SdrStream.wants(device)) break
                         // Read the family every cycle rather than once: a board that names itself
                         // on a poll stops being the fallback it was filed as when the probe
                         // heard only the silence of its own boot sweep.
@@ -750,6 +770,7 @@ class UsbBoards(private val context: Context) {
                 port.second,
                 port.third,
                 Esp32Console.commandsFor(family, subGhz, plan, identify = unknownChip),
+                stopWhen = { SdrStream.wants(device) },
             )
         } catch (t: Throwable) {
             return ""
@@ -770,12 +791,13 @@ class UsbBoards(private val context: Context) {
         inEp: UsbEndpoint,
         outEp: UsbEndpoint?,
         commands: List<String>,
+        stopWhen: () -> Boolean = { false },
     ): String {
         val text = StringBuilder()
         val buf = ByteArray(512)
         val startedAt = SystemClock.elapsedRealtime()
         var sent = 0
-        while (SystemClock.elapsedRealtime() - startedAt < POLL_READ_MS && text.length < POLL_TEXT) {
+        while (SystemClock.elapsedRealtime() - startedAt < POLL_READ_MS && text.length < POLL_TEXT && !stopWhen()) {
             val n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, READ_TIMEOUT_MS) }.getOrDefault(-1)
             if (n > 0) appendPrintable(text, buf, n)
             val elapsed = SystemClock.elapsedRealtime() - startedAt
