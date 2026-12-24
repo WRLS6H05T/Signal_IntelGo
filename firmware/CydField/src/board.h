@@ -36,6 +36,11 @@ constexpr int PIN_RGB_B = 17;
 
 // --- Battery voltage (1:2 divider from the battery connector) ---
 constexpr int PIN_BAT_ADC = 34;
+// 1-cell LiPo limits for the gauge: 4.20 V is full charge. 3.30 V is empty,
+// above the 3.0 V cell minimum, so the gauge reads 0 before the cell is damaged.
+constexpr int BAT_PRESENT_MV = 2500;
+constexpr int BAT_EMPTY_MV = 3300;
+constexpr int BAT_FULL_MV = 4200;
 
 // --- microSD card (VSPI, separate bus from the display HSPI) ---
 constexpr int PIN_SD_CS = 5;

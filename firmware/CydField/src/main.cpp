@@ -196,6 +196,17 @@ void finishSweep() {
     g_dirty = true;
 }
 
+void cancelSweep() {
+    if (g_scanPhase != SCAN_IDLE) radio::abortScan();
+    g_scanPhase = SCAN_IDLE;
+    g_scanBleAfter = false;
+    g_scanClientsAfter = false;
+    g_view.scanning = false;
+    g_view.scanProgress = 0;
+    g_lastSweep = millis();
+    g_dirty = true;
+}
+
 void startHuntSweep() {
     if (g_scanPhase != SCAN_IDLE) return;
     g_view.scanning = true;
@@ -230,6 +241,8 @@ void startHuntSweep() {
 void startHunt() {
     const FieldSignal* s = radio::at(g_view.sel);
     if (s == nullptr) return;
+    // A full sweep must not run while the fox hunt follows one signal.
+    cancelSweep();
     g_view.huntType = s->type;
     memcpy(g_view.huntMac, s->mac, 6);
     g_view.huntPeak = s->rssi;
@@ -289,9 +302,11 @@ void requestEnum() {
         g_dirty = true;
         return;
     }
+    // Stop the scan for BLE GATT so the radio is free for the connection.
+    cancelSweep();
     g_view.enumBusy = true;
     snprintf(g_view.enumText, sizeof g_view.enumText,
-             "Waiting for the current sweep to finish...\nGATT enumeration starts next.");
+             "Scan stopped for BLE GATT.\nGATT enumeration starts next.");
     g_enumPending = true;
     g_dirty = true;
 }
@@ -357,6 +372,45 @@ void pollScan() {
             g_view.scanProgress = pct;
             g_dirty = true;
         }
+    }
+}
+
+void toggleScan() {
+    if (g_view.scanOn) {
+        g_view.scanOn = false;
+        cancelSweep();
+        g_dirty = true;
+        return;
+    }
+    g_view.scanOn = true;
+    g_lastSweep = millis() - SWEEP_PERIOD_MS;
+    if (g_scanPhase == SCAN_IDLE && g_view.screen != UI_ENUM && g_view.screen != UI_HUNT) {
+        sweepNow(true, true);
+    }
+    g_dirty = true;
+}
+
+void startClientScan() {
+    const FieldSignal* s = radio::at(g_view.sel);
+    if (s == nullptr || s->type != SIG_WIFI) return;
+    if (g_scanPhase != SCAN_IDLE) cancelSweep();
+    if (radio::packetMonActive()) radio::packetMonStop();
+    if (phantom::active()) phantom::stop();
+    if (blespam::isRunning()) blespam::stop();
+    if (radio::streamMode() != 0) radio::streamSet(0);
+    g_view.scanProgress = 0;
+    g_scanStartMs = millis();
+    g_scanEstMs = 900UL;
+    g_scanBleAfter = false;
+    g_scanClientsAfter = false;
+    g_view.scanning = true;
+    hw::led(4);
+    g_dirty = true;
+    if (radio::clientScanStart()) {
+        g_scanPhase = SCAN_CLIENTS;
+    } else {
+        g_view.scanning = false;
+        g_view.scanProgress = 0;
     }
 }
 
@@ -509,7 +563,7 @@ void tapFooter(int slot) {
 
     if (g_view.screen == UI_STATUS) {
         if (slot == 0) {
-            sweepNow(true, true);
+            toggleScan();
         } else if (slot == 1) {
             g_view.screen = UI_SETTINGS;
             g_dirty = true;
@@ -581,7 +635,7 @@ void tapFooter(int slot) {
             g_view.toolTop = 0;
             g_dirty = true;
         } else if (slot == 1) {
-            sweepNow(true, true);
+            toggleScan();
         } else if (slot == 2) {
             g_view.screen = UI_STATUS;
             g_dirty = true;
@@ -660,7 +714,7 @@ void tapFooter(int slot) {
 
     if (g_view.screen == UI_SETTINGS) {
         if (slot == 0) {
-            sweepNow(true, true);
+            toggleScan();
         } else if (slot == 1) {
             g_view.screen = UI_LIST;
             refreshFilter();
@@ -674,7 +728,7 @@ void tapFooter(int slot) {
     }
 
     if (slot == 0) {
-        sweepNow(true, true);
+        toggleScan();
     } else if (slot == 1) {
         scrollPage(-1);
     } else if (slot == 2) {
@@ -690,6 +744,10 @@ void handleTouch(const hw::Touch& t) {
     const int foot = ui::footerAt(t.x, t.y);
     if (foot >= 0) {
         tapFooter(foot);
+        return;
+    }
+    if (g_view.screen == UI_DETAIL && ui::apScanClientsAt(t.x, t.y)) {
+        startClientScan();
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
@@ -892,7 +950,7 @@ void loop() {
     if (g_view.screen == UI_PACKETMON && g_pmWant && g_scanPhase == SCAN_IDLE) {
         startPacketMon();
     }
-    if (g_scanPhase == SCAN_IDLE && !hostActive && !g_enumPending &&
+    if (g_view.scanOn && g_scanPhase == SCAN_IDLE && !hostActive && !g_enumPending &&
         g_view.screen != UI_ENUM && !phantom::active() && !blespam::isRunning() &&
         radio::streamMode() == 0 && !radio::packetMonActive() && !g_pmWant) {
         if (g_view.screen == UI_HUNT) {

@@ -140,6 +140,11 @@ bool start() {
     g_bssid[0] = (uint8_t)((g_bssid[0] & 0xFE) | 0x02);
     esp_wifi_set_mac(WIFI_IF_AP, g_bssid);
     if (!WiFi.softAP(g_ssid)) return false;
+    uint8_t primary = 1;
+    wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+    esp_wifi_get_channel(&primary, &second);
+    radio::passiveSniffStart();
+    radio::noteAp(g_bssid, g_ssid, primary, -35);
     const IPAddress ip = WiFi.softAPIP();
     g_dns.setErrorReplyCode(DNSReplyCode::NoError);
     g_dns.start(53, "*", ip);
@@ -157,6 +162,7 @@ bool start() {
 
 void stop() {
     if (!g_active) return;
+    radio::passiveSniffStop();
     g_web.stop();
     g_dns.stop();
     WiFi.softAPdisconnect(true);

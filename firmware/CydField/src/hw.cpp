@@ -86,8 +86,8 @@ int batteryMilliVolts() {
 
 int batteryPercent() {
     const int mv = batteryMilliVolts();
-    if (mv < 2500) return -1;
-    int pct = (mv - 3300) * 100 / 900;  // 3.3 V empty, 4.2 V full
+    if (mv < BAT_PRESENT_MV) return -1;
+    int pct = (mv - BAT_EMPTY_MV) * 100 / (BAT_FULL_MV - BAT_EMPTY_MV);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     return pct;

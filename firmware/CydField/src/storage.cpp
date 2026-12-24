@@ -80,7 +80,7 @@ int writeAps() {
 int writeClients() {
     File f = SD.open("/wg_recon_clients.csv", FILE_WRITE);
     if (!f) return 0;
-    f.print("mac,rssi,channel,vendor,probes,frames,seen,ap,ssid\r\n");
+    f.print("mac,rssi,channel,vendor,hostname,type,ip,dhcp_fp,dhcp_vendor,mac_type,probes,frames,data_frames,tx_frames,tx_bytes,rx_frames,rx_bytes,seen,ap,ssid\r\n");
     radio::sortFor(4);
     int count = 0;
     for (int i = 0; i < radio::orderCount(); i++) {
@@ -89,9 +89,35 @@ int writeClients() {
         char mac[18];
         radio::formatMac(s->mac, mac);
         f.print(mac);
+        const ClientInfo* ci = radio::clientInfo(s);
+        char fp[48] = {0};
+        char ip[16] = {0};
+        if (ci != nullptr) {
+            radio::formatClientFp(ci, fp, sizeof fp);
+            radio::formatClientIp(ci, ip, sizeof ip);
+        }
+        const uint32_t txF = ci != nullptr ? ci->txFrames : 0;
+        const uint32_t rxF = ci != nullptr ? ci->rxFrames : 0;
+        const uint32_t txB = ci != nullptr ? ci->txBytes : 0;
+        const uint32_t rxB = ci != nullptr ? ci->rxBytes : 0;
         f.printf(",%d,%u,", (int)s->rssi, (unsigned)s->channel);
         csvText(f, s->vendor);
-        f.printf(",%u,%u,%lu,", (unsigned)s->probes, (unsigned)s->frames, (unsigned long)s->seen);
+        f.print(",");
+        csvText(f, ci != nullptr ? ci->hostname : "");
+        f.print(",");
+        csvText(f, (ci != nullptr && ci->dhcpSeen) ? radio::clientTypeName(ci->dhcpType) : "");
+        f.print(",");
+        csvText(f, ip);
+        f.print(",");
+        csvText(f, fp);
+        f.print(",");
+        csvText(f, ci != nullptr ? ci->dhcpVendor : "");
+        f.printf(",%s,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,",
+                 (s->mac[0] & 0x02) != 0 ? "random-per-network" : "public",
+                 (unsigned long)s->probes, (unsigned long)s->frames,
+                 (unsigned long)(txF + rxF), (unsigned long)txF,
+                 (unsigned long)txB, (unsigned long)rxF,
+                 (unsigned long)rxB, (unsigned long)s->seen);
         const FieldSignal* ap = radio::apForClient(s);
         if (ap != nullptr) {
             if (ap->name[0] != '\0') csvText(f, ap->name);

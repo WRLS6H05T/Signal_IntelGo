@@ -22,27 +22,56 @@ The display pins, setup values and touch calibration come from Freenove's
 
 - Tap a filter chip: ALL / AP / BLE. The AP chip shows access points and clients.
 - Tap a list row: open its detail page.
-- Footer on list: `SCAN`, `PREV`, `NEXT`, `SETUP`.
-- Footer on status: `SCAN`, `SETUP`, `TOOLS`, `LIST`.
+- Footer on list: `STOP`/`SCAN`, `PREV`, `NEXT`, `SETUP`.
+- Footer on status: `STOP`/`SCAN`, `SETUP`, `TOOLS`, `LIST`.
+- The scan button is an on/off toggle. `STOP` means scanning is on: tap it to
+  stop the current sweep and turn scanning off. `SCAN` means scanning is off:
+  tap it to turn scanning on and start a sweep. When scanning is on, the board
+  repeats sweeps while the screen is not busy with a tool. The same toggle is
+  on the status, settings and channels footers.
 - Footer on detail: `PREV`, `NEXT`, `LIST`, `HUNT`; Wi-Fi signals add `MON`, BLE
   signals add `ENUM`.
-- GATT enum: tap `ENUM` on a BLE signal. The board connects and lists services,
-  characteristics (with `R` when readable), descriptor UUIDs, and hex values
-  for readable characteristics. Footer: `BACK`, `PREV`, `NEXT`, `LIST`.
+- GATT enum: tap `ENUM` on a BLE signal. The board stops any running scan at
+  once, including a BLE scan, so the radio is free for the GATT connection. The
+  scan stays stopped while the GATT screen is open and resumes after `BACK` or
+  `LIST` if the scan toggle is on. The board connects and lists services,
+  characteristics (with `R` when readable and `*` when writable), descriptor
+  UUIDs, and hex values for readable characteristics. If service discovery
+  times out or returns no services, the board tries the local GATT cache and
+  lists raw cache entries with handles and UUIDs (`S` service, `C`
+  characteristic, `D` descriptor, `I` included service). Footer: `BACK`, `PREV`,
+  `NEXT`, `LIST`.
 - BLE detail shows `connectable` or `adv only`. Advertising-only devices do not
   accept a GATT link, so ENUM shows a note instead of trying to connect.
+- On an AP detail page, tap `SCAN CLIENTS` at the top to start a Wi-Fi client
+  scan at once. New clients then appear under the AP in the AP filter.
 - The list keeps one row per MAC. A repeated MAC is merged, not shown twice.
-- Fox hunt: tap `HUNT` on a selected signal. The board repeats sweeps for that
-  signal and shows live RSSI, trend (HOTTER/COLDER/STEADY), peak and a meter.
-  The RGB LED shows strength: green strong, amber medium, red weak.
-  Footer: `BACK`, `LIST`, `RESET` (peak), `SCAN`.
+  Only a different MAC makes a separate row. Each scan removes rows of that
+  type that the scan did not hear, so a signal disappears after it is gone.
+- AP client rows prefer the DHCP hostname as their title. The DHCP fingerprint
+  box shows the device type derived from DHCP options 12/81 (hostname), 55
+  (parameter request list) and 60 (vendor class). The detail page also shows the
+  client IPv4 address when seen, a `MAC random (per-network)` or `MAC public`
+  label, connection stats (AP, channel, age, last seen, probes) and observed
+  data traffic (`tx` client to AP, `rx` AP to client, frames and bytes). DHCP is
+  decoded only from unprotected data frames, such as on an open network or
+  while the honeypot AP is on. WPA/WPA2/WPA3 traffic stays encrypted.
+- Selecting an AP client shows the DHCP fingerprint and connection/traffic
+  stats on the detail page. The console `clientscan` and `probes` verbs add
+  `HOSTNAME=`, `DHCP=`, `FP=`, `VENDOR=`, `IP=`, `MAC=` and traffic fields to the
+  client listing.
+- Fox hunt: tap `HUNT` on a selected signal. The full sweep stops at once and
+  the board repeats sweeps for that signal only. It shows live RSSI, trend
+  (HOTTER/COLDER/STEADY), peak and a meter. If the scan toggle is off, tap
+  `SCAN` on this screen for one target sweep. The RGB LED shows strength: green
+  strong, amber medium, red weak. Footer: `BACK`, `LIST`, `RESET` (peak), `SCAN`.
 - Wi-Fi client scan: every normal sweep also listens on Wi-Fi channels 1-13
   for probe requests and data frames and lists client MACs with a green `C`
   icon. The console verb `clientscan` prints the same client list.
 - AP filter lists each access point with its known clients below it. Clients
   with no known access point go at the bottom. The ALL view also puts clients
   with no known access point at the bottom.
-- Footer on settings: `SCAN`, `LIST`, `STATUS`, `ROTATE`.
+- Footer on settings: `STOP`/`SCAN`, `LIST`, `STATUS`, `ROTATE`.
 - Settings page: color theme, landscape/portrait orientation and a `TOOLS >`
   button, saved in flash.
   Themes: CLASSIC, AMBER, GREEN, VIOLET, WATERMELON, BUBBLEGUM, ICE and FIRE.
@@ -62,7 +91,7 @@ the same.
 
 | Row | Tool | What it shows | Footer |
 | --- | --- | --- | --- |
-| 1 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count | `BACK`, `SCAN`, `STATUS`, `LIST` |
+| 1 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count | `BACK`, `STOP`/`SCAN`, `STATUS`, `LIST` |
 | 2 | Probe watch | Clients that sent probe requests, by count and maker | `BACK`, `PREV`, `NEXT`, `LIST` |
 | 3 | WPS survey | APs with WPS IE, locked/configured state, channel, maker | `BACK`, `PREV`, `NEXT`, `LIST` |
 | 4 | Security survey | Auth suite, PMF (off/cap/req), WPS, weak-first sort | `BACK`, `PREV`, `NEXT`, `LIST` |

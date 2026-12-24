@@ -75,6 +75,15 @@ inline int footPitch() { return footW() + FOOT_GAP; }
 
 constexpr int DETAIL_PANEL_Y = 30;
 inline int detailPanelH() { return footY() - 3 - DETAIL_PANEL_Y; }
+constexpr int AP_SCAN_BTN_W = 90;
+constexpr int AP_SCAN_BTN_H = 18;
+inline int detailTop() { return DETAIL_PANEL_Y + (detailPanelH() - 160) / 2; }
+/** Touch hit zone of the SCAN CLIENTS button on an AP detail page. */
+inline bool apScanClientsAt(int x, int y) {
+    const int bx = ROW_X + 8 + rowW() - 16 - AP_SCAN_BTN_W;
+    const int by = g_portrait ? detailTop() - 28 : detailTop() + 2;
+    return x >= bx && x < bx + AP_SCAN_BTN_W && y >= by && y < by + AP_SCAN_BTN_H;
+}
 
 constexpr int STATUS_PANEL_Y = 56;
 inline int statusPanelH() { return footY() - 3 - STATUS_PANEL_Y; }
@@ -191,6 +200,7 @@ struct UiView {
     int sel = 0;     // row in the filtered order
     int top = 0;     // first visible row
     bool scanning = false;
+    bool scanOn = true;    // scan toggle: ON runs sweeps, OFF stops them
     int scanProgress = 0;  // 0..100 while scanning
     bool touchOk = false;
     bool hostSeen = false;

@@ -340,13 +340,29 @@ void listClientsTo(Print& out) {
                 snprintf(apNote, sizeof apNote, " AP=%s", amac);
             }
         }
-        if (s->name[0] != '\0') {
-            out.printf("CLIENT %s RSSI %d CH %u%s SSID=%s\r\n", mac, (int)s->rssi,
-                       (unsigned)s->channel, apNote, s->name);
-        } else {
-            out.printf("CLIENT %s RSSI %d CH %u%s\r\n", mac, (int)s->rssi,
-                       (unsigned)s->channel, apNote);
+        const ClientInfo* ci = radio::clientInfo(s);
+        char fp[48] = {0};
+        char ip[16] = {0};
+        if (ci != nullptr) {
+            radio::formatClientFp(ci, fp, sizeof fp);
+            radio::formatClientIp(ci, ip, sizeof ip);
         }
+        out.printf("CLIENT %s RSSI %d CH %u%s", mac, (int)s->rssi, (unsigned)s->channel, apNote);
+        if (s->name[0] != '\0') out.printf(" SSID=%s", s->name);
+        if (ci != nullptr && ci->hostname[0] != '\0') out.printf(" HOSTNAME=%s", ci->hostname);
+        if (ci != nullptr && ci->dhcpSeen) out.printf(" DHCP=%s", radio::clientTypeName(ci->dhcpType));
+        if (fp[0] != '\0') out.printf(" FP=%s", fp);
+        if (ci != nullptr && ci->dhcpVendor[0] != '\0') out.printf(" VENDOR=%s", ci->dhcpVendor);
+        if (ip[0] != '\0') out.printf(" IP=%s", ip);
+        out.printf(" MAC=%s", (s->mac[0] & 0x02) != 0 ? "random-per-network" : "public");
+        const uint32_t txF = ci != nullptr ? ci->txFrames : 0;
+        const uint32_t rxF = ci != nullptr ? ci->rxFrames : 0;
+        const uint32_t txB = ci != nullptr ? ci->txBytes : 0;
+        const uint32_t rxB = ci != nullptr ? ci->rxBytes : 0;
+        out.printf(" FRAMES=%lu DATA=%lu PROBES=%lu TX=%luf/%luB RX=%luf/%luB SEEN=%lux\r\n",
+                   (unsigned long)s->frames, (unsigned long)(txF + rxF),
+                   (unsigned long)s->probes, (unsigned long)txF, (unsigned long)txB,
+                   (unsigned long)rxF, (unsigned long)rxB, (unsigned long)s->seen);
     }
     if (n > show) out.printf("; %d more not listed\r\n", n - show);
 }
@@ -378,10 +394,13 @@ void listProbesTo(Print& out) {
         if (s == nullptr || s->type != SIG_WIFI_CLIENT || s->probes == 0) continue;
         char mac[18];
         radio::formatMac(s->mac, mac);
-        out.printf("PROBE %s RSSI %d CH %u PROBES=%u FRAMES=%u VENDOR=%s", mac, (int)s->rssi,
-                   (unsigned)s->channel, (unsigned)s->probes, (unsigned)s->frames,
+        const ClientInfo* ci = radio::clientInfo(s);
+        out.printf("PROBE %s RSSI %d CH %u PROBES=%lu FRAMES=%lu VENDOR=%s", mac, (int)s->rssi,
+                   (unsigned)s->channel, (unsigned long)s->probes, (unsigned long)s->frames,
                    s->vendor[0] ? s->vendor : "unknown");
         if (s->name[0] != '\0') out.printf(" SSID=%s", s->name);
+        if (ci != nullptr && ci->hostname[0] != '\0') out.printf(" HOSTNAME=%s", ci->hostname);
+        if (ci != nullptr && ci->dhcpSeen) out.printf(" DHCP=%s", radio::clientTypeName(ci->dhcpType));
         out.printf("\r\n");
         n++;
         if (n >= MAX_LINES) break;

@@ -24,6 +24,8 @@ namespace {
 using namespace radio;
 
 FieldSignal g_table[MAX_SIGNALS];
+constexpr int MAX_CLIENT_INFO = 24;
+ClientInfo g_clientInfo[MAX_CLIENT_INFO];
 int g_count = 0;
 uint32_t g_stamp = 0;
 // Counts finished sweeps, not started ones: a dump carries whatever the table
@@ -35,6 +37,7 @@ bool g_wifiActive = false;
 bool g_bleActive = false;
 uint32_t g_bleEnd = 0;
 volatile bool g_clientActive = false;
+volatile bool g_passiveSniff = false;
 uint8_t g_clientChannel = 1;
 uint32_t g_clientStart = 0;
 volatile bool g_monitorActive = false;
@@ -113,6 +116,13 @@ FieldSignal* find(uint8_t type, const uint8_t mac[6]) {
     return nullptr;
 }
 
+FieldSignal* findByMac(const uint8_t mac[6]) {
+    for (int i = 0; i < g_count; i++) {
+        if (memcmp(g_table[i].mac, mac, 6) == 0) return &g_table[i];
+    }
+    return nullptr;
+}
+
 void copyInto(char* dst, size_t cap, const char* src) {
     if (src == nullptr) src = "";
     strncpy(dst, src, cap - 1);
@@ -120,10 +130,24 @@ void copyInto(char* dst, size_t cap, const char* src) {
 }
 
 FieldSignal* acquire(uint8_t type, const uint8_t mac[6]) {
-    FieldSignal* s = find(type, mac);
-    if (s != nullptr) return s;
+    FieldSignal* existing = findByMac(mac);
+    if (existing != nullptr) {
+        if (existing->type == type) return existing;
+        // One row per MAC. An access point observation wins over a client or
+        // BLE row that used the same address.
+        if (type == SIG_WIFI) {
+            const uint32_t first = existing->firstMs;
+            *existing = FieldSignal();
+            existing->type = SIG_WIFI;
+            memcpy(existing->mac, mac, 6);
+            existing->firstMs = first != 0 ? first : millis();
+            copyInto(existing->vendor, sizeof existing->vendor, oui::vendor(mac));
+            return existing;
+        }
+        return nullptr;
+    }
     if (g_count >= MAX_SIGNALS) return nullptr;
-    s = &g_table[g_count++];
+    FieldSignal* s = &g_table[g_count++];
     *s = FieldSignal();
     s->type = type;
     s->firstMs = millis();
@@ -134,24 +158,83 @@ FieldSignal* acquire(uint8_t type, const uint8_t mac[6]) {
     return s;
 }
 
-/** Drops stale entries and any repeated type+MAC rows, then compacts. */
+void cleanupClientInfo() {
+    for (int i = 0; i < MAX_CLIENT_INFO; i++) {
+        if (!g_clientInfo[i].used) continue;
+        bool alive = false;
+        for (int j = 0; j < g_count; j++) {
+            if (g_table[j].type == SIG_WIFI_CLIENT &&
+                memcmp(g_table[j].mac, g_clientInfo[i].mac, 6) == 0) {
+                alive = true;
+                break;
+            }
+        }
+        if (!alive) g_clientInfo[i] = ClientInfo();
+    }
+}
+
+/** Drops stale entries and any repeated MAC rows, then compacts. */
 void prune(uint32_t now) {
     int out = 0;
     for (int i = 0; i < g_count; i++) {
         if (now - g_table[i].lastMs > SIGNAL_STALE_MS) continue;
-        bool dup = false;
+        int dup = -1;
         for (int j = 0; j < out; j++) {
-            if (g_table[j].type == g_table[i].type &&
-                memcmp(g_table[j].mac, g_table[i].mac, 6) == 0) {
-                dup = true;
+            if (memcmp(g_table[j].mac, g_table[i].mac, 6) == 0) {
+                dup = j;
                 break;
             }
         }
-        if (dup) continue;
+        if (dup >= 0) {
+            if (g_table[i].type == SIG_WIFI && g_table[dup].type != SIG_WIFI) {
+                g_table[dup] = g_table[i];
+            }
+            continue;
+        }
         if (out != i) g_table[out] = g_table[i];
         out++;
     }
     g_count = out;
+    cleanupClientInfo();
+}
+
+/** Removes rows of [type] that the finished scan did not hear. */
+void removeUnheard(uint8_t type, uint32_t stamp) {
+    int out = 0;
+    for (int i = 0; i < g_count; i++) {
+        if (g_table[i].type == type && g_table[i].sweepStamp != stamp) continue;
+        if (out != i) g_table[out] = g_table[i];
+        out++;
+    }
+    g_count = out;
+    cleanupClientInfo();
+}
+
+ClientInfo* ensureClientInfo(const uint8_t mac[6]) {
+    if (mac == nullptr) return nullptr;
+    int freeSlot = -1;
+    for (int i = 0; i < MAX_CLIENT_INFO; i++) {
+        if (g_clientInfo[i].used) {
+            if (memcmp(g_clientInfo[i].mac, mac, 6) == 0) return &g_clientInfo[i];
+        } else if (freeSlot < 0) {
+            freeSlot = i;
+        }
+    }
+    if (freeSlot < 0) return nullptr;
+    g_clientInfo[freeSlot] = ClientInfo();
+    g_clientInfo[freeSlot].used = true;
+    memcpy(g_clientInfo[freeSlot].mac, mac, 6);
+    return &g_clientInfo[freeSlot];
+}
+
+const ClientInfo* infoOf(const FieldSignal* s) {
+    if (s == nullptr || s->type != SIG_WIFI_CLIENT) return nullptr;
+    for (int i = 0; i < MAX_CLIENT_INFO; i++) {
+        if (g_clientInfo[i].used && memcmp(g_clientInfo[i].mac, s->mac, 6) == 0) {
+            return &g_clientInfo[i];
+        }
+    }
+    return nullptr;
 }
 
 /** One sweep's hearing of one address: newest level, strongest peak, one sighting. */
@@ -187,7 +270,7 @@ void stopStreamInternal() {
     g_pcapHeaderSent = false;
     if (g_monitorActive) {
         g_monitorActive = false;
-        if (!g_clientActive) esp_wifi_set_promiscuous(false);
+        if (!g_clientActive && !g_passiveSniff) esp_wifi_set_promiscuous(false);
     }
 }
 
@@ -204,6 +287,179 @@ bool containsNoCase(const char* hay, const char* needle) {
         if (i == n) return true;
     }
     return false;
+}
+
+void copyCleanText(char* dst, size_t cap, const uint8_t* src, size_t n) {
+    if (dst == nullptr || cap == 0) return;
+    size_t out = 0;
+    for (size_t i = 0; i < n && out + 1 < cap; i++) {
+        const uint8_t c = src[i];
+        if (c == 0) break;
+        if (c < 32 || c > 126) continue;
+        dst[out++] = (char)c;
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
+void formatIpv4(const uint8_t* a, char* out, size_t cap) {
+    if (out == nullptr || cap == 0) return;
+    snprintf(out, cap, "%u.%u.%u.%u", (unsigned)a[0], (unsigned)a[1], (unsigned)a[2],
+             (unsigned)a[3]);
+}
+
+/** Best-effort device type from the DHCP hostname, vendor class and option 55 list. */
+uint8_t classifyDhcp(const char* host, const char* vendor, const char* fp) {
+    if (vendor[0] != '\0') {
+        if (containsNoCase(vendor, "msft") || containsNoCase(vendor, "microsoft")) return CLIENT_DHCP_WINDOWS;
+        if (containsNoCase(vendor, "android")) return CLIENT_DHCP_ANDROID;
+        if (containsNoCase(vendor, "iphone") || containsNoCase(vendor, "ipad") ||
+            containsNoCase(vendor, "apple")) return CLIENT_DHCP_APPLE;
+        if (containsNoCase(vendor, "playstation")) return CLIENT_DHCP_CONSOLE;
+        if (containsNoCase(vendor, "xbox")) return CLIENT_DHCP_CONSOLE;
+        if (containsNoCase(vendor, "roku")) return CLIENT_DHCP_ROKU;
+        if (containsNoCase(vendor, "samsung")) return CLIENT_DHCP_SAMSUNG;
+        if (containsNoCase(vendor, "cisco")) return CLIENT_DHCP_CISCO;
+        if (containsNoCase(vendor, "espressif")) return CLIENT_DHCP_ESP;
+        if (containsNoCase(vendor, "hewlett") || containsNoCase(vendor, "canon") ||
+            containsNoCase(vendor, "epson") || containsNoCase(vendor, "brother") ||
+            containsNoCase(vendor, "lexmark") || containsNoCase(vendor, "xerox") ||
+            containsNoCase(vendor, "printer")) return CLIENT_DHCP_PRINTER;
+        if (containsNoCase(vendor, "linux") || containsNoCase(vendor, "udhcp") ||
+            containsNoCase(vendor, "dhcpcd")) return CLIENT_DHCP_LINUX_IOT;
+    }
+    if (host[0] != '\0') {
+        if (containsNoCase(host, "iphone") || containsNoCase(host, "ipad") ||
+            containsNoCase(host, "ipod") || containsNoCase(host, "macbook") ||
+            containsNoCase(host, "imac") || containsNoCase(host, "apple")) return CLIENT_DHCP_APPLE;
+        if (containsNoCase(host, "android") || containsNoCase(host, "pixel") ||
+            containsNoCase(host, "galaxy")) return CLIENT_DHCP_ANDROID;
+        if (containsNoCase(host, "desktop-") || containsNoCase(host, "laptop-") ||
+            containsNoCase(host, "win-")) return CLIENT_DHCP_WINDOWS;
+        if (containsNoCase(host, "printer") || containsNoCase(host, "laserjet") ||
+            containsNoCase(host, "officejet") || containsNoCase(host, "epson") ||
+            containsNoCase(host, "canon") || containsNoCase(host, "brother")) return CLIENT_DHCP_PRINTER;
+        if (containsNoCase(host, "chromecast") || containsNoCase(host, "google-home") ||
+            containsNoCase(host, "nest")) return CLIENT_DHCP_GOOGLE;
+        if (containsNoCase(host, "roku") || containsNoCase(host, "bravia") ||
+            containsNoCase(host, "tizen")) return CLIENT_DHCP_TV_IOT;
+        if (containsNoCase(host, "raspberrypi") || containsNoCase(host, "ubuntu") ||
+            containsNoCase(host, "debian") || containsNoCase(host, "linux")) return CLIENT_DHCP_LINUX;
+    }
+    if (fp[0] != '\0') {
+        if (strncmp(fp, "1,3,6,15,119,252", 16) == 0) return CLIENT_DHCP_APPLE;
+        if (strncmp(fp, "1,3,6,15,31,33", 14) == 0) return CLIENT_DHCP_WINDOWS;
+        if (strncmp(fp, "1,3,6,15,26,28,51", 17) == 0) return CLIENT_DHCP_ANDROID;
+        if (strncmp(fp, "1,3,6,12,15", 11) == 0) return CLIENT_DHCP_LINUX_IOT;
+    }
+    return CLIENT_DHCP_UNKNOWN;
+}
+
+/** Parses one unprotected data frame for DHCP options and fills the client info. */
+void parseDhcpFrame(const uint8_t* p, int len, uint8_t subtype, ClientInfo* ci) {
+    if (ci == nullptr || p == nullptr || len < 24) return;
+    if ((p[1] & 0x40) != 0) return;  // protected frame: payload is encrypted
+    int hdr = 24;
+    if ((subtype & 0x08) != 0) hdr += 2;  // QoS control
+    if ((p[1] & 0x80) != 0) hdr += 4;     // HT control / order bit
+    if (hdr + 8 + 20 > len) return;
+    const uint8_t* llc = p + hdr;
+    if (!(llc[0] == 0xAA && llc[1] == 0xAA && llc[2] == 0x03 && llc[6] == 0x08 && llc[7] == 0x00)) return;
+    const uint8_t* ip = llc + 8;
+    const int remain = len - hdr - 8;
+    if ((ip[0] >> 4) != 4) return;
+    const int ihl = (ip[0] & 0x0F) * 4;
+    if (ihl < 20 || remain < ihl + 8 || ip[9] != 17) return;
+    if ((ip[6] & 0x1F) != 0 || (ip[7] & 0x3F) != 0) return;  // fragmented
+    int totalLen = ((int)ip[2] << 8) | ip[3];
+    if (totalLen < ihl + 8) return;
+    if (totalLen > remain) totalLen = remain;
+    const uint8_t* udp = ip + ihl;
+    const int udpLen = ((int)udp[4] << 8) | udp[5];
+    if (udpLen < 8) return;
+    const int sport = ((int)udp[0] << 8) | udp[1];
+    const int dport = ((int)udp[2] << 8) | udp[3];
+    if (!((sport == 68 && dport == 67) || (sport == 67 && dport == 68))) return;
+    const uint8_t* dhcp = udp + 8;
+    int dlen = udpLen - 8;
+    if (dlen > totalLen - ihl - 8) dlen = totalLen - ihl - 8;
+    if (dlen < 240) return;
+    if (!(dhcp[236] == 0x63 && dhcp[237] == 0x82 && dhcp[238] == 0x53 && dhcp[239] == 0x63)) return;
+
+    const uint8_t op = dhcp[0];
+    char host[33] = {0};
+    char vendor[24] = {0};
+    char prl[48] = {0};
+    uint8_t prlBytes[16] = {0};
+    uint8_t prlCount = 0;
+    bool hasIp = false;
+    uint8_t ipBytes[4] = {0};
+    size_t prlLen = 0;
+    for (int pos = 240; pos < dlen;) {
+        const uint8_t code = dhcp[pos++];
+        if (code == 0) continue;
+        if (code == 255) break;
+        if (pos >= dlen) break;
+        const uint8_t olen = dhcp[pos++];
+        if (pos + olen > dlen) break;
+        const uint8_t* od = dhcp + pos;
+        if (code == 12 && olen > 0) {
+            if (host[0] == '\0') copyCleanText(host, sizeof host, od, olen);
+        } else if (code == 81 && olen > 3) {
+            if (host[0] == '\0') copyCleanText(host, sizeof host, od + 3, (size_t)olen - 3);
+        } else if (code == 60 && olen > 0) {
+            if (vendor[0] == '\0') copyCleanText(vendor, sizeof vendor, od, olen);
+        } else if (code == 55 && olen > 0) {
+            if (prl[0] == '\0') {
+                for (int i = 0; i < (int)olen; i++) {
+                    if (prlCount < sizeof prlBytes) prlBytes[prlCount++] = od[i];
+                    char num[5];
+                    const int nl = snprintf(num, sizeof num, "%d", (int)od[i]);
+                    if (nl <= 0) continue;
+                    if (prlLen > 0 && prlLen + 1 < sizeof prl) prl[prlLen++] = ',';
+                    if (prlLen + (size_t)nl >= sizeof prl) break;
+                    memcpy(prl + prlLen, num, (size_t)nl);
+                    prlLen += (size_t)nl;
+                    prl[prlLen] = '\0';
+                }
+            }
+        } else if (code == 50 && olen >= 4) {
+            if (!hasIp && (od[0] | od[1] | od[2] | od[3]) != 0) {
+                memcpy(ipBytes, od, 4);
+                hasIp = true;
+            }
+        }
+        pos += olen;
+    }
+    if (op == 2 && (dhcp[16] | dhcp[17] | dhcp[18] | dhcp[19]) != 0) {
+        memcpy(ipBytes, dhcp + 16, 4);
+        hasIp = true;
+    }
+
+    ci->dhcpSeen = true;
+    if (host[0] != '\0') copyInto(ci->hostname, sizeof ci->hostname, host);
+    if (vendor[0] != '\0') copyInto(ci->dhcpVendor, sizeof ci->dhcpVendor, vendor);
+    if (prlCount > 0) {
+        memcpy(ci->dhcpPrl, prlBytes, prlCount);
+        ci->dhcpPrlLen = prlCount;
+    }
+    if (hasIp) {
+        memcpy(ci->ip, ipBytes, 4);
+        ci->hasIp = true;
+    }
+    uint32_t h = 2166136261u;
+    for (const char* q = prl; *q; q++) {
+        h ^= (uint8_t)*q;
+        h *= 16777619u;
+    }
+    h ^= 0xFFu;
+    h *= 16777619u;
+    for (const char* q = vendor; *q; q++) {
+        h ^= (uint8_t)*q;
+        h *= 16777619u;
+    }
+    if (prl[0] != '\0' || vendor[0] != '\0') ci->dhcpFpHash = h;
+    ci->dhcpType = classifyDhcp(ci->hostname, ci->dhcpVendor, prl);
 }
 
 void storePacket(const uint8_t* p, int len, uint8_t ch, int8_t rssi, uint8_t ftype) {
@@ -343,7 +599,7 @@ void parseBeacon(const uint8_t* p, int len, uint8_t channel, int8_t rssi, bool p
 
 void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
     (void)type;
-    if (buf == nullptr || (!g_clientActive && !g_monitorActive)) return;
+    if (buf == nullptr || (!g_clientActive && !g_monitorActive && !g_passiveSniff)) return;
     const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
     const uint8_t* p = pkt->payload;
     const int len = pkt->rx_ctrl.sig_len;
@@ -401,11 +657,13 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
         }
         return;
     }
-    if (!g_clientActive) return;
+    if (!g_clientActive && !g_passiveSniff) return;
 
     const uint8_t* mac = nullptr;
     const uint8_t* ap = nullptr;  // associated AP BSSID from data frames
     bool isProbe = false;
+    bool isData = false;
+    bool clientToAp = false;
     char ssid[33] = {0};
 
     if (ftype == 0 && subtype == 4) {  // probe request from a client
@@ -426,12 +684,15 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
     } else if (ftype == 2) {  // data frame between a client and an AP
         const bool toDs = (fc1 & 0x01) != 0;
         const bool fromDs = (fc1 & 0x02) != 0;
+        isData = true;
         if (toDs && !fromDs) {
             mac = p + 10;  // addr2: client -> AP
-            ap = p + 4;    // addr1: BSSID
+            ap = p + 16;   // addr3: BSSID (also set on broadcast DHCP frames)
+            clientToAp = true;
         } else if (fromDs && !toDs) {
             mac = p + 4;   // addr1: AP -> client
             ap = p + 10;   // addr2: BSSID
+            clientToAp = false;
         } else {
             return;
         }
@@ -444,6 +705,20 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
     if (s == nullptr) return;
     s->frames++;
     if (isProbe) s->probes++;
+    if (isData) {
+        ClientInfo* ci = ensureClientInfo(mac);
+        if (ci != nullptr) {
+            const uint32_t flen = (uint32_t)(len > 0 ? len : 0);
+            if (clientToAp) {
+                ci->txFrames++;
+                ci->txBytes += flen;
+            } else {
+                ci->rxFrames++;
+                ci->rxBytes += flen;
+            }
+            parseDhcpFrame(p, len, subtype, ci);
+        }
+    }
     if (ssid[0] != '\0') copyInto(s->name, sizeof s->name, ssid);
     if (ap != nullptr && (ap[0] & 1) == 0) {
         memcpy(s->parentMac, ap, 6);
@@ -639,6 +914,7 @@ bool wifiScanPoll() {
     }
     WiFi.scanDelete();
     g_wifiActive = false;
+    if (n >= 0) removeUnheard(SIG_WIFI, g_stamp);
     g_done++;
     return true;
 }
@@ -677,12 +953,54 @@ bool bleScanPoll() {
     if ((int32_t)(now - g_bleEnd) < 0) return false;
     if (g_scan->isScanning() && (int32_t)(now - g_bleEnd) < 1500) return false;
     g_bleActive = false;
+    removeUnheard(SIG_BLE, g_stamp);
     g_done++;
     return true;
 }
 
+void abortScan() {
+    if (g_wifiActive) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        g_wifiActive = false;
+        g_done++;
+    }
+    if (g_bleActive) {
+        if (g_scan != nullptr && g_scan->isScanning()) g_scan->stop();
+        g_bleActive = false;
+        g_done++;
+    }
+    if (g_clientActive) {
+        g_clientActive = false;
+        if (!g_passiveSniff && !g_monitorActive && !g_packetMon) esp_wifi_set_promiscuous(false);
+        g_done++;
+    }
+}
+
+void passiveSniffStart() {
+    if (g_passiveSniff || g_clientActive) return;
+    g_stamp++;
+    esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
+    esp_wifi_set_promiscuous(true);
+    g_passiveSniff = true;
+}
+
+void passiveSniffStop() {
+    if (!g_passiveSniff) return;
+    g_passiveSniff = false;
+    if (!g_clientActive && !g_monitorActive) esp_wifi_set_promiscuous(false);
+}
+
+void noteAp(const uint8_t mac[6], const char* ssid, uint8_t channel, int8_t rssi) {
+    if (mac == nullptr || (mac[0] & 1) != 0) return;
+    FieldSignal* s = hear(SIG_WIFI, mac, rssi, millis());
+    if (s == nullptr) return;
+    if (ssid != nullptr && ssid[0] != '\0') copyInto(s->name, sizeof s->name, ssid);
+    if (channel != 0) s->channel = channel;
+}
+
 bool clientScanStart() {
-    if (g_clientActive || g_wifiActive) return false;
+    if (g_clientActive || g_wifiActive || g_passiveSniff) return false;
     if (g_packetMon) packetMonStop();
     if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
@@ -716,6 +1034,7 @@ bool clientScanPoll() {
         }
         g_clientActive = false;
         esp_wifi_set_promiscuous(false);
+        removeUnheard(SIG_WIFI_CLIENT, g_stamp);
         g_done++;
         return true;
     }
@@ -957,6 +1276,54 @@ const FieldSignal* findSignal(uint8_t type, const uint8_t mac[6]) {
     return find(type, mac);
 }
 
+const ClientInfo* clientInfo(const FieldSignal* s) {
+    return infoOf(s);
+}
+
+const char* clientTypeName(uint8_t type) {
+    switch (type) {
+        case CLIENT_DHCP_APPLE: return "Apple device";
+        case CLIENT_DHCP_ANDROID: return "Android device";
+        case CLIENT_DHCP_WINDOWS: return "Windows PC";
+        case CLIENT_DHCP_LINUX_IOT: return "Linux / IoT";
+        case CLIENT_DHCP_PRINTER: return "Printer";
+        case CLIENT_DHCP_GOOGLE: return "Google device";
+        case CLIENT_DHCP_TV_IOT: return "Smart TV / IoT";
+        case CLIENT_DHCP_CONSOLE: return "Game console";
+        case CLIENT_DHCP_ROUTER: return "Router";
+        case CLIENT_DHCP_SAMSUNG: return "Samsung device";
+        case CLIENT_DHCP_CISCO: return "Cisco device";
+        case CLIENT_DHCP_ESP: return "ESP device";
+        case CLIENT_DHCP_LINUX: return "Linux device";
+        case CLIENT_DHCP_ROKU: return "Roku";
+        default: return "Unknown device";
+    }
+}
+
+bool formatClientFp(const ClientInfo* info, char* out, size_t cap) {
+    if (info == nullptr || out == nullptr || cap == 0) return false;
+    out[0] = '\0';
+    if (info->dhcpPrlLen == 0) return false;
+    size_t len = 0;
+    for (uint8_t i = 0; i < info->dhcpPrlLen; i++) {
+        char num[5];
+        const int nl = snprintf(num, sizeof num, "%u", (unsigned)info->dhcpPrl[i]);
+        if (nl <= 0) continue;
+        if (i > 0 && len + 1 < cap) out[len++] = ',';
+        if (len + (size_t)nl >= cap) break;
+        memcpy(out + len, num, (size_t)nl);
+        len += (size_t)nl;
+        out[len] = '\0';
+    }
+    return out[0] != '\0';
+}
+
+bool formatClientIp(const ClientInfo* info, char* out, size_t cap) {
+    if (info == nullptr || !info->hasIp || out == nullptr || cap == 0) return false;
+    formatIpv4(info->ip, out, cap);
+    return out[0] != '\0';
+}
+
 const char* authLabel(uint8_t auth) {
     switch (auth) {
         case 0: return "open";
@@ -1196,7 +1563,7 @@ void packetMonStop() {
     g_pmWinFrames = 0;
     if (g_streamMode == 0 && g_monitorActive) {
         g_monitorActive = false;
-        if (!g_clientActive) esp_wifi_set_promiscuous(false);
+        if (!g_clientActive && !g_passiveSniff) esp_wifi_set_promiscuous(false);
     }
 }
 
@@ -1495,31 +1862,32 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     int svcCount = 0;
     bool searchDone = false;
 
-    // Bluedroid runs its own service discovery when the link opens and reports
-    // ESP_GATTC_DIS_SRVC_CMPL_EVT when the GATT cache is ready. Wait for that
-    // event, then read the services straight from the cache. The older cache
-    // search call can send SEARCH_RES events but never send SEARCH_CMPL, so
-    // do not depend on it here.
+    // While connected, cache refresh starts remote service discovery and
+    // clears any stale cache. Bluedroid sends DIS_SRVC_CMPL when the cache is
+    // ready, which is the signal the normal GATT tree walk needs.
+    xQueueReset(g_gattQ);
+    esp_ble_gattc_cache_refresh(bda);
     uint8_t discStatus = 0;
     bool discDone = false;
     const uint32_t discStart = millis();
-    while (linkUp && !discDone && millis() - discStart < 8000UL) {
+    constexpr uint32_t DISCOVERY_MS = 15000UL;
+    while (linkUp && !discDone && millis() - discStart < DISCOVERY_MS) {
+        const uint32_t left = DISCOVERY_MS - (millis() - discStart);
         GattEvt ev;
-        const uint32_t left = 8000UL - (millis() - discStart);
-        if (!gattWait(ev, left, GEV_DIS_SRVC, GEV_DISC)) break;
-        if (ev.kind == GEV_DIS_SRVC) {
-            discDone = true;
-            discStatus = ev.status;
-        } else {
+        if (xQueueReceive(g_gattQ, &ev, pdMS_TO_TICKS(left)) != pdTRUE) break;
+        if (ev.kind == GEV_DISC) {
             linkUp = false;
             appendLine(out, cap, len, "Disconnected");
+            break;
+        }
+        if (ev.kind == GEV_DIS_SRVC || ev.kind == GEV_SEARCH_CMPL) {
+            discDone = true;
+            discStatus = ev.status;
+            break;
         }
     }
-    if (linkUp && discDone && discStatus != ESP_GATT_OK) {
-        char msg[48];
-        snprintf(msg, sizeof msg, "Service discovery error (code %u)", (unsigned)discStatus);
-        appendLine(out, cap, len, msg);
-    } else if (linkUp && discDone) {
+    auto fillServicesFromCache = [&](bool reportError) {
+        svcCount = 0;
         for (uint16_t off = 0; linkUp && off < 64; off++) {
             esp_gattc_service_elem_t se;
             uint16_t cnt = 1;
@@ -1527,9 +1895,11 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
                                                                    nullptr, &se, &cnt, off);
             if (st == ESP_GATT_INVALID_OFFSET || st == ESP_GATT_NOT_FOUND) break;
             if (st != ESP_GATT_OK || cnt == 0) {
-                char msg[48];
-                snprintf(msg, sizeof msg, "Service cache error (code %d)", (int)st);
-                appendLine(out, cap, len, msg);
+                if (reportError) {
+                    char msg[48];
+                    snprintf(msg, sizeof msg, "Service cache error (code %d)", (int)st);
+                    appendLine(out, cap, len, msg);
+                }
                 break;
             }
             if (svcCount < 20) {
@@ -1539,16 +1909,89 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
                 svcCount++;
             }
         }
+    };
+
+    if (linkUp && discDone && discStatus != ESP_GATT_OK) {
+        char msg[48];
+        snprintf(msg, sizeof msg, "Service discovery error (code %u)", (unsigned)discStatus);
+        appendLine(out, cap, len, msg);
+    } else if (linkUp && discDone) {
+        fillServicesFromCache(true);
         searchDone = true;
     }
-    if (!searchDone && linkUp) {
-        appendLine(out, cap, len, "Service discovery timeout");
+    // The discovery event can be missing even when the cache has services.
+    // Try the cache directly, then cache search events. If there is still no
+    // service data, list the raw cached GATT database so the page is not empty.
+    if (linkUp && svcCount == 0) {
+        fillServicesFromCache(false);
+        if (svcCount > 0) searchDone = true;
     }
-
     char line[112];
-    if (linkUp && searchDone) {
+    if (linkUp && searchDone && svcCount > 0) {
         snprintf(line, sizeof line, "Services: %d", svcCount);
         appendLine(out, cap, len, line);
+    } else if (linkUp) {
+        if (!discDone) appendLine(out, cap, len, "Service discovery timeout");
+        appendLine(out, cap, len, "Raw GATT:");
+        uint16_t hstart = 1;
+        int rawTotal = 0;
+        esp_gatt_status_t lastStatus = ESP_GATT_OK;
+        while (linkUp && hstart > 0 && hstart < 0xFFFF && rawTotal < 64) {
+            if (len + 96 >= cap) {
+                truncated = true;
+                break;
+            }
+            esp_gattc_db_elem_t db[12];
+            uint16_t cnt = 12;
+            const esp_gatt_status_t st = esp_ble_gattc_get_db((esp_gatt_if_t)iface, connId,
+                                                              hstart, 0xFFFF, db, &cnt);
+            lastStatus = st;
+            if (st != ESP_GATT_OK || cnt == 0) break;
+            uint16_t maxH = 0;
+            for (uint16_t i = 0; i < cnt && rawTotal < 64; i++) {
+                if (len + 96 >= cap) {
+                    truncated = true;
+                    break;
+                }
+                char uuid[44];
+                formatUuid(db[i].uuid, uuid, sizeof uuid);
+                char kind = '?';
+                switch (db[i].type) {
+                    case ESP_GATT_DB_PRIMARY_SERVICE: kind = 'S'; break;
+                    case ESP_GATT_DB_SECONDARY_SERVICE: kind = 's'; break;
+                    case ESP_GATT_DB_CHARACTERISTIC: kind = 'C'; break;
+                    case ESP_GATT_DB_DESCRIPTOR: kind = 'D'; break;
+                    case ESP_GATT_DB_INCLUDED_SERVICE: kind = 'I'; break;
+                    default: break;
+                }
+                const bool readable = (db[i].properties & ESP_GATT_CHAR_PROP_BIT_READ) != 0;
+                const bool writable = (db[i].properties &
+                                       (ESP_GATT_CHAR_PROP_BIT_WRITE | ESP_GATT_CHAR_PROP_BIT_WRITE_NR)) != 0;
+                if (kind == 'C') {
+                    snprintf(line, sizeof line, " %c %04x %s%s%s", kind,
+                             (unsigned)db[i].attribute_handle, uuid, readable ? " R" : "",
+                             writable ? " *" : "");
+                } else {
+                    snprintf(line, sizeof line, " %c %04x %s", kind,
+                             (unsigned)db[i].attribute_handle, uuid);
+                }
+                appendLine(out, cap, len, line);
+                rawTotal++;
+                uint16_t h = db[i].attribute_handle;
+                if (h == 0) h = db[i].start_handle;
+                if (h > maxH) maxH = h;
+            }
+            if (truncated || maxH < hstart) break;
+            hstart = (maxH >= 0xFFFF) ? 0 : (uint16_t)(maxH + 1);
+        }
+        if (rawTotal == 0) {
+            if (lastStatus != ESP_GATT_OK) {
+                snprintf(line, sizeof line, "Raw error (code %d)", (int)lastStatus);
+            } else {
+                snprintf(line, sizeof line, "Raw list empty");
+            }
+            appendLine(out, cap, len, line);
+        }
     }
 
     int reads = 0;
@@ -1580,8 +2023,10 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
             chars++;
 
             const bool readable = (ce.properties & ESP_GATT_CHAR_PROP_BIT_READ) != 0;
+            const bool writable = (ce.properties & (ESP_GATT_CHAR_PROP_BIT_WRITE | ESP_GATT_CHAR_PROP_BIT_WRITE_NR)) != 0;
             formatUuid(ce.uuid, uuid, sizeof uuid);
-            snprintf(line, sizeof line, " C %s%s", uuid, readable ? " R" : "");
+            snprintf(line, sizeof line, " C %s%s%s", uuid, readable ? " R" : "",
+                     writable ? " *" : "");
             appendLine(out, cap, len, line);
 
             if (readable && canReadMore && reads < 24) {

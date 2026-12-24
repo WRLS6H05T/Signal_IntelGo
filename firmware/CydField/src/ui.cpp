@@ -295,6 +295,11 @@ int auxItemTotal(int screen) {
     return n;
 }
 
+FooterButton scanToggle(const UiView& v, uint8_t offState) {
+    if (v.scanOn) return FooterButton("STOP", BTN_NORMAL);
+    return FooterButton("SCAN", offState);
+}
+
 FooterButton footerSpec(const UiView& v, int slot) {
     const int n = radio::orderCount();
     if (v.screen == UI_DETAIL) {
@@ -328,7 +333,7 @@ FooterButton footerSpec(const UiView& v, int slot) {
     }
 
     if (v.screen == UI_STATUS) {
-        if (slot == 0) return FooterButton("SCAN", BTN_PRIMARY);
+        if (slot == 0) return scanToggle(v, BTN_PRIMARY);
         if (slot == 1) return FooterButton("SETUP", BTN_NORMAL);
         if (slot == 2) return FooterButton("TOOLS", BTN_NORMAL);
         return FooterButton("LIST", BTN_NORMAL);
@@ -343,7 +348,7 @@ FooterButton footerSpec(const UiView& v, int slot) {
 
     if (v.screen == UI_CHANNELS) {
         if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
-        if (slot == 1) return FooterButton("SCAN", BTN_NORMAL);
+        if (slot == 1) return scanToggle(v, BTN_NORMAL);
         if (slot == 2) return FooterButton("STATUS", BTN_NORMAL);
         return FooterButton("LIST", BTN_NORMAL);
     }
@@ -382,13 +387,13 @@ FooterButton footerSpec(const UiView& v, int slot) {
     }
 
     if (v.screen == UI_SETTINGS) {
-        if (slot == 0) return FooterButton("SCAN", BTN_PRIMARY);
+        if (slot == 0) return scanToggle(v, BTN_PRIMARY);
         if (slot == 1) return FooterButton("LIST", BTN_NORMAL);
         if (slot == 2) return FooterButton("STATUS", BTN_NORMAL);
         return FooterButton("ROTATE", BTN_NORMAL);
     }
 
-    if (slot == 0) return FooterButton("SCAN", BTN_PRIMARY);
+    if (slot == 0) return scanToggle(v, BTN_PRIMARY);
     if (slot == 1) return FooterButton("PREV", v.top > 0 ? BTN_NORMAL : BTN_DIM);
     if (slot == 2) {
         return FooterButton("NEXT",
@@ -406,7 +411,7 @@ int rssiBarWidth(int8_t rssi) {
 
 void drawEmpty(const UiView& v) {
     text(2, ROW_X + 4, LIST_Y + 26, DIM, PANEL,
-         v.scanning ? "first sweep running" : "no signals yet");
+         v.scanning ? "first sweep running" : (v.scanOn ? "no signals yet" : "scan is off"));
     text(1, ROW_X + 4, LIST_Y + 58, DIM, PANEL, "Tap SCAN, or connect USB to the app");
     text(1, ROW_X + 4, LIST_Y + 74, DIM, PANEL, "Plug in USB for the desktop app");
 }
@@ -423,9 +428,18 @@ const char* wifiMaker(const FieldSignal* s) {
     return macMaker(s->mac);
 }
 
-uint32_t rowHash(const FieldSignal* s, int number) {
+void fmtBytes(uint32_t v, char* out, size_t cap) {
+    if (out == nullptr || cap == 0) return;
+    if (v < 1024UL) snprintf(out, cap, "%luB", (unsigned long)v);
+    else if (v < 1024UL * 1024UL)
+        snprintf(out, cap, "%lu.%luK", (unsigned long)(v / 1024UL),
+                 (unsigned long)((v % 1024UL) * 10UL / 1024UL));
+    else snprintf(out, cap, "%lu.%luM", (unsigned long)(v / 1048576UL),
+                  (unsigned long)((v % 1048576UL) * 10UL / 1048576UL));
+}
+
+uint32_t rowHash(const FieldSignal* s) {
     uint32_t h = HASH_SEED;
-    hashU32(h, (uint32_t)number);
     hashU32(h, (uint32_t)s->type);
     hashU32(h, (uint32_t)(int32_t)s->rssi);
     hashU32(h, (uint32_t)(int32_t)s->channel);
@@ -436,6 +450,12 @@ uint32_t rowHash(const FieldSignal* s, int number) {
     hashStr(h, s->name[0] != '\0' ? s->name : "(no name)");
     hashStr(h, s->vendor);
     hashStr(h, s->kind);
+    const ClientInfo* ci = radio::clientInfo(s);
+    hashU32(h, ci != nullptr ? 1u : 0u);
+    if (ci != nullptr) {
+        hashStr(h, ci->hostname);
+        hashU32(h, ci->dhcpType);
+    }
     hashBytes(h, s->mac, sizeof s->mac);
     return hashDone(h);
 }
@@ -452,7 +472,7 @@ void resetRowState() {
     for (int i = 0; i < MAX_ROWS; i++) g_rowState[i] = RowState();
 }
 
-void drawRow(int row, int number, const FieldSignal* s) {
+void drawRow(int row, const FieldSignal* s) {
     const int y = LIST_Y + row * rowH();
     if (s == nullptr) {
         tft.fillRect(ROW_X, y, rowW(), rowH(), PANEL);
@@ -463,12 +483,16 @@ void drawRow(int row, int number, const FieldSignal* s) {
     const bool isClient = s->type == SIG_WIFI_CLIENT;
     const int indent = isClient ? 12 : 0;
     const int x0 = ROW_X + indent;
+    const ClientInfo* ci = isClient ? radio::clientInfo(s) : nullptr;
     const char* shown = s->name[0] != '\0' ? s->name : "(no name)";
+    if (isClient) {
+        if (ci != nullptr && ci->hostname[0] != '\0') shown = ci->hostname;
+        else if (s->name[0] == '\0' && ci != nullptr && ci->dhcpSeen)
+            shown = radio::clientTypeName(ci->dhcpType);
+    }
 
-    char num[16];
-    snprintf(num, sizeof num, "%d.", number);
     char nameLine[48];
-    int maxName = (rowW() - indent - 86) / 8;
+    int maxName = (rowW() - indent - 74) / 8;
     if (maxName > 20) maxName = 20;
     if (maxName < 1) maxName = 1;
     copyClip(nameLine, sizeof nameLine, shown, (size_t)maxName);
@@ -481,8 +505,9 @@ void drawRow(int row, int number, const FieldSignal* s) {
         snprintf(sub, sizeof sub, "ch %u  %s  %s  %ux", (unsigned)s->channel,
                  radio::authLabel(s->auth), wifiMaker(s), (unsigned)s->seen);
     } else if (isClient) {
-        snprintf(sub, sizeof sub, "ch %u  %s  %ux", (unsigned)s->channel,
-                 wifiMaker(s), (unsigned)s->seen);
+        const char* kind = (ci != nullptr && ci->dhcpSeen) ? radio::clientTypeName(ci->dhcpType)
+                                                          : wifiMaker(s);
+        snprintf(sub, sizeof sub, "ch %u  %s  %ux", (unsigned)s->channel, kind, (unsigned)s->seen);
     } else if (s->vendor[0] != '\0' || s->kind[0] != '\0') {
         snprintf(sub, sizeof sub, "%s%s%s  %s  %ux", s->vendor,
                  (s->vendor[0] && s->kind[0]) ? " / " : "", s->kind,
@@ -493,12 +518,11 @@ void drawRow(int row, int number, const FieldSignal* s) {
         snprintf(sub, sizeof sub, "%s  %s  %ux", mac, s->addrType == 0 ? "public" : "random",
                  (unsigned)s->seen);
     }
-    const int maxSub = (rowW() - indent - 56) / 6;
+    const int maxSub = (rowW() - indent - 32) / 6;
     char subLine[80];
     copyClip(subLine, sizeof subLine, sub, (size_t)maxSub);
 
     uint32_t baseKey = HASH_SEED;
-    hashU32(baseKey, (uint32_t)number);
     hashU32(baseKey, (uint32_t)s->type);
     hashU32(baseKey, (uint32_t)indent);
     hashBytes(baseKey, s->mac, sizeof s->mac);
@@ -516,7 +540,7 @@ void drawRow(int row, int number, const FieldSignal* s) {
     RowState& st = g_rowState[row];
     const uint16_t tagCol = isClient ? PURPLE : (s->type == SIG_WIFI ? GREEN : BLUE);
     const uint16_t nameCol = isClient ? PURPLE : (s->name[0] ? FG : DIM);
-    const int subX = x0 + 52;
+    const int subX = x0 + 26;
     const int subW = ROW_X + rowW() - subX - 2;
 
     auto drawSub = [&]() {
@@ -533,8 +557,7 @@ void drawRow(int row, int number, const FieldSignal* s) {
         tft.fillRoundRect(x0 + 5, y + 5, 16, 15, 4, tagCol);
         char tag[2] = {isClient ? 'C' : (s->type == SIG_WIFI ? 'A' : 'B'), '\0'};
         textCenter(1, x0 + 5 + 8, y + 12, BG, tagCol, tag);
-        text(2, x0 + 26, y + 1, DIM, PANEL, num);
-        text(2, x0 + 52, y + 1, nameCol, PANEL, nameLine);
+        text(2, x0 + 26, y + 1, nameCol, PANEL, nameLine);
         drawRssi();
         drawSub();
         st.valid = true;
@@ -579,15 +602,33 @@ uint32_t detailHash(const UiView& v) {
     hashU32(h, (uint32_t)s->akm);
     hashU32(h, (uint32_t)s->pmf);
     hashU32(h, (uint32_t)s->wps);
-    hashU32(h, (uint32_t)s->probes);
-    hashU32(h, (uint32_t)s->frames);
+    hashU32(h, s->probes);
+    hashU32(h, s->frames);
     hashU32(h, (uint32_t)s->seen);
+    const ClientInfo* ci = radio::clientInfo(s);
+    hashU32(h, ci != nullptr ? 1u : 0u);
+    if (ci != nullptr) {
+        hashU32(h, ci->dhcpSeen ? 1u : 0u);
+        hashU32(h, ci->dhcpType);
+        hashU32(h, ci->dhcpPrlLen);
+        hashBytes(h, ci->dhcpPrl, ci->dhcpPrlLen);
+        hashStr(h, ci->hostname);
+        hashStr(h, ci->dhcpVendor);
+        hashU32(h, ci->dhcpFpHash);
+        hashU32(h, ci->hasIp ? 1u : 0u);
+        hashBytes(h, ci->ip, sizeof ci->ip);
+        hashU32(h, ci->txFrames);
+        hashU32(h, ci->rxFrames);
+        hashU32(h, ci->txBytes);
+        hashU32(h, ci->rxBytes);
+    }
     hashStr(h, s->name[0] != '\0' ? s->name : "(no name)");
     hashStr(h, s->vendor);
     hashStr(h, s->kind);
     hashBytes(h, s->raw, s->rawLen);
     hashU32(h, s->advEncrypted ? 1u : 0u);
     hashBytes(h, s->mac, sizeof s->mac);
+    hashU32(h, (uint32_t)((millis() - s->firstMs) / 1000UL));
     hashU32(h, (uint32_t)((millis() - s->lastMs) / 1000UL));
     return hashDone(h);
 }
@@ -613,6 +654,8 @@ void drawDetail(const UiView& v) {
         return;
     }
     const FieldSignal* ap = radio::apForClient(s);
+    const bool isClient = s->type == SIG_WIFI_CLIENT;
+    const ClientInfo* ci = radio::clientInfo(s);
 
     // The same block sits centered vertically in the taller portrait panel.
     const int top = DETAIL_PANEL_Y + (detailPanelH() - 160) / 2;
@@ -622,36 +665,119 @@ void drawDetail(const UiView& v) {
     if (max1 > 44) max1 = 44;
     int maxName = avail / 16;
     if (maxName > 17) maxName = 17;
+    if (s->type == SIG_WIFI && !g_portrait) {
+        maxName = (avail - AP_SCAN_BTN_W - 10) / 16;
+        if (maxName < 1) maxName = 1;
+    }
 
     char buf[180];
     char line[64];
     char mac[18];
     const char* shown = s->name[0] != '\0' ? s->name : "(no name)";
+    if (isClient) {
+        if (ci != nullptr && ci->hostname[0] != '\0') shown = ci->hostname;
+        else if (s->name[0] == '\0' && ci != nullptr && ci->dhcpSeen)
+            shown = radio::clientTypeName(ci->dhcpType);
+    }
     copyClip(buf, sizeof buf, shown, (size_t)maxName);
-    text(4, x, top + 4, FG, PANEL, buf);
+    text(4, x, top + (isClient ? 0 : 4), FG, PANEL, buf);
 
     radio::formatMac(s->mac, mac);
-    const bool wifiFam = (s->type == SIG_WIFI || s->type == SIG_WIFI_CLIENT);
-    const char* typeLabel = s->type == SIG_WIFI ? "AP"
-                                                : (s->type == SIG_WIFI_CLIENT ? "AP CLIENT" : "BLE");
-    snprintf(buf, sizeof buf, "#%d %s / %s", v.sel + 1, typeLabel,
+    const bool wifiFam = (s->type == SIG_WIFI || isClient);
+    const char* typeLabel = s->type == SIG_WIFI ? "AP" : (isClient ? "AP CLIENT" : "BLE");
+    snprintf(buf, sizeof buf, "%s / %s", typeLabel,
              wifiFam ? wifiMaker(s) : (s->connectable ? "connectable" : "adv only"));
     copyClip(line, sizeof line, buf, (size_t)max2);
-    text(2, x, top + 32, s->type == SIG_WIFI_CLIENT ? PURPLE : ACCENT, PANEL, line);
-    text(2, x, top + 49, FG, PANEL, mac);
+    text(2, x, top + (isClient ? 19 : 32), isClient ? PURPLE : ACCENT, PANEL, line);
+    text(2, x, top + (isClient ? 36 : 49), FG, PANEL, mac);
 
     snprintf(buf, sizeof buf, "RSSI %d dBm   peak %d", (int)s->rssi, (int)s->peak);
     copyClip(line, sizeof line, buf, (size_t)max2);
-    text(2, x, top + 65, FG, PANEL, line);
+    text(2, x, top + (isClient ? 53 : 65), FG, PANEL, line);
+
+    if (isClient) {
+        const int opX = x - 2;
+        const int opY = top + 72;
+        const int opW = avail + 4;
+        const int opH = 27;
+        const bool known = ci != nullptr && ci->dhcpSeen;
+        const bool hasType = known && ci->dhcpType != CLIENT_DHCP_UNKNOWN;
+        const uint16_t boxCol = known ? (hasType ? GREEN : AMBER) : DIM;
+        tft.drawRoundRect(opX, opY, opW, opH, 5, boxCol);
+        text(1, x + 4, opY + 1, DIM, PANEL, "DHCP FP");
+        const char* dt = known ? radio::clientTypeName(ci->dhcpType) : "no DHCP seen";
+        copyClip(line, sizeof line, dt, (size_t)max2);
+        text(2, x + 4, opY + 9, boxCol, PANEL, line);
+
+        char ipText[16] = {0};
+        char fpText[48] = {0};
+        if (ci != nullptr) {
+            radio::formatClientIp(ci, ipText, sizeof ipText);
+            radio::formatClientFp(ci, fpText, sizeof fpText);
+        }
+        int ly = top + 101;
+        char apName[34];
+        if (ap != nullptr) {
+            if (ap->name[0] != '\0') copyClip(apName, sizeof apName, ap->name, sizeof apName - 1);
+            else radio::formatMac(ap->mac, apName);
+            if (ipText[0] != '\0') snprintf(buf, sizeof buf, "via %s  ch %u  ip %s", apName,
+                                            (unsigned)s->channel, ipText);
+            else snprintf(buf, sizeof buf, "via %s  ch %u", apName, (unsigned)s->channel);
+        } else if (ipText[0] != '\0') {
+            snprintf(buf, sizeof buf, "no AP seen  ch %u  ip %s", (unsigned)s->channel, ipText);
+        } else {
+            snprintf(buf, sizeof buf, "no AP seen  ch %u", (unsigned)s->channel);
+        }
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, DIM, PANEL, line);
+        ly += 10;
+
+        if (ci != nullptr && ci->hostname[0] != '\0') snprintf(buf, sizeof buf, "hostname %s", ci->hostname);
+        else snprintf(buf, sizeof buf, "hostname (none)");
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, ci != nullptr && ci->hostname[0] != '\0' ? FG : DIM, PANEL, line);
+        ly += 10;
+
+        if (fpText[0] != '\0') snprintf(buf, sizeof buf, "fp %s", fpText);
+        else if (ci != nullptr && ci->dhcpVendor[0] != '\0') snprintf(buf, sizeof buf, "vendor %s", ci->dhcpVendor);
+        else snprintf(buf, sizeof buf, "fp (none)");
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, DIM, PANEL, line);
+        ly += 10;
+
+        const bool randomMac = (s->mac[0] & 0x02) != 0;
+        snprintf(buf, sizeof buf, "MAC %s  seen %lux",
+                 randomMac ? "random (per-network)" : "public", (unsigned long)s->seen);
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, randomMac ? ACCENT : FG, PANEL, line);
+        ly += 10;
+
+        const uint32_t ageS = (millis() - s->firstMs) / 1000UL;
+        const uint32_t lastAgoS = (millis() - s->lastMs) / 1000UL;
+        snprintf(buf, sizeof buf, "conn %lus  last %lus  probes %lu", (unsigned long)ageS,
+                 (unsigned long)lastAgoS, (unsigned long)s->probes);
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, DIM, PANEL, line);
+        ly += 10;
+
+        char up[12];
+        char down[12];
+        const uint32_t txFrames = ci != nullptr ? ci->txFrames : 0;
+        const uint32_t rxFrames = ci != nullptr ? ci->rxFrames : 0;
+        fmtBytes(ci != nullptr ? ci->txBytes : 0, up, sizeof up);
+        fmtBytes(ci != nullptr ? ci->rxBytes : 0, down, sizeof down);
+        snprintf(buf, sizeof buf, "tx %luf %s  rx %luf %s", (unsigned long)txFrames, up,
+                 (unsigned long)rxFrames, down);
+        copyClip(line, sizeof line, buf, (size_t)max1);
+        text(1, x, ly, FG, PANEL, line);
+        return;
+    }
 
     const char* secLevel;
     const char* secNote;
     if (s->type == SIG_WIFI) {
         secLevel = wifiSecurityLevel(s->auth);
         secNote = radio::authSuiteLabel(s);
-    } else if (s->type == SIG_WIFI_CLIENT) {
-        secLevel = "UNKNOWN";
-        secNote = "client frame";
     } else if (s->advEncrypted) {
         secLevel = "HIGH";
         secNote = "encrypted adv";
@@ -662,7 +788,6 @@ void drawDetail(const UiView& v) {
     uint16_t secCol = FG;
     if (strcmp(secLevel, "OPEN") == 0 || strcmp(secLevel, "LOW") == 0) secCol = AMBER;
     else if (strcmp(secLevel, "HIGH") == 0) secCol = GREEN;
-    else if (strcmp(secLevel, "UNKNOWN") == 0) secCol = DIM;
 
     // Security level in a rounded box labeled OPSEC.
     const int opX = x - 2;
@@ -679,15 +804,6 @@ void drawDetail(const UiView& v) {
         const char* pmf = (s->pmf & 2) ? "req" : ((s->pmf & 1) ? "cap" : "off");
         const char* wps = !(s->wps & 1) ? "off" : ((s->wps & 2) ? "locked" : "on");
         snprintf(buf, sizeof buf, "ch %u  PMF %s  WPS %s", (unsigned)s->channel, pmf, wps);
-    } else if (s->type == SIG_WIFI_CLIENT) {
-        if (ap != nullptr) {
-            char apName[34];
-            if (ap->name[0] != '\0') copyClip(apName, sizeof apName, ap->name, sizeof apName - 1);
-            else radio::formatMac(ap->mac, apName);
-            snprintf(buf, sizeof buf, "via %s  ch %u", apName, (unsigned)s->channel);
-        } else {
-            snprintf(buf, sizeof buf, "channel %u   client device", (unsigned)s->channel);
-        }
     } else if (s->vendor[0] != '\0' || s->kind[0] != '\0') {
         snprintf(buf, sizeof buf, "%s%s%s", s->vendor,
                  (s->vendor[0] && s->kind[0]) ? " / " : "", s->kind);
@@ -697,13 +813,8 @@ void drawDetail(const UiView& v) {
     copyClip(line, sizeof line, buf, (size_t)max2);
     text(2, x, top + 113, DIM, PANEL, line);
 
-    if (s->type == SIG_WIFI_CLIENT) {
-        snprintf(buf, sizeof buf, "probes %u  frames %u  seen %ux", (unsigned)s->probes,
-                 (unsigned)s->frames, (unsigned)s->seen);
-    } else {
-        snprintf(buf, sizeof buf, "heard in %u sweeps   %lus ago", (unsigned)s->seen,
-                 (unsigned long)((millis() - s->lastMs) / 1000UL));
-    }
+    snprintf(buf, sizeof buf, "heard in %lu sweeps   %lus ago", (unsigned long)s->seen,
+             (unsigned long)((millis() - s->lastMs) / 1000UL));
     copyClip(line, sizeof line, buf, (size_t)max1);
     text(1, x, top + 131, DIM, PANEL, line);
 
@@ -721,6 +832,14 @@ void drawDetail(const UiView& v) {
         text(1, x, top + 153, DIM, PANEL, line);
     } else {
         text(1, x, top + 153, DIM, PANEL, "Tap LIST to go back");
+    }
+
+    if (s->type == SIG_WIFI) {
+        const int bx = ROW_X + 8 + avail - AP_SCAN_BTN_W;
+        const int by = g_portrait ? detailTop() - 28 : detailTop() + 2;
+        tft.fillRoundRect(bx, by, AP_SCAN_BTN_W, AP_SCAN_BTN_H, 5, HEAD);
+        tft.drawRoundRect(bx, by, AP_SCAN_BTN_W, AP_SCAN_BTN_H, 5, ACCENT);
+        textCenter(1, bx + AP_SCAN_BTN_W / 2, by + AP_SCAN_BTN_H / 2, FG, HEAD, "SCAN CLIENTS");
     }
 }
 
@@ -848,10 +967,9 @@ void renderList(const UiView& v) {
     for (int row = 0; row < visibleRows(); row++) {
         const int index = v.top + row;
         const FieldSignal* s = (index >= 0 && index < n) ? radio::at(index) : nullptr;
-        const int number = index + 1;
-        const uint32_t h = s != nullptr ? rowHash(s, number) : 0u;
+        const uint32_t h = s != nullptr ? rowHash(s) : 0u;
         if (h != g_prev.rowHash[row]) {
-            drawRow(row, number, s);
+            drawRow(row, s);
             g_prev.rowHash[row] = h;
         }
     }
@@ -1186,6 +1304,11 @@ uint32_t auxHash(const UiView& v) {
             if (s == nullptr || s->type != SIG_WIFI_CLIENT || s->probes == 0) continue;
             hashBytes(h, s->mac, 6);
             hashStr(h, s->name);
+            const ClientInfo* ci = radio::clientInfo(s);
+            if (ci != nullptr) {
+                hashStr(h, ci->hostname);
+                hashU32(h, ci->dhcpType);
+            }
             hashStr(h, s->vendor);
             hashU32(h, s->probes);
             hashU32(h, s->frames);
@@ -1322,8 +1445,8 @@ void drawProbes(const UiView& v) {
         const FieldSignal* s = items[idx];
         char title[64];
         copyClip(title, sizeof title, s->name[0] ? s->name : "(no SSID)", 32);
-        snprintf(buf, sizeof buf, "probes %u  frames %u  %s", (unsigned)s->probes,
-                 (unsigned)s->frames, wifiMaker(s));
+        snprintf(buf, sizeof buf, "probes %lu  frames %lu  %s", (unsigned long)s->probes,
+                 (unsigned long)s->frames, wifiMaker(s));
         char rs[8];
         snprintf(rs, sizeof rs, "%d", (int)s->rssi);
         drawAuxRow(row, "P", PURPLE, title, PURPLE, buf, DIM, rs, s->rssi > -70 ? FG : DIM);

@@ -25,8 +25,8 @@ struct FieldSignal {
     uint8_t akm = 0;       // Wi-Fi security suite: 1 PSK, 2 SAE, 3 PSK+SAE, 4 enterprise, 5 OWE
     uint8_t pmf = 0;       // Wi-Fi RSN PMF: bit0 capable, bit1 required
     uint8_t wps = 0;       // Wi-Fi WPS: bit0 present, bit1 locked, bit2 configured
-    uint16_t probes = 0;   // Wi-Fi client: probe requests seen
-    uint16_t frames = 0;   // Wi-Fi client: frames seen
+    uint32_t probes = 0;   // Wi-Fi client: probe requests seen
+    uint32_t frames = 0;   // Wi-Fi client: all frames seen
     uint8_t alertFlags = 0;  // per-device anomaly detectors already fired
     uint8_t parentMac[6] = {0};  // Wi-Fi client: associated AP BSSID from data frames
     bool hasParent = false;
@@ -41,6 +41,43 @@ struct FieldSignal {
     uint32_t seen = 0;     // sweeps this address was heard in
     uint32_t lastMs = 0;
     uint32_t sweepStamp = 0;
+};
+
+enum ClientDhcpType : uint8_t {
+    CLIENT_DHCP_UNKNOWN = 0,
+    CLIENT_DHCP_APPLE,
+    CLIENT_DHCP_ANDROID,
+    CLIENT_DHCP_WINDOWS,
+    CLIENT_DHCP_LINUX_IOT,
+    CLIENT_DHCP_PRINTER,
+    CLIENT_DHCP_GOOGLE,
+    CLIENT_DHCP_TV_IOT,
+    CLIENT_DHCP_CONSOLE,
+    CLIENT_DHCP_ROUTER,
+    CLIENT_DHCP_SAMSUNG,
+    CLIENT_DHCP_CISCO,
+    CLIENT_DHCP_ESP,
+    CLIENT_DHCP_LINUX,
+    CLIENT_DHCP_ROKU,
+};
+
+/** Compact per-client details, kept apart from the hot signal table. */
+struct ClientInfo {
+    bool used = false;
+    bool dhcpSeen = false;
+    bool hasIp = false;
+    uint8_t mac[6] = {0};
+    uint8_t dhcpType = CLIENT_DHCP_UNKNOWN;
+    uint8_t dhcpPrlLen = 0;
+    uint8_t dhcpPrl[16] = {0};  // DHCP option 55 parameter request list
+    uint8_t ip[4] = {0};
+    uint32_t dhcpFpHash = 0;
+    uint32_t txFrames = 0;
+    uint32_t rxFrames = 0;
+    uint32_t txBytes = 0;
+    uint32_t rxBytes = 0;
+    char hostname[33] = {0};
+    char dhcpVendor[24] = {0};
 };
 
 namespace radio {
@@ -58,6 +95,8 @@ bool wifiScanPoll();
 /** Non-blocking BLE sweep: start now, poll until [bleScanPoll] returns true. */
 bool bleScanStart(uint32_t ms);
 bool bleScanPoll();
+/** Stops any running Wi-Fi, client or BLE scan at once. */
+void abortScan();
 
 int wifiCount();
 int bleCount();
@@ -82,6 +121,21 @@ const FieldSignal* findSignal(uint8_t type, const uint8_t mac[6]);
 /** Non-blocking Wi-Fi client sweep (probe requests and data frames). */
 bool clientScanStart();
 bool clientScanPoll();
+
+/** Details for a Wi-Fi client row, or null when none were collected yet. */
+const ClientInfo* clientInfo(const FieldSignal* s);
+const char* clientTypeName(uint8_t type);
+/** Formats option 55 as `1,3,6,15`; returns false when the list is empty. */
+bool formatClientFp(const ClientInfo* info, char* out, size_t cap);
+/** Formats the IPv4 address; returns false when none was seen. */
+bool formatClientIp(const ClientInfo* info, char* out, size_t cap);
+
+/** Passive sniff on the current channel (used while the honeypot AP is on). */
+void passiveSniffStart();
+void passiveSniffStop();
+
+/** Adds or refreshes an access point entry, such as the local honeypot AP. */
+void noteAp(const uint8_t mac[6], const char* ssid, uint8_t channel, int8_t rssi);
 
 /** Human strings for the screen and the console. */
 const char* authLabel(uint8_t auth);
