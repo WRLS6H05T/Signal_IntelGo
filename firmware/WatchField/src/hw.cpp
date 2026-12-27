@@ -3,7 +3,7 @@
 // Touch: FT3168 at I2C 0x38 (same report layout as the FT6636 used on the
 // Attaky Core: 0x02 fingers, 0x03..0x06 first contact X/Y).
 // Power: AXP2101 at I2C 0x34 through XPowersLib for battery percent/voltage.
-// Keys:  BOOT GPIO0 (low = pressed) is OK/confirm, PWR GPIO10 (high = pressed) toggles scan
+// Keys:  BOOT GPIO0 (low = pressed) is sleep/wake, PWR GPIO10 (high = pressed) toggles scan
 //        (high = pressed) acts as the scan toggle.
 // There is no RGB LED and no Gamepad on this board; those calls are no-ops.
 
@@ -200,9 +200,9 @@ bool bootPressed() { return digitalRead(PIN_BOOT) == LOW; }
 
 Buttons buttons() {
     Buttons b;
-    // The watch has BOOT (OK/confirm) and PWR only. PWR toggles SDR audio on
+    // The watch has BOOT (sleep/wake) and PWR only. PWR toggles SDR audio on
     // the SDR page and scan on the other pages. Touch covers other actions.
-    b.ok = bootPressed();
+    b.sleep = bootPressed();
     const bool pwrLevel = digitalRead(PIN_PWR) == HIGH;
     if (g_pwrSeen) {
         g_pwrSeen = false;
@@ -210,7 +210,7 @@ Buttons buttons() {
     } else {
         b.scan = pwrLevel;
     }
-    b.held = b.ok || b.scan;
+    b.held = b.sleep || b.scan;
     return b;
 }
 
@@ -301,7 +301,7 @@ void led(uint8_t colour) { (void)colour; }
 
 bool watchTime(int& hour, int& minute, int& second, int& day, int& month, int& year) {
     // PCF85063ATL at 0x51: 0x04 sec, 0x05 min, 0x06 hour, 0x07 day,
-    // 0x08 weekday, 0x09 month, 0x0A year.
+    // 0x08 weekday, 0x09 month, 0x0A year. All values are BCD.
     constexpr uint8_t I2C_RTC = 0x51;
     if (!g_bus) return false;
     uint8_t b[7] = {0};
@@ -316,47 +316,46 @@ bool watchTime(int& hour, int& minute, int& second, int& day, int& month, int& y
     const int sec = bcd(b[0] & 0x7F);
     const int min = bcd(b[1] & 0x7F);
     const int hr = bcd(b[2] & 0x3F);
-    const int d = bcd(b[3] & 0x3F);
+    const int dy = bcd(b[3] & 0x3F);
     const int mo = bcd(b[5] & 0x1F);
     const int yr = bcd(b[6]);
     if (sec < 0 || sec > 59 || min < 0 || min > 59 || hr < 0 || hr > 23) return false;
-    if (d < 1 || d > 31 || mo < 1 || mo > 12 || yr < 0 || yr > 99) return false;
+    if (dy < 1 || dy > 31 || mo < 1 || mo > 12 || yr < 0) return false;
     hour = hr;
     minute = min;
     second = sec;
-    day = d;
+    day = dy;
     month = mo;
     year = 2000 + yr;
     return true;
 }
 
 bool setWatchTime(int hour, int minute, int second, int day, int month, int year) {
+    // PCF85063ATL at 0x51: 0x04..0x0A sec, min, hour, day, weekday, month, year.
     constexpr uint8_t I2C_RTC = 0x51;
     if (!g_bus) return false;
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
-    if (day < 1 || day > 31 || month < 1 || month > 12 || year < 2000 || year > 2099) return false;
-    const auto enc = [](int v) -> uint8_t {
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
+        return false;
+    if (day < 1 || day > 31 || month < 1 || month > 12) return false;
+    int yr = year - 2000;
+    if (yr < 0) yr = 0;
+    if (yr > 99) yr = 99;
+    const auto bcd = [](int v) -> uint8_t {
         return (uint8_t)(((v / 10) << 4) | (v % 10));
     };
-    static const int kDays[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    int yy = year;
-    int mm = month;
-    if (mm < 3) yy -= 1;
-    const int wd = (yy + yy / 4 - yy / 100 + yy / 400 + kDays[mm - 1] + day) % 7;
-    const uint8_t regs[6] = {
-        enc(minute), enc(hour), enc(day), (uint8_t)wd,
-        (uint8_t)enc(month), enc(year % 100),
+    // Day of week: 0 Sunday .. 6 Saturday, from Sakamoto's method.
+    static const int kMonthDays[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    int y = year;
+    if (month < 3) y -= 1;
+    const int wd = (y + y / 4 - y / 100 + y / 400 + kMonthDays[month - 1] + day) % 7;
+    const uint8_t regs[7] = {
+        bcd(second), bcd(minute), bcd(hour), bcd(day),
+        (uint8_t)(wd < 0 ? wd + 7 : wd), bcd(month), bcd(yr),
     };
-    // Write minutes..year, then seconds last: writing seconds clears the OS flag.
-    for (uint8_t i = 0; i < 6; i++) {
-        if (!writeReg(I2C_RTC, (uint8_t)(0x05 + i), regs[i])) return false;
+    for (int i = 0; i < 7; i++) {
+        if (!writeReg(I2C_RTC, (uint8_t)(0x04 + i), regs[i])) return false;
     }
-    return writeReg(I2C_RTC, 0x04, enc(second) & 0x7F);
-}
-
-bool rtcTime(int& hour, int& minute, int& second) {
-    int day = 1, month = 1, year = 2000;
-    return watchTime(hour, minute, second, day, month, year);
+    return true;
 }
 
 }  // namespace hw

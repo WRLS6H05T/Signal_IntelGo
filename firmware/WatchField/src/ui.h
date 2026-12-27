@@ -224,7 +224,7 @@ inline int setupOpenH() {
     return h;
 }
 inline bool setupOpenAt(int x, int y);
-// Setup grid under SETTINGS: TOOLS / STATUS, GAMES (two large rows).
+// Setup grid under SETTINGS: CLOCK, TOOLS / STATUS, GAMES (two large rows).
 inline int setupCellW() { return (settingsCtlW() - 6) / 2; }
 inline int setupGridX(int col) { return settingsCtlX() + col * (setupCellW() + 6); }
 inline int setupGridY0() { return setupOpenY() + setupOpenH() + 6; }
@@ -244,33 +244,23 @@ inline bool setupToolsAt(int x, int y) { return setupCellAt(1, 0, x, y); }
 inline bool setupStatusAt(int x, int y) { return setupCellAt(0, 1, x, y); }
 inline bool setupGamesAt(int x, int y) { return setupCellAt(1, 1, x, y); }
 
-// Clock/RTC set page: six rows with - and + buttons.
-constexpr int CLOCK_PANEL_Y = BODY_Y;
-inline int clockPanelH() { return footY() - 4 - CLOCK_PANEL_Y; }
-inline int clockRowH() { return 28; }
-inline int clockRowY(int row) { return CLOCK_PANEL_Y + 18 + row * 34; }
-inline int clockBtnW() { return 64; }
-inline int clockMinusX() { return settingsCtlX(); }
-inline int clockPlusX() { return screenW() - settingsCtlX() - clockBtnW(); }
-inline int clockFieldAt(int x, int y) {
-    for (int i = 0; i < 6; i++) {
-        const int ry = clockRowY(i);
-        if (y < ry || y >= ry + clockRowH()) continue;
-        if ((x >= clockMinusX() && x < clockMinusX() + clockBtnW()) ||
-            (x >= clockPlusX() && x < clockPlusX() + clockBtnW())) return i;
-    }
-    return -1;
-}
-inline int clockDeltaAt(int x) {
-    return (x >= clockMinusX() && x < clockMinusX() + clockBtnW()) ? -1 : 1;
-}
-
 inline int setBtnW() { return (settingsCtlW() - 4) / 2; }
 inline int setThemeW() { return settingsCtlW(); }
 inline int settingLabelY(int row) { return settingsTop() + row * settingRowPitch(); }
 inline int settingRowY(int row) { return settingLabelY(row) + 8; }
 inline int settingThemeX() { return settingsCtlX(); }
 inline int settingThemeY() { return settingRowY(0); }
+inline int settingTimeValX() { return settingsCtlX() + 2 * (SETTING_TIME_BTN_W + SETTING_TIME_GAP); }
+inline int settingTimeValW() {
+    return settingsCtlW() - 4 * SETTING_TIME_BTN_W - 4 * SETTING_TIME_GAP;
+}
+inline int settingTimeBtnX(int slot) {
+    const int base = settingsCtlX();
+    if (slot <= 0) return base;
+    if (slot == 1) return base + SETTING_TIME_BTN_W + SETTING_TIME_GAP;
+    const int m = base + 2 * (SETTING_TIME_BTN_W + SETTING_TIME_GAP) + settingTimeValW() + SETTING_TIME_GAP;
+    return slot == 2 ? m : m + SETTING_TIME_BTN_W + SETTING_TIME_GAP;
+}
 inline int settingOrientX(int i) { return settingsCtlX() + i * (setBtnW() + 4); }
 inline int settingOrientY() { return settingRowY(1); }
 // Setup row 2: SOUND and FLIP 180 buttons.
@@ -286,12 +276,34 @@ inline int settingBrightY() { return settingRowY(3); }
 // Bottom row: three large buttons CLOCK, TOOLS, STATUS.
 inline int settingRow3W() { return (settingsCtlW() - 2 * 6) / 3; }
 inline int settingRow3X(int i) { return settingsCtlX() + i * (settingRow3W() + 6); }
+inline int settingClockX() { return settingRow3X(0); }
+inline int settingClockY() { return settingRow3Y(); }
+inline int settingClockW() { return settingRow3W(); }
 inline int settingToolsX() { return settingRow3X(1); }
 inline int settingToolsY() { return settingRow3Y(); }
 inline int settingToolsW() { return settingRow3W(); }
 inline int settingStatusX() { return settingRow3X(2); }
 inline int settingStatusY() { return settingRow3Y(); }
 inline int settingStatusW() { return settingRow3W(); }
+// Clock page rows: WAKE FACE, TIME, SLEEP BRT (3 rows fill the panel).
+inline int clockRowPitch() {
+    const int p = settingsAvailH() / 3;
+    return p < 22 ? 22 : p;
+}
+inline int clockBtnH() {
+    int h = clockRowPitch() - 8;
+    if (h < 14) h = 14;
+    if (h > 34) h = 34;
+    return h;
+}
+inline int clockLabelY(int row) { return settingsTop() + row * clockRowPitch(); }
+inline int clockRowY(int row) { return clockLabelY(row) + 8; }
+inline int settingWatchX(int i) { return settingsCtlX() + i * (setBtnW() + 4); }
+inline int settingWatchY() { return clockRowY(2); }
+inline int settingWatchW() { return setBtnW(); }
+inline int settingFaceX(int i) { return settingsCtlX() + i * (setBtnW() + 4); }
+inline int settingFaceY() { return clockRowY(0); }
+inline int settingTimeY() { return clockRowY(1); }
 constexpr int HUNT_PANEL_Y = 52;
 constexpr int HUNT_CONTENT_H = 150;
 inline int huntPanelH() { return footY() - 8 - HUNT_PANEL_Y; }
@@ -377,6 +389,17 @@ inline bool themeBoxAt(int x, int y) {
            y >= settingThemeY() && y < settingThemeY() + settingBtnH();
 }
 
+/** Touch hit zone of the time buttons: 0 H-, 1 H+, 2 M-, 3 M+, or -1. */
+inline int timeBtnAt(int x, int y) {
+    const int by = settingTimeY();
+    if (y < by || y >= by + clockBtnH()) return -1;
+    for (int i = 0; i < 4; i++) {
+        const int bx = settingTimeBtnX(i);
+        if (x >= bx && x < bx + SETTING_TIME_BTN_W) return i;
+    }
+    return -1;
+}
+
 /** Touch hit zone of an orientation button: 0 landscape, 1 portrait, or -1. */
 inline int orientAt(int x, int y) {
     const int by = settingOrientY();
@@ -420,11 +443,40 @@ inline int brightAt(int x, int y) {
     return -1;
 }
 
+/** Touch hit zone of the sleep brightness buttons: 0 dim, 1 bright, or -1. */
+inline int watchBrightAt(int x, int y) {
+    const int by = settingWatchY();
+    if (y < by || y >= by + clockBtnH()) return -1;
+    for (int i = 0; i < 2; i++) {
+        const int bx = settingWatchX(i);
+        if (x >= bx && x < bx + settingWatchW()) return i;
+    }
+    return -1;
+}
+
 /** True when the touch is inside the Settings Status button. */
 inline bool statusAt(int x, int y) {
     const int bx = settingStatusX();
     const int by = settingStatusY();
     return x >= bx && x < bx + settingStatusW() && y >= by && y < by + settingRow3H();
+}
+
+/** True when the touch is inside the Settings Clock button. */
+inline bool clockAt(int x, int y) {
+    const int bx = settingClockX();
+    const int by = settingClockY();
+    return x >= bx && x < bx + settingClockW() && y >= by && y < by + settingRow3H();
+}
+
+/** Touch hit zone of the sleep face buttons: 0 clock, 1 dial, or -1. */
+inline int faceAt(int x, int y) {
+    const int by = settingFaceY();
+    if (y < by || y >= by + clockBtnH()) return -1;
+    for (int i = 0; i < 2; i++) {
+        const int bx = settingFaceX(i);
+        if (x >= bx && x < bx + setBtnW()) return i;
+    }
+    return -1;
 }
 
 // --- GHOST MAZE mini game page layout (full screen, HUD inside) ---
@@ -546,14 +598,14 @@ struct UiView {
     uint32_t boots = 1;
     uint32_t uptimeS = 0;
     uint32_t heapKb = 0;
-    // Header clock and watch face time/date.
+    // Low-power watch face clock (portrait full-screen page).
     int clockH = 0;
     int clockM = 0;
     int clockS = 0;
     int clockDay = 1;
     int clockMon = 1;
     int clockYear = 2026;
-    bool clockRtc = false;
+    bool clockRtc = false;  // true when the PCF85063 RTC supplied the date
 };
 
 namespace ui {
@@ -595,6 +647,16 @@ void toggleAlertMode();
 uint8_t uiBright();
 /** Applies and saves the whole-UI brightness. */
 void setUiBright(int pct);
+
+/** Watch/sleep face backlight percent (5..100, 5% steps). */
+uint8_t sleepBright();
+/** Applies and saves the watch/sleep face brightness. */
+void setSleepBright(int pct);
+
+/** Watch/sleep face style: 0 digital clock, 1 dial. */
+int sleepFace();
+/** Applies and saves the watch/sleep face style. */
+void setSleepFace(int style);
 
 /** Shell prompt text for the terminal theme (max TERM_TEXT_MAX chars). */
 constexpr int TERM_TEXT_MAX = 20;

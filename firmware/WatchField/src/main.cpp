@@ -64,8 +64,7 @@ int g_gameDragDir = 0;  // live drag direction while steering GHOAZE
 uint32_t g_lastActivity = 0;
 uint32_t g_lastClock = 0;
 bool g_lowPower = false;
-int g_sleepReturn = UI_LIST;
-bool g_sleepScanOn = true;
+int g_lowPowerReturn = UI_LIST;
 bool g_sdrUiActive = false;
 
 enum ScanPhase : uint8_t { SCAN_IDLE, SCAN_WIFI, SCAN_CLIENTS, SCAN_BLE };
@@ -409,8 +408,13 @@ void stopRadioUsers() {
     g_enumPending = false;
 }
 
-void updateHeaderClock() {
-    int h = 0, m = 0, s = 0, d = 0, mo = 0, y = 0;
+// Low-power watch face: stop the radio, dim the AMOLED and show the clock.
+// The PCF85063 RTC supplies date/time when it has valid data; otherwise the
+// face shows time since boot with no date line.
+constexpr uint32_t LOW_POWER_IDLE_MS = 30000UL;
+
+void updateWatchClock() {
+    int h = 0, m = 0, s = 0, d = 1, mo = 1, y = 2026;
     if (hw::watchTime(h, m, s, d, mo, y)) {
         g_view.clockH = h;
         g_view.clockM = m;
@@ -424,18 +428,81 @@ void updateHeaderClock() {
         g_view.clockH = (int)((sec / 3600UL) % 24UL);
         g_view.clockM = (int)((sec / 60UL) % 60UL);
         g_view.clockS = (int)(sec % 60UL);
-        g_view.clockDay = 1;
-        g_view.clockMon = 1;
-        g_view.clockYear = 2026;
         g_view.clockRtc = false;
     }
 }
 
+void adjustWatchTime(int btn) {
+    int h = 0, m = 0, s = 0, d = 1, mo = 1, y = 2026;
+    if (!hw::watchTime(h, m, s, d, mo, y)) {
+        h = g_view.clockH;
+        m = g_view.clockM;
+        s = 0;
+        d = 1;
+        mo = 1;
+        y = 2026;
+    }
+    if (btn == 0) h = (h + 23) % 24;
+    else if (btn == 1) h = (h + 1) % 24;
+    else if (btn == 2) m = (m + 59) % 60;
+    else if (btn == 3) m = (m + 1) % 60;
+    else return;
+    if (!hw::setWatchTime(h, m, 0, d, mo, y)) return;
+    g_view.clockH = h;
+    g_view.clockM = m;
+    g_view.clockS = 0;
+    g_view.clockDay = d;
+    g_view.clockMon = mo;
+    g_view.clockYear = y;
+    g_view.clockRtc = true;
+    g_lastClock = millis();
+    g_dirty = true;
+}
+
 void enterSettings() {
-    updateHeaderClock();
+    updateWatchClock();
     g_lastClock = millis();
     g_view.screen = UI_SETTINGS;
     g_dirty = true;
+}
+
+void enterLowPower() {
+    if (g_view.screen == UI_WATCHFACE) return;
+    g_lowPowerReturn = g_view.screen;
+    g_view.scanOn = false;
+    stopRadioUsers();
+    sdr::stopMonitor();
+    radio::suspendForSdr();  // deinit BLE and park Wi-Fi
+    speaker::powerDown();  // amplifier, codec and I2S clocks off
+    storage::powerOff();   // release and power down the microSD card
+    hw::led(0);
+    hw::vibrate(false);      // stop the motor and its rail before sleep
+    g_vibUntil = 0;
+    hw::touchPower(false);  // touch stays off while the watch face sleeps
+    g_lowPower = true;
+    g_lastActivity = millis();
+    g_view.screen = UI_WATCHFACE;
+    updateWatchClock();
+    g_lastClock = millis();
+    g_dirty = true;
+    Serial.println("[PWR] low power watch face");
+    Serial.flush();
+}
+
+void exitLowPower() {
+    if (!g_lowPower) return;
+    g_lowPower = false;
+    radio::begin();
+    hw::touchPower(true);
+    g_view.screen = g_lowPowerReturn;
+    if (g_view.screen == UI_WATCHFACE) g_view.screen = UI_LIST;
+    refreshFilter();
+    g_lastSweep = millis();
+    g_lastActivity = millis();
+    g_dirty = true;
+    hw::led(1);
+    Serial.println("[PWR] wake");
+    Serial.flush();
 }
 
 void serviceSdr() {
@@ -480,101 +547,6 @@ void toggleScan() {
     if (g_scanPhase == SCAN_IDLE && g_view.screen != UI_ENUM && g_view.screen != UI_HUNT) {
         sweepNow(true, true);
     }
-    g_dirty = true;
-}
-
-bool sleepScreenAllowed(int screen) {
-    return screen == UI_LIST || screen == UI_DETAIL || screen == UI_STATUS ||
-           screen == UI_SETTINGS || screen == UI_PREFS;
-}
-
-void enterLowPower() {
-    if (g_lowPower) return;
-    g_sleepReturn = g_view.screen;
-    g_sleepScanOn = g_view.scanOn;
-    stopRadioUsers();
-    sdr::stopMonitor();
-    radio::suspendForSdr();
-    g_view.scanOn = false;
-    g_view.scanning = false;
-    g_view.scanProgress = 0;
-    g_view.screen = UI_WATCHFACE;
-    g_lowPower = true;
-    updateHeaderClock();
-    ui::backlight(12);
-    g_lastClock = millis();
-    g_lastDraw = 0;
-    g_dirty = true;
-}
-
-void exitLowPower() {
-    if (!g_lowPower) return;
-    g_lowPower = false;
-    radio::begin();
-    g_view.screen = g_sleepReturn;
-    g_view.scanOn = g_sleepScanOn;
-    g_lastSweep = millis() - SWEEP_PERIOD_MS;
-    g_lastActivity = millis();
-    g_lastClock = millis();
-    updateHeaderClock();
-    ui::backlight(ui::uiBright());
-    g_dirty = true;
-}
-
-int daysInMonth(int year, int month) {
-    static const int kDim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (month < 1 || month > 12) return 31;
-    if (month == 2) {
-        const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-        return leap ? 29 : 28;
-    }
-    return kDim[month - 1];
-}
-
-void adjustWatchTime(int field, int delta) {
-    int h = g_view.clockH, m = g_view.clockM, s = g_view.clockS;
-    int d = g_view.clockDay > 0 ? g_view.clockDay : 1;
-    int mo = g_view.clockMon > 0 ? g_view.clockMon : 1;
-    int y = g_view.clockYear >= 2000 ? g_view.clockYear : 2026;
-    switch (field) {
-        case 0: h = (h + delta + 24) % 24; break;
-        case 1: m = (m + delta + 60) % 60; break;
-        case 2: s = (s + delta + 60) % 60; break;
-        case 3: {
-            const int md = daysInMonth(y, mo);
-            d = (d - 1 + delta) % md;
-            if (d < 0) d += md;
-            d += 1;
-            break;
-        }
-        case 4:
-            mo = (mo - 1 + delta) % 12;
-            if (mo < 0) mo += 12;
-            mo += 1;
-            if (d > daysInMonth(y, mo)) d = daysInMonth(y, mo);
-            break;
-        case 5:
-            y += delta;
-            if (y < 2000) y = 2099;
-            if (y > 2099) y = 2000;
-            if (d > daysInMonth(y, mo)) d = daysInMonth(y, mo);
-            break;
-        default: return;
-    }
-    g_view.clockH = h;
-    g_view.clockM = m;
-    g_view.clockS = s;
-    g_view.clockDay = d;
-    g_view.clockMon = mo;
-    g_view.clockYear = y;
-    if (hw::setWatchTime(h, m, s, d, mo, y)) g_view.clockRtc = true;
-    updateHeaderClock();
-    g_dirty = true;
-}
-
-void openClockSettings() {
-    updateHeaderClock();
-    g_view.screen = UI_CLOCKSET;
     g_dirty = true;
 }
 
@@ -904,17 +876,6 @@ void tapFooter(int slot) {
         return;
     }
 
-    if (g_view.screen == UI_CLOCKSET) {
-        if (slot == 0) {
-            g_view.screen = UI_SETTINGS;
-        } else {
-            g_view.screen = UI_LIST;
-            refreshFilter();
-        }
-        g_dirty = true;
-        return;
-    }
-
     if (g_view.screen == UI_CALC) {
         if (slot == 0) {
             g_view.screen = UI_TOOLS;
@@ -1049,6 +1010,17 @@ void tapFooter(int slot) {
     if (g_view.screen == UI_SETTINGS) {
         if (slot == 0) {
             toggleScan();
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_CLOCKSET) {
+        if (slot == 0) {
+            g_view.screen = UI_SETTINGS;
+            g_dirty = true;
         } else {
             g_view.screen = UI_LIST;
             refreshFilter();
@@ -1259,17 +1231,33 @@ void handleButtons() {
     const bool back = b.back && !prev.back;
     const bool act = b.act && !prev.act;
     const bool scan = b.scan && !prev.scan;
+    const bool sleepBtn = b.sleep && !prev.sleep;
     const bool prevB = b.prev && !prev.prev;
     const bool nextB = b.next && !prev.next;
     prev = b;
-    const bool any = up || down || left || right || ok || back || act || scan || prevB || nextB;
+    const bool any = up || down || left || right || ok || back || act || scan || sleepBtn || prevB || nextB;
     if (any || b.held) g_lastActivity = millis();
-    if (g_lowPower) {
-        if (any || b.held) exitLowPower();
+    if (g_view.screen == UI_WATCHFACE) {
+        if (any) {
+            exitLowPower();
+            if (scan) toggleScan();
+        }
         return;
     }
     if (!any) return;
     if (g_view.enumBusy) return;
+    if (sleepBtn) {
+        if (g_view.screen == UI_GHOSTMAZE) {
+            // BOOT leaves the game to the tools list; it does not sleep.
+            g_view.screen = UI_TOOLS;
+            g_view.toolTop = 19;
+            clampToolTop();
+            g_dirty = true;
+            return;
+        }
+        enterLowPower();
+        return;
+    }
     if (scan) {
         if (g_view.screen == UI_SDR) toggleSdrHold();
         else if (g_view.screen != UI_GHOSTMAZE) toggleScan();
@@ -1314,12 +1302,6 @@ void handleButtons() {
                 g_dirty = true;
             }
             break;
-        case UI_CLOCKSET:
-            if (ok || act) {
-                g_view.screen = UI_SETTINGS;
-                g_dirty = true;
-            }
-            break;
         case UI_PREFS:
             if (left || up) {
                 ui::setTheme((ui::theme() + ui::THEME_COUNT - 1) % ui::THEME_COUNT);
@@ -1334,6 +1316,12 @@ void handleButtons() {
             break;
         case UI_GAMES:
             if (ok || act) startGhostMaze();
+            break;
+        case UI_CLOCKSET:
+            if (ok || act) {
+                g_view.screen = UI_SETTINGS;
+                g_dirty = true;
+            }
             break;
         case UI_CALC:
             if (ok) {
@@ -1522,7 +1510,7 @@ void swipePage(int dir) {
 void handleTouch(const hw::Touch& t) {
     if (!t.tapped && !t.swiped) return;
     g_lastActivity = millis();
-    if (g_lowPower) {
+    if (g_view.screen == UI_WATCHFACE) {
         exitLowPower();
         return;
     }
@@ -1695,17 +1683,33 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (g_view.screen == UI_CLOCKSET) {
-        const int field = ui::clockFieldAt(t.x, t.y);
-        if (field >= 0) adjustWatchTime(field, ui::clockDeltaAt(t.x));
+        const int timeBtn = ui::timeBtnAt(t.x, t.y);
+        if (timeBtn >= 0) {
+            adjustWatchTime(timeBtn);
+            return;
+        }
+        const int wb = ui::watchBrightAt(t.x, t.y);
+        if (wb >= 0) {
+            ui::setSleepBright((int)ui::sleepBright() + (wb == 0 ? -5 : 5));
+            g_dirty = true;
+            return;
+        }
+        const int face = ui::faceAt(t.x, t.y);
+        if (face >= 0) {
+            ui::setSleepFace(face);
+            g_dirty = true;
+            return;
+        }
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
-        if (ui::setupClockAt(t.x, t.y)) {
-            openClockSettings();
-            return;
-        }
         if (ui::setupOpenAt(t.x, t.y)) {
             g_view.screen = UI_PREFS;
+            g_dirty = true;
+            return;
+        }
+        if (ui::setupClockAt(t.x, t.y)) {
+            g_view.screen = UI_CLOCKSET;
             g_dirty = true;
             return;
         }
@@ -1835,7 +1839,7 @@ void setup() {
 
     refreshFilter();
     g_view.screen = UI_LIST;
-    updateHeaderClock();
+    updateWatchClock();
     g_lastActivity = millis();
     g_lastClock = millis();
     g_dirty = true;
@@ -1851,37 +1855,40 @@ void setup() {
 
 void loop() {
     uint32_t now = millis();
-    if (g_lowPower) {
+    if (g_view.screen == UI_WATCHFACE) {
+        // Low-power loop: only the clock, touch/keys and the AMOLED refresh
+        // run here. Any serial host data wakes the normal console path.
         if (Serial.available() > 0) {
             exitLowPower();
         } else {
-            handleTouch(hw::touch());
-            if (g_lowPower) handleButtons();
-            if (g_lowPower) {
-                if (g_lastBatt == 0 || now - g_lastBatt >= 2000UL) {
-                    g_lastBatt = now ? now : 1;
-                    const int pct = hw::batteryPercent();
-                    if (pct != g_view.batteryPct) {
-                        g_view.batteryPct = pct;
-                        g_dirty = true;
-                    }
-                }
-                if (now - g_lastClock >= 1000UL) {
-                    g_lastClock = now;
-                    const int oldH = g_view.clockH, oldM = g_view.clockM;
-                    const int oldS = g_view.clockS, oldD = g_view.clockDay;
-                    updateHeaderClock();
-                    if (oldH != g_view.clockH || oldM != g_view.clockM ||
-                        oldS != g_view.clockS || oldD != g_view.clockDay) g_dirty = true;
-                }
-                if (g_dirty && now - g_lastDraw >= 200UL) {
-                    g_lastDraw = now;
-                    g_dirty = false;
-                    ui::render(g_view);
-                }
-                delay(10);
-                return;
+            if (now - g_lastClock >= 1000UL) {
+                g_lastClock = now;
+                updateWatchClock();
+                g_dirty = true;
             }
+            // Battery gauge reads wake the PMU over I2C, so poll slowly here.
+            if (g_lastBatt == 0 || now - g_lastBatt >= 10000UL) {
+                g_lastBatt = now ? now : 1;
+                const int pct = hw::batteryPercent();
+                if (pct != g_view.batteryPct) {
+                    g_view.batteryPct = pct;
+                    g_dirty = true;
+                }
+            }
+            if (now - g_lastInput >= 50UL) {
+                g_lastInput = now;
+                // Touch is powered down in watch mode: only BOOT/PWR wake it.
+                handleButtons();
+            }
+            // Redraw only when the clock second or the battery changes.
+            // The AMOLED flush is the largest power cost in sleep mode.
+            if (g_dirty && now - g_lastDraw >= 50UL) {
+                g_lastDraw = now;
+                g_dirty = false;
+                ui::render(g_view);
+            }
+            delay(20);
+            return;
         }
     }
     serviceSdr();
@@ -2010,25 +2017,28 @@ void loop() {
         handleButtons();
     }
 
-    // Keep the header clock in step with the RTC.
+    // Keep the header clock and settings clock in step with the RTC.
     if (now - g_lastClock >= 1000UL) {
         g_lastClock = now;
         const int oldH = g_view.clockH;
         const int oldM = g_view.clockM;
-        const int oldS = g_view.clockS;
-        const int oldD = g_view.clockDay;
-        updateHeaderClock();
-        if (oldH != g_view.clockH || oldM != g_view.clockM ||
-            oldS != g_view.clockS || oldD != g_view.clockDay) g_dirty = true;
+        updateWatchClock();
+        if (oldH != g_view.clockH || oldM != g_view.clockM) g_dirty = true;
     }
 
     // Standalone sweeps. A USB host poll drives its own sweeps, so the tool
     // does not spend the antenna twice behind its back. On the fox hunt page
     // the sweep repeats for the selected signal only.
     const bool hostActive = console::hostSeen() && (now - g_lastHost < 25000UL);
-    if (!g_lowPower && sleepScreenAllowed(g_view.screen) && g_scanPhase == SCAN_IDLE &&
-        now - g_lastActivity >= 30000UL) {
+    const bool idleScreen = g_view.screen == UI_LIST || g_view.screen == UI_STATUS ||
+                            g_view.screen == UI_SETTINGS || g_view.screen == UI_DETAIL ||
+                            g_view.screen == UI_CLOCKSET;
+    // No low-power watch face while a scan runs or a sweep is active. After a
+    // scan stops, the full idle time must pass with no input first.
+    if (!g_view.scanOn && idleScreen && g_scanPhase == SCAN_IDLE && !hostActive &&
+        !Serial.available() && now - g_lastActivity >= LOW_POWER_IDLE_MS) {
         enterLowPower();
+        return;
     }
     if (g_view.screen != UI_PACKETMON && g_pmWant) g_pmWant = false;
     if (g_view.screen == UI_PACKETMON && g_pmWant && g_scanPhase == SCAN_IDLE) {

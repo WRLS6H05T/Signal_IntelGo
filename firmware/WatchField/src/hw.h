@@ -23,7 +23,7 @@ struct Touch {
 
 struct Buttons {
     bool up = false, down = false, left = false, right = false;
-    bool ok = false, back = false, act = false, scan = false;
+    bool ok = false, back = false, act = false, scan = false, sleep = false;
     bool prev = false, next = false;
     bool held = false;
 };
@@ -34,7 +34,7 @@ void begin();
 /** True while the BOOT button (GPIO 38) is held. */
 bool bootPressed();
 
-/** Returns the key state: BOOT is OK/confirm, PWR is scan. */
+/** Returns the combined Core keys, Gamepad and BOOT state. */
 Buttons buttons();
 
 /** Returns one fresh tap edge with screen pixel coordinates in the current orientation. */
@@ -70,11 +70,10 @@ int batteryPercent();
 /** True when a keyboard module answered at boot (ignored, for status only). */
 bool keyboardPresent();
 
-/** Reads date and time from the PCF85063 RTC. False when it is not valid. */
+/** Reads the watch clock from the PCF85063 RTC. False when it is not valid. */
 bool watchTime(int& hour, int& minute, int& second, int& day, int& month, int& year);
-/** Writes the date and time to the PCF85063 RTC and clears the stop flag. */
+
+/** Writes the PCF85063 RTC clock and date. */
 bool setWatchTime(int hour, int minute, int second, int day, int month, int year);
-/** Reads the time from the PCF85063 RTC. False when it is not valid. */
-bool rtcTime(int& hour, int& minute, int& second);
 
 }  // namespace hw

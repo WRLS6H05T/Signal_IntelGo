@@ -107,8 +107,8 @@ uint8_t tftRotation() {
     return g_flip ? 1 : 3;
 }
 uint8_t g_uiBrt = 100;
-uint16_t* g_watchCanvas = nullptr;
-bool g_watchActive = false;
+uint8_t g_sleepBrt = 10;
+int g_sleepFace = 0;  // 0 digital clock, 1 glowing dial
 char g_termText[TERM_TEXT_MAX + 1] = "SIGNAL INTELGO";
 char g_termWork[TERM_TEXT_MAX + 1] = "SIGNAL INTELGO";
 
@@ -1242,171 +1242,6 @@ void drawSettings(const UiView& v) {
     }
 }
 
-void watchLine(int x0, int y0, int x1, int y1, uint16_t col) {
-    int dx = abs(x1 - x0);
-    int sx = x0 < x1 ? 1 : -1;
-    int dy = -abs(y1 - y0);
-    int sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    while (true) {
-        tft.fillRect(x0, y0, 1, 1, col);
-        if (x0 == x1 && y0 == y1) break;
-        const int e2 = 2 * err;
-        if (e2 >= dy) {
-            err += dy;
-            x0 += sx;
-        }
-        if (e2 <= dx) {
-            err += dx;
-            y0 += sy;
-        }
-    }
-}
-
-void watchPad(int x, int y, int r, uint16_t col) {
-    tft.fillRoundRect(x - r, y - r, 2 * r + 1, 2 * r + 1, r + 1, col);
-}
-
-void drawWatchFace(const UiView& v) {
-    const int w = screenW();
-    const int h = screenH();
-    const uint16_t bg = rgb565(2, 6, 12);
-    const uint16_t panel = rgb565(6, 14, 24);
-    const uint16_t edge = rgb565(30, 82, 104);
-    const uint16_t trace = rgb565(18, 70, 88);
-    const uint16_t cyan = rgb565(0, 205, 235);
-    const uint16_t dim = rgb565(84, 126, 148);
-    const uint16_t white = rgb565(232, 246, 255);
-    const uint16_t lowRed = rgb565(255, 88, 40);
-    const uint16_t good = rgb565(70, 235, 150);
-
-    tft.fillScreen(bg);
-    tft.fillRoundRect(6, 6, w - 12, h - 12, 44, panel);
-    tft.drawRoundRect(6, 6, w - 12, h - 12, 44, edge);
-    tft.drawRoundRect(12, 12, w - 24, h - 24, 38, trace);
-
-    // PCB traces and glow pads around the bezel.
-    watchLine(28, 44, 66, 44, trace);
-    watchLine(66, 44, 78, 56, trace);
-    watchPad(28, 44, 2, cyan);
-    watchPad(78, 56, 2, cyan);
-    watchLine(212, 44, 174, 44, trace);
-    watchLine(174, 44, 162, 56, trace);
-    watchPad(212, 44, 2, cyan);
-    watchPad(162, 56, 2, cyan);
-    watchLine(24, 258, 52, 258, trace);
-    watchLine(52, 258, 62, 248, trace);
-    watchPad(24, 258, 2, cyan);
-    watchLine(216, 258, 188, 258, trace);
-    watchLine(188, 258, 178, 248, trace);
-    watchPad(216, 258, 2, cyan);
-    watchLine(22, 84, 22, 120, trace);
-    watchLine(22, 200, 22, 236, trace);
-    watchLine(218, 84, 218, 120, trace);
-    watchLine(218, 200, 218, 236, trace);
-    watchPad(22, 84, 2, cyan);
-    watchPad(22, 236, 2, cyan);
-    watchPad(218, 84, 2, cyan);
-    watchPad(218, 236, 2, cyan);
-
-    char timeText[12];
-    snprintf(timeText, sizeof timeText, "%02d:%02d", v.clockH, v.clockM);
-    textCenter(8, w / 2, 146, white, panel, timeText);
-
-    char secText[16];
-    snprintf(secText, sizeof secText, "SEC %02d", v.clockS);
-    textCenter(2, w / 2, 196, cyan, panel, secText);
-
-    char dateText[32];
-    if (v.clockRtc) {
-        static const char* const kMon[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                             "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-        const int mo = (v.clockMon >= 1 && v.clockMon <= 12) ? v.clockMon - 1 : 0;
-        snprintf(dateText, sizeof dateText, "%02d %s %04d", v.clockDay, kMon[mo], v.clockYear);
-    } else {
-        strncpy(dateText, "SIGNAL INTELGO", sizeof dateText - 1);
-        dateText[sizeof dateText - 1] = '\0';
-    }
-    textCenter(2, w / 2, 224, dim, panel, dateText);
-
-    char batText[28];
-    uint16_t batCol = dim;
-    if (v.batteryPct < 0) {
-        strncpy(batText, "NO BATTERY", sizeof batText - 1);
-        batText[sizeof batText - 1] = '\0';
-    } else if (v.batteryPct <= 15) {
-        snprintf(batText, sizeof batText, "LOW BATTERY %d%%", v.batteryPct);
-        batCol = lowRed;
-    } else {
-        snprintf(batText, sizeof batText, "BATTERY %d%%", v.batteryPct);
-        batCol = good;
-    }
-    textCenter(2, w / 2, 252, batCol, panel, batText);
-
-    textCenter(1, w / 2, 286, dim, panel, "BOOT TO WAKE");
-}
-
-void drawClockSettings(const UiView& v) {
-    tft.fillRoundRect(PANEL_X, CLOCK_PANEL_Y, panelW(), clockPanelH(), PANEL_R, PANEL);
-    tft.drawRoundRect(PANEL_X, CLOCK_PANEL_Y, panelW(), clockPanelH(), PANEL_R, EDGE);
-    textCenter(2, screenW() / 2, CLOCK_PANEL_Y + 10, FG, PANEL, "CLOCK / RTC");
-
-    for (int i = 0; i < 6; i++) {
-        const int y = clockRowY(i);
-        const int mx = clockMinusX();
-        const int px = clockPlusX();
-        tft.fillRoundRect(mx, y, clockBtnW(), clockRowH(), 8, HEAD);
-        tft.drawRoundRect(mx, y, clockBtnW(), clockRowH(), 8, EDGE);
-        textCenter(2, mx + clockBtnW() / 2, y + clockRowH() / 2, HEAD_FG, HEAD, "-");
-        tft.fillRoundRect(px, y, clockBtnW(), clockRowH(), 8, HEAD);
-        tft.drawRoundRect(px, y, clockBtnW(), clockRowH(), 8, EDGE);
-        textCenter(2, px + clockBtnW() / 2, y + clockRowH() / 2, HEAD_FG, HEAD, "+");
-        char val[24];
-        switch (i) {
-            case 0: snprintf(val, sizeof val, "HOUR %02d", v.clockH); break;
-            case 1: snprintf(val, sizeof val, "MIN %02d", v.clockM); break;
-            case 2: snprintf(val, sizeof val, "SEC %02d", v.clockS); break;
-            case 3: snprintf(val, sizeof val, "DAY %02d", v.clockDay); break;
-            case 4: snprintf(val, sizeof val, "MON %02d", v.clockMon); break;
-            default: snprintf(val, sizeof val, "YEAR %04d", v.clockYear); break;
-        }
-        textCenter(2, screenW() / 2, y + clockRowH() / 2, FG, PANEL, val);
-    }
-    textCenter(1, screenW() / 2, CLOCK_PANEL_Y + clockPanelH() - 16, DIM, PANEL,
-               v.clockRtc ? "RTC OK - TAP - / +" : "TAP - / + TO SET RTC");
-}
-
-void renderClockSettings(const UiView& v) {
-    drawClockSettings(v);
-}
-
-void enterWatchMode() {
-    if (g_watchActive) return;
-    if (g_watchCanvas == nullptr) {
-        g_watchCanvas = (uint16_t*)heap_caps_malloc(240 * 320 * sizeof(uint16_t),
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (g_watchCanvas == nullptr) g_watchCanvas = (uint16_t*)malloc(240 * 320 * sizeof(uint16_t));
-    }
-    if (g_watchCanvas != nullptr) watchgfx::saveCanvas(g_watchCanvas);
-    g_watchActive = true;
-    watchgfx::setFit(true);
-    tft.setRotation(2);
-    watchgfx::fillPanel(BG);
-    g_prev = Prev();
-    resetRowState();
-}
-
-void exitWatchMode() {
-    if (!g_watchActive) return;
-    g_watchActive = false;
-    watchgfx::setFit(false);
-    tft.setRotation(tftRotation());
-    watchgfx::fillPanel(BG);
-    if (g_watchCanvas != nullptr) watchgfx::restoreCanvas(g_watchCanvas);
-    g_prev = Prev();
-    resetRowState();
-}
-
 void renderSettings(const UiView& v) {
     // Static menu: redraw whenever the screen renders.
     drawSettings(v);
@@ -1422,6 +1257,69 @@ void drawGames(const UiView& v) {
                "cyber maze: eat data bits, dodge 3 security bots", DIM,
                nullptr, DIM, true, toolsRowY0());
     text(1, ROW_X + 4, toolsRowY0() + rowH() + 6, DIM, PANEL, "Tap the game or press PLAY");
+}
+
+void drawClockSettings(const UiView& v) {
+    tft.fillRoundRect(PANEL_X, SETTINGS_PANEL_Y, panelW(), settingsPanelH(), PANEL_R, PANEL);
+    tft.drawRoundRect(PANEL_X, SETTINGS_PANEL_Y, panelW(), settingsPanelH(), PANEL_R, EDGE);
+    const int lx = settingsCtlX();
+
+    const int fy = settingFaceY();
+    text(1, lx, clockLabelY(0), DIM, PANEL, "WAKE FACE");
+    static const char* const kFaceLabels[2] = {"CLOCK", "DIAL"};
+    for (int i = 0; i < 2; i++) {
+        const int fbx = settingFaceX(i);
+        const bool on = (g_sleepFace == i);
+        const uint16_t fill = on ? ACCENT : HEAD;
+        const uint16_t fg = on ? ACCENT_FG : HEAD_FG;
+        tft.fillRoundRect(fbx, fy, setBtnW(), clockBtnH(), 10, fill);
+        textCenter(2, fbx + setBtnW() / 2, fy + clockBtnH() / 2, fg, fill, kFaceLabels[i]);
+        tft.drawRoundRect(fbx, fy, setBtnW(), clockBtnH(), 10, on ? ACCENT : EDGE);
+    }
+
+    const int ty = settingTimeY();
+    text(1, lx, clockLabelY(1), DIM, PANEL, "TIME");
+    char timeVal[8];
+    snprintf(timeVal, sizeof timeVal, "%02d:%02d", v.clockH, v.clockM);
+    const int vx = settingTimeValX();
+    const int vw = settingTimeValW();
+    tft.fillRoundRect(vx, ty, vw, clockBtnH(), 10, HEAD);
+    textCenter(2, vx + vw / 2, ty + clockBtnH() / 2, HEAD_FG, HEAD, timeVal);
+    tft.drawRoundRect(vx, ty, vw, clockBtnH(), 10, ACCENT);
+    static const char* const kTimeLabels[4] = {"H-", "H+", "M-", "M+"};
+    for (int i = 0; i < 4; i++) {
+        const int tb = settingTimeBtnX(i);
+        tft.fillRoundRect(tb, ty, SETTING_TIME_BTN_W, clockBtnH(), 10, HEAD);
+        textCenter(2, tb + SETTING_TIME_BTN_W / 2, ty + clockBtnH() / 2, HEAD_FG, HEAD,
+                   kTimeLabels[i]);
+        tft.drawRoundRect(tb, ty, SETTING_TIME_BTN_W, clockBtnH(), 10, EDGE);
+    }
+
+    const int wy = settingWatchY();
+    char watchLabel[24];
+    snprintf(watchLabel, sizeof watchLabel, "SLEEP BRT %u%%", (unsigned)g_sleepBrt);
+    text(1, lx, clockLabelY(2), DIM, PANEL, watchLabel);
+    static const char* const kWatchLabels[2] = {"DIM -", "BRT +"};
+    for (int i = 0; i < 2; i++) {
+        const int wbx = settingWatchX(i);
+        tft.fillRoundRect(wbx, wy, settingWatchW(), clockBtnH(), 10, HEAD);
+        textCenter(2, wbx + settingWatchW() / 2, wy + clockBtnH() / 2, HEAD_FG, HEAD,
+                   kWatchLabels[i]);
+        tft.drawRoundRect(wbx, wy, settingWatchW(), clockBtnH(), 10, EDGE);
+    }
+}
+
+void renderClockSettings(const UiView& v) {
+    uint32_t state = HASH_SEED;
+    hashU32(state, (uint32_t)g_sleepBrt);
+    hashU32(state, (uint32_t)g_sleepFace);
+    hashU32(state, (uint32_t)v.clockH);
+    hashU32(state, (uint32_t)v.clockM);
+    state = hashDone(state);
+    if (state != g_prev.settingsState) {
+        drawClockSettings(v);
+        g_prev.settingsState = state;
+    }
 }
 
 // --- simple calculator state and logic ---
@@ -3221,6 +3119,532 @@ void renderFooter(const UiView& v) {
     }
 }
 
+// PCB trace pattern for the sleep background, matching the site canvas:
+// random walks on a grid in blue, round pads at trace ends, and chip pads.
+struct PcbPt {
+    int16_t x, y;
+};
+struct PcbTrace {
+    PcbPt pts[24];
+    uint8_t n;
+    float lens[24];
+    float total;
+};
+struct PcbIc {
+    int16_t x, y, w, h;
+    uint8_t pins;
+};
+constexpr int PCB_TRACES = 18;
+constexpr int PCB_ICS = 4;
+PcbTrace g_pcbTraces[PCB_TRACES];
+PcbIc g_pcbIcs[PCB_ICS];
+int g_pcbTraceCount = -1;
+int g_pcbIcCount = 0;
+
+void watchPcbPoint(const PcbTrace& tr, float dist, float& ox, float& oy);
+void watchAddDisc(float cx, float cy, float rad, uint8_t r, uint8_t g, uint8_t b, float alpha);
+void watchAddGlow(float cx, float cy);
+
+uint32_t pcbNext(uint32_t& s) {
+    s += 1831565813u;
+    uint32_t e = (s ^ (s >> 15)) * (1u | s);
+    e += ((e ^ (e >> 7)) * (61u | e)) ^ e;
+    return e ^ (e >> 14);
+}
+
+float pcbRnd(uint32_t& s) {
+    return (float)(pcbNext(s) >> 8) / 16777216.0f;
+}
+
+void watchPlot(int x, int y, uint16_t col) {
+    if (x < 0 || x >= 240 || y < 0 || y >= 320) return;
+    tft.fillRect(x, y, 1, 1, col);
+}
+
+void watchLine(int x0, int y0, int x1, int y1, uint16_t col) {
+    const int dx = abs(x1 - x0);
+    const int sx = x0 < x1 ? 1 : -1;
+    const int dy = -abs(y1 - y0);
+    const int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (int guard = 0; guard < 512; guard++) {
+        watchPlot(x0, y0, col);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = err * 2;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+void watchDisc(int cx, int cy, int r, uint16_t col) {
+    for (int dy = -r; dy <= r; dy++) {
+        const int dx = (int)sqrtf((float)(r * r - dy * dy));
+        tft.fillRect(cx - dx, cy + dy, 2 * dx + 1, 1, col);
+    }
+}
+
+void buildPcbPattern(PcbTrace* traces, int& traceCount, PcbIc* ics, int& icCount) {
+    constexpr int grid = 16;
+    // Chip layout follows the Waveshare board PCB in portrait: the large
+    // ESP32-S3 chip above centre, two memory chips side by side below it, and
+    // the small sensor chip near the bottom.
+    static const PcbIc kDefs[PCB_ICS] = {
+        {84, 92, 72, 72, 5},   // main ESP32-S3 chip
+        {68, 182, 44, 52, 3},  // small memory chip (left)
+        {132, 176, 64, 64, 4}, // memory chip (right)
+        {100, 252, 32, 24, 2}, // small sensor chip
+    };
+    icCount = PCB_ICS;
+    for (int i = 0; i < PCB_ICS; i++) ics[i] = kDefs[i];
+
+    traceCount = 0;
+    uint32_t s = 0x9E3779B9u;
+
+    // One trace: a random walk on the 16 px grid, with 8 possible directions.
+    auto addTrace = [&](int x, int y, int dir) {
+        if (traceCount >= PCB_TRACES) return;
+        PcbTrace& tr = traces[traceCount];
+        tr.n = 0;
+        tr.total = 0.0f;
+        tr.pts[tr.n++] = {(int16_t)x, (int16_t)y};
+        static const int kDx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+        static const int kDy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+        int cur = dir & 7;
+        for (int step = 0; step < 14 && tr.n < 24; step++) {
+            if (pcbRnd(s) < 0.30f) cur = (cur + (pcbRnd(s) < 0.5f ? 1 : 7)) & 7;
+            const int nx = x + kDx[cur] * grid;
+            const int ny = y + kDy[cur] * grid;
+            if (nx < 16 || nx > 224 || ny < 32 || ny > 288) {
+                if (pcbRnd(s) < 0.5f) break;
+                cur = (cur + 4) & 7;
+                continue;
+            }
+            x = nx;
+            y = ny;
+            tr.pts[tr.n++] = {(int16_t)x, (int16_t)y};
+        }
+        tr.total = 0.0f;
+        for (int p = 1; p < tr.n; p++) {
+            const float ddx = (float)(tr.pts[p].x - tr.pts[p - 1].x);
+            const float ddy = (float)(tr.pts[p].y - tr.pts[p - 1].y);
+            tr.total += sqrtf(ddx * ddx + ddy * ddy);
+            tr.lens[p] = tr.total;
+        }
+        traceCount++;
+    };
+
+    // Traces seeded from the main component pins: the large ESP32-S3 chip
+    // above centre, the memory chips below it and the small sensor chip.
+    // Main chip: top pins at x = 84 + 72*p/6 = 96, 108, 120, 132, 144, y = 88.
+    addTrace(96, 88, 6);
+    addTrace(120, 88, 6);
+    addTrace(144, 88, 6);
+    // Left memory chip: left pins at x = 64, y = 182 + 52*p/4 = 195, 208, 221.
+    addTrace(64, 195, 4);
+    addTrace(64, 208, 4);
+    addTrace(64, 221, 4);
+    // Right memory chip: top pin (170, 172), bottom pins (157, 244), (183, 244).
+    addTrace(170, 172, 6);
+    addTrace(157, 244, 2);
+    addTrace(183, 244, 2);
+    // Small sensor chip: top pin (110, 248), bottom pin (121, 280).
+    addTrace(110, 248, 6);
+    addTrace(121, 280, 2);
+
+    // Remaining traces: start at a chip pin and walk away.
+    for (int i = 0; i < icCount && traceCount < PCB_TRACES; i++) {
+        const PcbIc& ic = ics[i];
+        const bool wide = ic.w >= ic.h;
+        const int span = wide ? ic.w : ic.h;
+        for (int p = 1; p <= ic.pins && traceCount < PCB_TRACES; p++) {
+            const int pos = span * p / (ic.pins + 1);
+            int ix, iy;
+            if (wide) {
+                ix = (ic.x + pos) / grid;
+                iy = (ic.y + ic.h + 4) / grid;
+                if (iy * grid > 288) iy = (ic.y - 4) / grid;
+            } else {
+                ix = (ic.x + ic.w + 4) / grid;
+                iy = (ic.y + pos) / grid;
+                if (ix * grid > 224) ix = (ic.x - 4) / grid;
+            }
+            const int dir = (int)(pcbRnd(s) * 8);
+            addTrace(ix * grid, iy * grid, dir);
+        }
+    }
+}
+// Low-power watch face: always drawn in portrait (240x320 virtual canvas)
+// and mapped over the whole 410x502 panel. Background matches the
+// wirelessghost.freebuff.site page: #060a0c base, blue top glow, grid,
+// and the blue PCB trace canvas with pads, chips and moving glow pulses.
+void drawWatchBg() {
+    // Pure black base: AMOLED black pixels stay off, so the sleep face uses
+    // less power. Only the traces, chips, pads and glow heads light up.
+    tft.fillScreen(0x0000);
+
+    if (g_pcbTraceCount < 0) buildPcbPattern(g_pcbTraces, g_pcbTraceCount, g_pcbIcs, g_pcbIcCount);
+
+    const uint16_t icCol = rgb565(18, 48, 82);
+    for (int i = 0; i < g_pcbIcCount; i++) {
+        const PcbIc& ic = g_pcbIcs[i];
+        tft.drawRect(ic.x, ic.y, ic.w, ic.h, icCol);
+        const bool wide = ic.w >= ic.h;
+        const int span = wide ? ic.w : ic.h;
+        for (int p = 1; p <= ic.pins; p++) {
+            const int pos = span * p / (ic.pins + 1);
+            if (wide) {
+                const int px = ic.x + pos;
+                tft.fillRect(px, ic.y - 4, 1, 5, icCol);
+                tft.fillRect(px, ic.y + ic.h, 1, 5, icCol);
+            } else {
+                const int py = ic.y + pos;
+                tft.fillRect(ic.x - 4, py, 5, 1, icCol);
+                tft.fillRect(ic.x + ic.w, py, 5, 1, icCol);
+            }
+        }
+    }
+
+    const uint16_t traceCol = rgb565(26, 84, 150);
+    const uint16_t padCol = rgb565(36, 112, 200);
+    for (int i = 0; i < g_pcbTraceCount; i++) {
+        const PcbTrace& tr = g_pcbTraces[i];
+        for (int p = 1; p < tr.n; p++) {
+            watchLine(tr.pts[p - 1].x, tr.pts[p - 1].y, tr.pts[p].x, tr.pts[p].y, traceCol);
+        }
+        watchDisc(tr.pts[0].x, tr.pts[0].y, 2, padCol);
+        watchDisc(tr.pts[tr.n - 1].x, tr.pts[tr.n - 1].y, 2, padCol);
+    }
+    // Static glow heads baked into the background cache. The sleep face redraws
+    // once per second for battery, so moving pulses looked choppy and cost CPU.
+    // These six heads stay still and cost nothing after the first draw.
+    static const float kGlowAt[6] = {0.28f, 0.55f, 0.72f, 0.44f, 0.35f, 0.65f};
+    for (int i = 0; i < 6 && i * 3 < g_pcbTraceCount; i++) {
+        const PcbTrace& tr = g_pcbTraces[i * 3];
+        float hx, hy;
+        watchPcbPoint(tr, tr.total * kGlowAt[i], hx, hy);
+        watchAddGlow(hx, hy);
+        watchAddDisc(hx, hy, 2.0f, 120, 200, 255, 1.0f);
+    }
+}
+
+// Site pulse animation: blue additive glow heads that travel along the PCB traces.
+constexpr int WATCH_PULSE_COUNT = 5;
+struct WatchPulse {
+    int net;
+    float d;
+    float speed;
+    float wait;
+};
+WatchPulse g_watchPulses[WATCH_PULSE_COUNT];
+uint32_t g_watchPulseRng = 0x5EED1234u;
+uint32_t g_watchPulseLastMs = 0;
+bool g_watchPulsesReady = false;
+
+float watchPulseRnd() {
+    g_watchPulseRng = g_watchPulseRng * 1664525u + 1013904223u;
+    return (float)(g_watchPulseRng >> 8) / 16777216.0f;
+}
+
+void watchPcbPoint(const PcbTrace& tr, float dist, float& ox, float& oy) {
+    if (tr.n < 2 || dist <= 0.0f) {
+        ox = (float)tr.pts[0].x;
+        oy = (float)tr.pts[0].y;
+        return;
+    }
+    for (int p = 1; p < tr.n; p++) {
+        if (dist <= tr.lens[p]) {
+            const float seg = tr.lens[p] - tr.lens[p - 1];
+            const float t = seg > 0.0f ? (dist - tr.lens[p - 1]) / seg : 0.0f;
+            ox = (float)tr.pts[p - 1].x + (float)(tr.pts[p].x - tr.pts[p - 1].x) * t;
+            oy = (float)tr.pts[p - 1].y + (float)(tr.pts[p].y - tr.pts[p - 1].y) * t;
+            return;
+        }
+    }
+    ox = (float)tr.pts[tr.n - 1].x;
+    oy = (float)tr.pts[tr.n - 1].y;
+}
+
+void watchAddDisc(float cx, float cy, float rad, uint8_t r, uint8_t g, uint8_t b, float alpha) {
+    if (alpha <= 0.0f) return;
+    const uint8_t a = (uint8_t)(alpha * 255.0f + 0.5f);
+    if (a == 0) return;
+    const float rr = rad + 0.2f;
+    const int x0 = (int)floorf(cx - rr);
+    const int x1 = (int)ceilf(cx + rr);
+    const int y0 = (int)floorf(cy - rr);
+    const int y1 = (int)ceilf(cy + rr);
+    const float rr2 = rr * rr;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            const float dx = (float)x + 0.5f - cx;
+            const float dy = (float)y + 0.5f - cy;
+            if (dx * dx + dy * dy <= rr2) watchgfx::addPixel(x, y, r, g, b, a);
+        }
+    }
+}
+
+void watchAddGlow(float cx, float cy) {
+    constexpr float R = 8.0f;
+    const int x0 = (int)floorf(cx - R);
+    const int x1 = (int)ceilf(cx + R);
+    const int y0 = (int)floorf(cy - R);
+    const int y1 = (int)ceilf(cy + R);
+    for (int y = y0; y <= y1; y++) {
+        if (y < 0 || y >= 320) continue;
+        for (int x = x0; x <= x1; x++) {
+            if (x < 0 || x >= 240) continue;
+            const float dx = (float)x + 0.5f - cx;
+            const float dy = (float)y + 0.5f - cy;
+            const float d = sqrtf(dx * dx + dy * dy) / R;
+            if (d >= 1.0f) continue;
+            float a;
+            if (d <= 0.16f) a = 0.95f + (0.80f - 0.95f) * (d / 0.16f);
+            else if (d <= 0.42f) a = 0.80f + (0.22f - 0.80f) * ((d - 0.16f) / 0.26f);
+            else a = 0.22f * (1.0f - (d - 0.42f) / 0.58f);
+            watchgfx::addPixel(x, y, 43, 140, 255, (uint8_t)(a * 255.0f + 0.5f));
+        }
+    }
+}
+
+void drawWatchPulses() {
+    if (g_pcbTraceCount <= 0) return;
+    if (!g_watchPulsesReady) {
+        for (int i = 0; i < WATCH_PULSE_COUNT; i++) {
+            g_watchPulses[i].net = (int)(watchPulseRnd() * (float)g_pcbTraceCount);
+            if (g_watchPulses[i].net >= g_pcbTraceCount) g_watchPulses[i].net = 0;
+            g_watchPulses[i].d = watchPulseRnd() * 133.0f;
+            g_watchPulses[i].speed = (34.0f + watchPulseRnd() * 70.0f) * (16.0f / 24.0f);
+            g_watchPulses[i].wait = watchPulseRnd() * 3.0f;
+        }
+        g_watchPulsesReady = true;
+        g_watchPulseLastMs = millis();
+    }
+    const uint32_t now = millis();
+    float dt = (float)(now - g_watchPulseLastMs) / 1000.0f;
+    g_watchPulseLastMs = now;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    for (int i = 0; i < WATCH_PULSE_COUNT; i++) {
+        WatchPulse& p = g_watchPulses[i];
+        if (p.wait > 0.0f) {
+            p.wait -= dt;
+            continue;
+        }
+        PcbTrace& tr = g_pcbTraces[p.net];
+        p.d += p.speed * dt;
+        if (p.d > tr.total + 20.0f) {
+            p.net = (int)(watchPulseRnd() * (float)g_pcbTraceCount);
+            if (p.net >= g_pcbTraceCount) p.net = 0;
+            p.d = 0.0f;
+            p.wait = 0.6f + watchPulseRnd() * 2.4f;
+            continue;
+        }
+        tr = g_pcbTraces[p.net];
+        // Shorter trail with fewer glow steps keeps the watch face smooth.
+        for (int o = 5; o >= 0; o--) {
+            const float c = p.d - (float)o * (5.0f * 16.0f / 24.0f);
+            if (c < 0.0f) continue;
+            const float u = 1.0f - (float)o / 6.0f;
+            const float rad = (1.9f * u + 0.4f) * (16.0f / 24.0f);
+            float px, py;
+            watchPcbPoint(tr, c, px, py);
+            watchAddDisc(px, py, rad, 43, 140, 255, 0.62f * u * u);
+        }
+        float hx, hy;
+        watchPcbPoint(tr, p.d, hx, hy);
+        watchAddGlow(hx, hy);
+        watchAddDisc(hx, hy, 1.4f, 43, 140, 255, 0.96f);
+    }
+}
+
+// Glowing analog dial on the bezel frame: ticks sit on the bezel and seconds
+// move as a glowing dot along it. No numbers, no inner dial circle.
+bool insideBezel(float x, float y, float hw, float hh, float r) {
+    const float dx = fabsf(x) - (hw - r);
+    const float dy = fabsf(y) - (hh - r);
+    const float ox = dx > 0.0f ? dx : 0.0f;
+    const float oy = dy > 0.0f ? dy : 0.0f;
+    return ox * ox + oy * oy <= r * r;
+}
+
+// Distance from the dial center to the green bezel along a clock angle.
+float bezelDist(float ang) {
+    const float sx = sinf(ang);
+    const float sy = -cosf(ang);
+    float lo = 0.0f;
+    float hi = 200.0f;
+    for (int i = 0; i < 12; i++) {
+        const float mid = (lo + hi) * 0.5f;
+        if (insideBezel(sx * mid, sy * mid, 119.0f, 159.0f, 74.0f)) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+void watchThickLine(int x0, int y0, int x1, int y1, int halfW, uint16_t col) {
+    const float dx = (float)(x1 - x0);
+    const float dy = (float)(y1 - y0);
+    const float len = sqrtf(dx * dx + dy * dy);
+    if (len <= 0.0f) return;
+    const float nx = -dy / len;
+    const float ny = dx / len;
+    for (int o = -halfW; o <= halfW; o++) {
+        const int ox = (int)lroundf(nx * (float)o);
+        const int oy = (int)lroundf(ny * (float)o);
+        watchLine(x0 + ox, y0 + oy, x1 + ox, y1 + oy, col);
+    }
+}
+
+// Green glow halo along a segment.
+void watchGreenGlow(float x0, float y0, float x1, float y1, float glowR, float alpha) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = sqrtf(dx * dx + dy * dy);
+    const int steps = (int)(len / glowR) + 1;
+    if (steps < 1) return;
+    for (int i = 0; i <= steps; i++) {
+        const float t = (float)i / (float)steps;
+        watchAddDisc(x0 + dx * t, y0 + dy * t, glowR, 60, 230, 120, alpha);
+    }
+}
+
+// Hour hand: a green arrow. A thin line runs from the feathered tail, through
+// the hub, to the bezel, with a sharp arrowhead near the tip.
+void watchHourArrow(int cx, int cy, float ang, float len, uint16_t core) {
+    const float ux = sinf(ang);
+    const float uy = -cosf(ang);
+    const float px = cosf(ang);
+    const float py = sinf(ang);
+    const float tailLen = len * 0.26f;
+    const float tx = (float)cx + ux * len;
+    const float ty = (float)cy + uy * len;
+    const float sx = (float)cx - ux * tailLen;
+    const float sy = (float)cy - uy * tailLen;
+    const float bx = tx - ux * 12.0f;
+    const float by = ty - uy * 12.0f;
+    // Glow along the whole arrow, a little stronger at the head.
+    watchGreenGlow(sx, sy, bx, by, 3.5f, 0.11f);
+    watchGreenGlow(bx, by, tx, ty, 6.0f, 0.14f);
+    // Feathered tail behind the hub.
+    watchLine((int)lroundf(sx - px * 3.0f), (int)lroundf(sy - py * 3.0f),
+              (int)lroundf(sx + px * 3.0f), (int)lroundf(sy + py * 3.0f), core);
+    watchLine((int)lroundf(sx + px * 3.0f), (int)lroundf(sy + py * 3.0f),
+              (int)lroundf(sx + ux * 5.0f), (int)lroundf(sy + uy * 5.0f), core);
+    watchLine((int)lroundf(sx - px * 3.0f), (int)lroundf(sy - py * 3.0f),
+              (int)lroundf(sx + ux * 5.0f), (int)lroundf(sy + uy * 5.0f), core);
+    // Shaft from the hub to the arrowhead base.
+    watchThickLine(cx, cy, (int)lroundf(bx), (int)lroundf(by), 1, core);
+    // Sharp arrowhead near the tip.
+    watchLine((int)lroundf(tx), (int)lroundf(ty), (int)lroundf(bx + px * 5.0f), (int)lroundf(by + py * 5.0f), core);
+    watchLine((int)lroundf(tx), (int)lroundf(ty), (int)lroundf(bx - px * 5.0f), (int)lroundf(by - py * 5.0f), core);
+    watchLine((int)lroundf(bx + px * 5.0f), (int)lroundf(by + py * 5.0f),
+              (int)lroundf(bx - px * 5.0f), (int)lroundf(by - py * 5.0f), core);
+}
+
+// Glowing analog dial on the bezel frame. No numbers, no inner dial circle.
+void drawWatchDial(const UiView& v) {
+    const int cx = 120;
+    const int cy = 160;
+    const uint16_t tickMajor = rgb565(60, 230, 120);
+    const uint16_t tickMinor = rgb565(18, 96, 56);
+    // 60 ticks sit on the green bezel.
+    for (int i = 0; i < 60; i++) {
+        const float ang = (float)i * 0.104719755f;
+        const float s = sinf(ang);
+        const float c = cosf(ang);
+        const float t = bezelDist(ang);
+        if (i % 5 == 0) {
+            const int x0 = cx + (int)lroundf(s * (t - 1.0f));
+            const int y0 = cy - (int)lroundf(c * (t - 1.0f));
+            const int x1 = cx + (int)lroundf(s * (t - 14.0f));
+            const int y1 = cy - (int)lroundf(c * (t - 14.0f));
+            watchThickLine(x0, y0, x1, y1, i % 15 == 0 ? 1 : 0, tickMajor);
+            watchAddDisc((float)cx + s * (t - 7.0f), (float)cy - c * (t - 7.0f), 2.2f, 43, 140,
+                         255, 0.5f);
+        } else {
+            watchLine(cx + (int)lroundf(s * (t - 1.0f)), cy - (int)lroundf(c * (t - 1.0f)),
+                      cx + (int)lroundf(s * (t - 6.0f)), cy - (int)lroundf(c * (t - 6.0f)),
+                      tickMinor);
+        }
+    }
+    // Hour and minute hands; seconds are a glowing dot on the bezel.
+    const float hAng = ((float)(((v.clockH % 12) * 60 + v.clockM) % 720) / 720.0f) * 6.2831853f;
+    const float mAng = ((float)((v.clockM * 60 + v.clockS) % 3600) / 3600.0f) * 6.2831853f;
+    const float sAng = ((float)(v.clockS % 60) / 60.0f) * 6.2831853f;
+    const float hLen = bezelDist(hAng) - 1.0f;  // hour arrow reaches the bezel
+    const float mLen = bezelDist(mAng) - 1.0f;  // needle reaches the bezel
+    const int mx = cx + (int)lroundf(sinf(mAng) * mLen);
+    const int my = cy - (int)lroundf(cosf(mAng) * mLen);
+    const uint16_t hourCore = rgb565(90, 255, 130);
+    const uint16_t minCore = rgb565(120, 255, 160);
+    // Minute hand: thin green needle from the hub to the bezel.
+    watchGreenGlow((float)cx, (float)cy, (float)mx, (float)my, 4.0f, 0.12f);
+    watchThickLine(cx, cy, mx, my, 1, minCore);
+    watchHourArrow(cx, cy, hAng, hLen, hourCore);
+    const float sDist = bezelDist(sAng);
+    const float sx = (float)cx + sinf(sAng) * sDist;
+    const float sy = (float)cy - cosf(sAng) * sDist;
+    watchAddDisc(sx, sy, 4.2f, 43, 140, 255, 0.85f);
+    watchAddDisc(sx, sy, 2.2f, 140, 200, 255, 0.95f);
+    watchAddDisc((float)cx, (float)cy, 7.0f, 60, 230, 120, 0.30f);
+    watchAddDisc((float)cx, (float)cy, 4.0f, 60, 230, 120, 0.55f);
+    watchDisc(cx, cy, 2, rgb565(170, 255, 190));
+}
+
+void drawWatchFace(const UiView& v) {
+    const uint16_t bg = 0x0000;
+    static uint16_t* bgCache = nullptr;
+    static bool bgBuilt = false;
+    if (bgCache == nullptr) {
+        bgCache = (uint16_t*)heap_caps_malloc(240 * 320 * sizeof(uint16_t),
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!bgBuilt) {
+        drawWatchBg();
+        if (bgCache != nullptr && watchgfx::saveCanvas(bgCache)) bgBuilt = true;
+    } else if (bgCache != nullptr) {
+        watchgfx::restoreCanvas(bgCache);
+    } else {
+        drawWatchBg();
+    }
+    tft.setTextWrap(false);
+    tft.setTextPadding(0);
+    // 10 mm fillet on the 33.09 mm wide panel is about 124 px radius, which is
+    // 73 virtual px on the full-panel mapping; the frame sits just inside it.
+    tft.drawRoundRect(1, 1, 238, 318, 74, EDGE);
+    const int pct = v.batteryPct;
+    // Low battery warning: flashes yellow below 18%, red at 5% or less.
+    if (pct >= 0 && pct < 18) {
+        const bool blinkOn = ((millis() / 500UL) & 1UL) == 0;
+        if (blinkOn) {
+            char warn[24];
+            snprintf(warn, sizeof warn, "LOW BATTERY %d%%", pct);
+            textCenter(2, 120, 34, pct <= 5 ? RED : 0xFFE0, bg, warn);
+        }
+    }
+    char buf[24];
+    if (g_sleepFace == 1) {
+        drawWatchDial(v);
+    } else {
+        snprintf(buf, sizeof buf, "%02d:%02d", v.clockH, v.clockM);
+        textCenter(8, 120, 140, FG, bg, buf);
+        snprintf(buf, sizeof buf, ":%02d", v.clockS);
+        textCenter(2, 120, 194, ACCENT, bg, buf);
+    }
+    textCenter(1, 120, 242, DIM, bg, "BOOT TO WAKE");
+    // Small battery label at the bottom, no border.
+    const uint16_t battCol = pct < 0 ? DIM : (pct <= 5 ? RED : (pct < 18 ? 0xFFE0 : FG));
+    if (pct >= 0) snprintf(buf, sizeof buf, "BATTERY %d%%", pct);
+    else snprintf(buf, sizeof buf, "USB POWER");
+    textCenter(1, 120, 284, battCol, bg, buf);
+}
+
 // --- GHOAZE: custom cyber mini maze game. Eat green data bits, dodge three
 // security bots. One bot is a slow signal scanner: it stops to scan, and if
 // the player is close, it spots the player and chases at full speed.
@@ -4037,6 +4461,8 @@ void begin() {
         g_soundPct = prefs.getUChar("sndPct", 70);
         g_alertMode = prefs.getUChar("alertMode", 0) != 0 ? 1 : 0;
         g_uiBrt = prefs.getUChar("uiBrt", 100);
+        g_sleepBrt = prefs.getUChar("slpBrt", 10);
+        g_sleepFace = prefs.getUChar("slpFace", 0);
         String savedText = prefs.getString("termTxt", "");
         trimTermText(savedText.c_str(), g_termText, sizeof g_termText);
         prefs.end();
@@ -4049,6 +4475,12 @@ void begin() {
     g_uiBrt = (uint8_t)(((g_uiBrt + 2) / 5) * 5);
     if (g_uiBrt < 5) g_uiBrt = 5;
     if (g_uiBrt > 100) g_uiBrt = 100;
+    if (g_sleepBrt < 5) g_sleepBrt = 5;
+    if (g_sleepBrt > 100) g_sleepBrt = 100;
+    g_sleepBrt = (uint8_t)(((g_sleepBrt + 2) / 5) * 5);
+    if (g_sleepBrt < 5) g_sleepBrt = 5;
+    if (g_sleepBrt > 100) g_sleepBrt = 100;
+    if (g_sleepFace < 0 || g_sleepFace > 1) g_sleepFace = 0;
     if (g_termText[0] == '\0') {
         strncpy(g_termText, "SIGNAL INTELGO", sizeof g_termText - 1);
         g_termText[sizeof g_termText - 1] = '\0';
@@ -4152,7 +4584,28 @@ void setUiBright(int pct) {
     if ((uint8_t)pct == g_uiBrt) return;
     g_uiBrt = (uint8_t)pct;
     saveSetting("uiBrt", g_uiBrt);
-    tft.setBacklight(g_uiBrt);
+    if (g_prev.screen != UI_WATCHFACE) tft.setBacklight(g_uiBrt);
+}
+
+uint8_t sleepBright() { return g_sleepBrt; }
+
+void setSleepBright(int pct) {
+    if (pct < 5) pct = 5;
+    if (pct > 100) pct = 100;
+    pct = (pct / 5) * 5;
+    g_sleepBrt = (uint8_t)pct;
+    saveSetting("slpBrt", g_sleepBrt);
+    if (g_prev.screen == UI_WATCHFACE) tft.setBacklight(g_sleepBrt);
+}
+
+int sleepFace() { return g_sleepFace; }
+
+void setSleepFace(int style) {
+    if (style < 0) style = 0;
+    if (style > 1) style = 1;
+    if (style == g_sleepFace) return;
+    g_sleepFace = style;
+    saveSetting("slpFace", (uint8_t)g_sleepFace);
 }
 
 const char* calcDisplay() { return g_calcEntry; }
@@ -4269,13 +4722,31 @@ void termEditSave() {
 
 void render(const UiView& v) {
     if (v.screen == UI_WATCHFACE) {
-        enterWatchMode();
+        // Watch face uses the natural portrait orientation on the watch and
+        // fills the entire panel.
+        if (g_prev.screen != UI_WATCHFACE) {
+            watchgfx::setFit(true);
+            tft.setRotation(g_flip ? 0 : 2);
+            tft.setBacklight(g_sleepBrt);
+            g_prev.screen = UI_WATCHFACE;
+        }
         drawWatchFace(v);
         tft.flush();
         return;
     }
-    if (g_watchActive) exitWatchMode();
-    // GHOST MAZE fills the whole AMOLED panel.
+    if (g_prev.screen == UI_WATCHFACE) {
+        // Leaving low power: restore the UI rotation, brightness and redraw.
+        watchgfx::setFit(false);
+        tft.setRotation(tftRotation());
+        tft.setBacklight(g_uiBrt);
+        watchgfx::fillPanel(BG);
+        tft.fillScreen(BG);
+        tft.setTextPadding(0);
+        tft.setTextWrap(false);
+        g_prev = Prev();
+        resetRowState();
+    }
+    // GHOST MAZE fills the whole AMOLED panel like the watch face.
     static bool gameFit = false;
     if (v.screen == UI_GHOSTMAZE && !gameFit) {
         gameFit = true;
@@ -4350,10 +4821,8 @@ void render(const UiView& v) {
             drawPanel(TOOLS_PANEL_Y, toolsPanelH());
         } else if (v.screen == UI_PREFS) {
             drawPanel(SETTINGS_PANEL_Y, settingsPanelH());
-        } else if (v.screen == UI_CLOCKSET) {
-            drawPanel(CLOCK_PANEL_Y, clockPanelH());
         } else if (v.screen == UI_GHOSTMAZE) {
-            // drawMazeGame paints the full-screen AMOLED frame itself.
+            // drawMazeGame paints the full-screen watch-face bezel itself.
         } else if (isAuxScreen(v.screen)) {
             const char* title = auxTitle(v.screen);
             if (title[0] != '\0') text(2, CHIP_X0 + 6, CHIP_Y + 3, FG, BG, title);
@@ -4400,9 +4869,8 @@ void render(const UiView& v) {
     else if (v.screen == UI_ENUM) maskPanelCorners(ENUM_PANEL_Y, enumPanelH());
     else if (v.screen == UI_TOOLS) maskPanelCorners(TOOLS_PANEL_Y, toolsPanelH());
     else if (v.screen == UI_GAMES) maskPanelCorners(TOOLS_PANEL_Y, toolsPanelH());
-    else if (v.screen == UI_SETTINGS || v.screen == UI_PREFS)
+    else if (v.screen == UI_SETTINGS || v.screen == UI_PREFS || v.screen == UI_CLOCKSET)
         maskPanelCorners(SETTINGS_PANEL_Y, settingsPanelH());
-    else if (v.screen == UI_CLOCKSET) maskPanelCorners(CLOCK_PANEL_Y, clockPanelH());
     else if (v.screen == UI_CALC) maskPanelCorners(CALC_PANEL_Y, calcPanelH());
     else if (isAuxScreen(v.screen)) maskPanelCorners(LIST_PANEL_Y, listPanelH());
 
