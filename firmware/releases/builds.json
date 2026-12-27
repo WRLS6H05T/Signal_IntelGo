@@ -1,0 +1,20 @@
+[
+  {
+    "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.4.16.bin",
+    "device": "Attaky CyberDeck Plus",
+    "offset": "0x10000",
+    "size": 2238928
+  },
+  {
+    "name": "SignalIntelGo-CYD-1.3.0.bin",
+    "device": "Freenove CYD 2.8 (ESP32)",
+    "offset": "0x10000",
+    "size": 2726688
+  },
+  {
+    "name": "SignalIntelGo-Watch-1.0.0.bin",
+    "device": "Waveshare S3 AMOLED 2.06 (merged)",
+    "offset": "0x0",
+    "size": 2390752
+  }
+]
