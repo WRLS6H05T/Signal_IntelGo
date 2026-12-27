@@ -13,6 +13,7 @@
 // --- Board identity ---
 constexpr const char* BOARD_NAME = "Freenove CYD 2.8 FNK0103, ESP32";
 constexpr const char* FW_VERSION = "1.3.0";
+constexpr const char* BLE_DEVICE_NAME = "IntelGo-CYD";
 
 // --- Display ---
 constexpr int PIN_TFT_BL = 21;
@@ -53,7 +54,7 @@ constexpr int PIN_SD_MOSI = 23;
 constexpr uint32_t CONSOLE_BAUD = 115200;
 
 // --- Signal table ---
-constexpr int MAX_SIGNALS = 64;
+constexpr int MAX_SIGNALS = 56;  // 32 KiB of DRAM is reserved for SDR capture
 constexpr uint32_t SIGNAL_STALE_MS = 5UL * 60UL * 1000UL;
 
 // Standalone sweep cadence when no host is polling.

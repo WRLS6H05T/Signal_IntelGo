@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blephantom.h"
 #include "blespam.h"
 #include "hw.h"
 #include "phantom.h"
@@ -28,8 +29,9 @@ bool known(const char* line) {
                                          "clientscan", "dump", "help", "?", "reboot",
                                          "survey", "security", "probes", "channels",
                                          "alerts", "csv", "phantom", "pcap", "hex",
-                                         "sort", "batt"};
+                                         "sort", "batt", "blephantom"};
     if (strncmp(line, "gatten", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) return true;
+    if (strncmp(line, "blephantom", 10) == 0 && (line[10] == '\0' || line[10] == ' ')) return true;
     if (strncmp(line, "phantom ", 8) == 0) return true;
     if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) return true;
     if (strncmp(line, "pcap", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
@@ -50,6 +52,7 @@ void help() {
     Serial.printf("  clientscan            a Wi-Fi client sweep (probe/data frames)\r\n");
     Serial.printf("  gatten [n]            GATT enumeration of BLE device n (default 0)\r\n");
     Serial.printf("  blespam [apple|ms|samsung|google|random|stop]  fake BLE advert spam\r\n");
+    Serial.printf("  blephantom [on|off|run]  Ghost ESP BadBLE HID keyboard script\r\n");
     Serial.printf("  survey / security     AP auth suite, PMF and WPS survey\r\n");
     Serial.printf("  probes                probe requests by address and maker\r\n");
     Serial.printf("  channels              channel frame rates, AP count and BLE ads\r\n");
@@ -103,6 +106,8 @@ bool handle(char* line) {
         if (radio::streamMode() != 0) radio::streamSet(0);
         if (radio::clientScanStart()) {
             while (!radio::clientScanPoll()) delay(5);
+        } else {
+            Serial.printf("clientscan: busy\r\n");
         }
         console::listClientsTo(Serial);
     } else if (strcmp(line, "survey") == 0 || strcmp(line, "security") == 0) {
@@ -144,6 +149,24 @@ bool handle(char* line) {
         if (line[4] == ' ') radio::setSortMode((uint8_t)m);
         static const char* names[4] = {"rssi", "first", "channel", "busy"};
         Serial.printf("sort: %u (%s)\r\n", (unsigned)radio::sortMode(), names[radio::sortMode() & 3]);
+    } else if (strcmp(line, "blephantom") == 0 || strncmp(line, "blephantom ", 11) == 0) {
+        const char* arg = line[10] == ' ' ? line + 11 : "";
+        if (strcmp(arg, "on") == 0 || strcmp(arg, "start") == 0) {
+            if (radio::streamMode() != 0) radio::streamSet(0);
+            if (blespam::isRunning()) blespam::stop();
+            const bool ok = blephantom::start();
+            Serial.printf("blephantom: %s\r\n", ok ? "advertising as BLE PHANTOM" : "failed");
+        } else if (strcmp(arg, "off") == 0 || strcmp(arg, "stop") == 0) {
+            blephantom::stop();
+            Serial.printf("blephantom: off\r\n");
+        } else if (strcmp(arg, "run") == 0) {
+            const bool ok = blephantom::runScript();
+            Serial.printf("blephantom run: %s\r\n", ok ? "started" : "not connected");
+        } else {
+            Serial.printf("blephantom: %s  name=BLE PHANTOM  script=%s  keys=%lu\r\n",
+                          blephantom::stateLabel(), blephantom::scriptLabel(),
+                          (unsigned long)blephantom::keysSent());
+        }
     } else if (strcmp(line, "phantom") == 0 || strncmp(line, "phantom ", 8) == 0) {
         const char* arg = line[7] == ' ' ? line + 8 : "";
         if (strcmp(arg, "on") == 0) {
@@ -193,13 +216,18 @@ bool handle(char* line) {
             char mac[18];
             radio::formatMac(s->mac, mac);
             Serial.printf("GATT %s type %u\r\n", mac, (unsigned)s->addrType);
-            static char buf[1536];
-            bool ok = radio::gattEnumerate(s->addrType, s->mac, buf, sizeof buf);
-            for (char* p = buf; *p; p++) {
-                if (*p == '\n') Serial.print("\r");
-                Serial.print(*p);
+            char* buf = (char*)malloc(1536);
+            if (buf == nullptr) {
+                Serial.printf("GATT failed (no memory)\r\n");
+            } else {
+                bool ok = radio::gattEnumerate(s->addrType, s->mac, buf, 1536);
+                for (char* p = buf; *p; p++) {
+                    if (*p == '\n') Serial.print("\r");
+                    Serial.print(*p);
+                }
+                Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
+                free(buf);
             }
-            Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
         }
     } else if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) {
         const char* arg = line[7] == ' ' ? line + 8 : "";
@@ -251,6 +279,8 @@ void begin() {
     Serial.begin(CONSOLE_BAUD);
     delay(50);
 }
+
+void resetInput() { g_len = 0; }
 
 void banner() {
     Serial.printf("\r\nSignal IntelGo sensor field v%s (%s)\r\n", FW_VERSION, BOARD_NAME);

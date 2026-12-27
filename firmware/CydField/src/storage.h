@@ -6,8 +6,18 @@
 
 namespace storage {
 
-/** True when a card is mounted and ready. */
+/** Probes the card once at boot, then releases it to free heap for the radio. */
+void begin();
+
+/** True when a card was found at boot. */
 bool sdReady();
+
+/** Short status text for the card, for example "mounted 7.4G" or "not found". */
+const char* sdLabel();
+
+/** Mounts the card for one operation, pausing the radio if heap is low. */
+bool beginUse();
+void endUse();
 
 /** Write recon CSV files to the card root. Returns true on success. */
 bool saveApsCsv(char* msg, size_t cap);
@@ -17,5 +27,8 @@ bool saveAllCsv(char* msg, size_t cap);
 
 /** Reads /wg_portal.html from the card for the Phantom captive portal. */
 bool readPortalPage(char* out, size_t cap);
+
+/** Releases the card for low power. A later SD call mounts it again. */
+void powerOff();
 
 }  // namespace storage

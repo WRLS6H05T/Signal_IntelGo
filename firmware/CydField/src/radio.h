@@ -83,6 +83,10 @@ struct ClientInfo {
 namespace radio {
 
 void begin();
+/** Initialises BLE on demand after a Wi-Fi scan paused it. */
+bool ensureBle();
+/** Stops BLE to free memory for a Wi-Fi scan, client scan or AP. */
+void pauseBle();
 
 /** A blocking Wi-Fi sweep. Returns the number of networks in the table. */
 int wifiSweep();
@@ -173,6 +177,10 @@ struct AlertInfo {
 int alertCount();
 bool alertAt(int index, AlertInfo& out);
 uint32_t alertSerial();
+void alertRaise(uint8_t kind, const char* detail);
+
+/** Releases Wi-Fi and stops scans for the low-power face. */
+void suspendForSdr();
 
 /** Raw 802.11 monitor stream: 0 off, 1 radiotap pcap, 2 text hex. */
 void streamSet(uint8_t mode);

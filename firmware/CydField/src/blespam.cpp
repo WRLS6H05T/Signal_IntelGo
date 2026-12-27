@@ -19,6 +19,8 @@
 #include <esp_random.h>
 #include <string.h>
 
+#include "radio.h"
+
 namespace {
 
 // --- Apple Continuity device models and actions (from Ghost ESP) -----------
@@ -362,11 +364,11 @@ bool start(Mode mode) {
         stop();
         return false;
     }
+    if (!radio::ensureBle()) return false;
     if (g_running) stop();
-    if (!g_hooked) {
-        BLEDevice::setCustomGapHandler(gapCb);
-        g_hooked = true;
-    }
+    // Re-attach the GAP hook after every BLE re-init.
+    BLEDevice::setCustomGapHandler(gapCb);
+    g_hooked = true;
     g_mode = mode;
     g_pktMode = mode;
     g_packets = 0;

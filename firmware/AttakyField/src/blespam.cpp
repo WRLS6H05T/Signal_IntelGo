@@ -368,6 +368,8 @@ void stop() {
         }
         BLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
     }
+    // BLEDevice::deinit deletes the advertiser; fetch a fresh one next start.
+    g_adv = nullptr;
     g_mode = OFF;
     g_pktMode = OFF;
     g_phase = 0;

@@ -23,6 +23,9 @@ bool poll();
 /** Prints the boot banner: the string that makes the app call this a sensor. */
 void banner();
 
+/** Drops any partial input line. */
+void resetInput();
+
 /** The three blocks, written to [out]: status, the AP listing, the BLE listing. */
 void statusTo(Print& out);
 void listWifiTo(Print& out);

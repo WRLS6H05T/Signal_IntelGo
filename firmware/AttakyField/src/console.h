@@ -14,6 +14,9 @@ namespace console {
 
 void begin();
 
+/** Drops any partial input line, e.g. after an ESP-SDR session. */
+void resetInput();
+
 /**
  * Reads whatever has arrived and runs every complete verb. Returns true if a
  * verb was handled, so the caller can mark the screen dirty.

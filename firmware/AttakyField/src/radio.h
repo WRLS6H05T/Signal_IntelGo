@@ -47,6 +47,12 @@ namespace radio {
 
 void begin();
 
+/**
+ * Releases BLE and parks Wi-Fi for the raw ESP-SDR receiver. Stops every
+ * scan/monitor/stream first so no radio task or callback runs during capture.
+ */
+void suspendForSdr();
+
 /** A blocking Wi-Fi sweep. Returns the number of networks in the table. */
 int wifiSweep();
 /** A blocking BLE sweep of [ms]. Returns the number of advertisers in the table. */
@@ -58,6 +64,8 @@ bool wifiScanPoll();
 /** Non-blocking BLE sweep: start now, poll until [bleScanPoll] returns true. */
 bool bleScanStart(uint32_t ms);
 bool bleScanPoll();
+/** Stops any running Wi-Fi, client or BLE scan at once. */
+void abortScan();
 
 int wifiCount();
 int bleCount();
@@ -108,6 +116,7 @@ enum AlertKind : uint8_t {
     ALERT_TOOL_BADGE,
     ALERT_PWNAGOTCHI,
     ALERT_SKIMMER,
+    ALERT_HONEYPOT,
     ALERT_COUNT
 };
 struct AlertInfo {
@@ -119,6 +128,8 @@ struct AlertInfo {
 int alertCount();
 bool alertAt(int index, AlertInfo& out);
 uint32_t alertSerial();
+/** Raises one alert from a tool (for example a honeypot hit). */
+void alertRaise(uint8_t kind, const char* detail);
 
 /** Raw 802.11 monitor stream: 0 off, 1 radiotap pcap, 2 text hex. */
 void streamSet(uint8_t mode);

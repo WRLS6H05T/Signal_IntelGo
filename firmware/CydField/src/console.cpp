@@ -5,10 +5,12 @@
 #include <string.h>
 
 #include "board.h"
+#include "blephantom.h"
 #include "blespam.h"
 #include "hw.h"
 #include "phantom.h"
 #include "radio.h"
+#include "sdr.h"
 #include "storage.h"
 
 namespace {
@@ -28,8 +30,9 @@ bool known(const char* line) {
                                          "clientscan", "dump", "help", "?", "reboot",
                                          "survey", "security", "probes", "channels",
                                          "alerts", "csv", "phantom", "pcap", "hex",
-                                         "sort", "batt"};
+                                         "sort", "batt", "blephantom"};
     if (strncmp(line, "gatten", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) return true;
+    if (strncmp(line, "blephantom", 10) == 0 && (line[10] == '\0' || line[10] == ' ')) return true;
     if (strncmp(line, "phantom ", 8) == 0) return true;
     if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) return true;
     if (strncmp(line, "pcap", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) return true;
@@ -50,6 +53,7 @@ void help() {
     Serial.printf("  clientscan            a Wi-Fi client sweep (probe/data frames)\r\n");
     Serial.printf("  gatten [n]            GATT enumeration of BLE device n (default 0)\r\n");
     Serial.printf("  blespam [apple|ms|samsung|google|random|stop]  fake BLE advert spam\r\n");
+    Serial.printf("  blephantom [on|off|run]  Ghost ESP BadBLE HID keyboard script\r\n");
     Serial.printf("  survey / security     AP auth suite, PMF and WPS survey\r\n");
     Serial.printf("  probes                probe requests by address and maker\r\n");
     Serial.printf("  channels              channel frame rates, AP count and BLE ads\r\n");
@@ -69,6 +73,10 @@ void help() {
 /** Runs one verb. False means the line was not a verb and nothing was asked. */
 bool handle(char* line) {
     while (*line == ' ') line++;
+    if (strncmp(line, "SYNC ", 5) == 0) {
+        sdr::hostSync(line);
+        return true;
+    }
     for (char* p = line; *p; p++) {
         if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
     }
@@ -103,6 +111,8 @@ bool handle(char* line) {
         if (radio::streamMode() != 0) radio::streamSet(0);
         if (radio::clientScanStart()) {
             while (!radio::clientScanPoll()) delay(5);
+        } else {
+            Serial.printf("clientscan: busy\r\n");
         }
         console::listClientsTo(Serial);
     } else if (strcmp(line, "survey") == 0 || strcmp(line, "security") == 0) {
@@ -193,13 +203,18 @@ bool handle(char* line) {
             char mac[18];
             radio::formatMac(s->mac, mac);
             Serial.printf("GATT %s type %u\r\n", mac, (unsigned)s->addrType);
-            static char buf[1536];
-            bool ok = radio::gattEnumerate(s->addrType, s->mac, buf, sizeof buf);
-            for (char* p = buf; *p; p++) {
-                if (*p == '\n') Serial.print("\r");
-                Serial.print(*p);
+            char* buf = (char*)malloc(1536);
+            if (buf == nullptr) {
+                Serial.printf("GATT failed (no memory)\r\n");
+            } else {
+                bool ok = radio::gattEnumerate(s->addrType, s->mac, buf, 1536);
+                for (char* p = buf; *p; p++) {
+                    if (*p == '\n') Serial.print("\r");
+                    Serial.print(*p);
+                }
+                Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
+                free(buf);
             }
-            Serial.printf("GATT %s\r\n", ok ? "connected" : "failed");
         }
     } else if (strncmp(line, "blespam", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) {
         const char* arg = line[7] == ' ' ? line + 8 : "";
@@ -225,6 +240,24 @@ bool handle(char* line) {
                 blespam::start(m);
                 Serial.printf("blespam: on (%s)\r\n", blespam::modeName(m));
             }
+        }
+    } else if (strcmp(line, "blephantom") == 0 || strncmp(line, "blephantom ", 11) == 0) {
+        const char* arg = line[10] == ' ' ? line + 11 : "";
+        if (strcmp(arg, "on") == 0 || strcmp(arg, "start") == 0) {
+            if (radio::streamMode() != 0) radio::streamSet(0);
+            if (blespam::isRunning()) blespam::stop();
+            const bool ok = blephantom::start();
+            Serial.printf("blephantom: %s\r\n", ok ? "advertising as BLE PHANTOM" : "failed");
+        } else if (strcmp(arg, "off") == 0 || strcmp(arg, "stop") == 0) {
+            blephantom::stop();
+            Serial.printf("blephantom: off\r\n");
+        } else if (strcmp(arg, "run") == 0) {
+            const bool ok = blephantom::runScript();
+            Serial.printf("blephantom run: %s\r\n", ok ? "started" : "not connected");
+        } else {
+            Serial.printf("blephantom: %s  name=BLE PHANTOM  script=%s  keys=%lu\r\n",
+                          blephantom::stateLabel(), blephantom::scriptLabel(),
+                          (unsigned long)blephantom::keysSent());
         }
     } else if (strcmp(line, "dump") == 0) {
         console::dumpTo(Serial);
@@ -252,6 +285,8 @@ void begin() {
     delay(50);
 }
 
+void resetInput() { g_len = 0; }
+
 void banner() {
     Serial.printf("\r\nSignal IntelGo sensor field v%s (%s)\r\n", FW_VERSION, BOARD_NAME);
     Serial.printf("CYD 2.8: Wi-Fi 2.4 GHz + BLE, touchscreen, USB 115200\r\n");
@@ -269,6 +304,7 @@ void statusTo(Print& out) {
     out.printf("link: off\r\n");
     out.printf("board: CYD 2.8 FNK0103 (ESP32, 4MB)\r\n");
     out.printf("touch: %s\r\n", hw::touchReady() ? "ok" : "absent");
+    out.printf("sd: %s\r\n", storage::sdReady() ? storage::sdLabel() : "not found");
     const int pct = hw::batteryPercent();
     if (pct >= 0) out.printf("battery: %d%% (%d mV)\r\n", pct, hw::batteryMilliVolts());
     else out.printf("battery: not detected (%d mV)\r\n", hw::batteryMilliVolts());

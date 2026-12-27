@@ -15,8 +15,8 @@ repartitions the flash when the app is larger than the current app partition.
 
 | Module | Needed? | What the firmware uses |
 |---|---|---|
-| **Core: ESP32 1.0** | yes | ESP32-S3-WROOM-1U-N16R8, 16 MB flash, ST7789 240x320 display, FT6636 touch, Core keys, AW9523 LED, BOOT GPIO38 |
-| **Expand: Media I/O 1.0** | optional | microSD on FSPI: SCK 5, MISO 7, MOSI 6, CS 8 |
+| **Core: ESP32 1.0** | yes | ESP32-S3-WROOM-1U-N16R8, 16 MB flash, ST7789 240x320 display, FT6636 touch, Core keys, AW9523 LED |
+| **Expand: Media I/O 1.0** | optional | microSD on FSPI: SCK 5, MISO 7, MOSI 6, CS 8; NS4168 speaker amp on I2S: BCLK 17, WS/LRCLK 21, SDATA 18 |
 | **Power: Standard Cell 1.0/1.1** | optional | MAX17048 at `0x36` or INA219 at `0x44`; USB runs it without a cell |
 | **Control: Gamepad** | optional | TCA9555 at `0x22` and `0x26` |
 | **Control: Keyboard** | optional, ignored | it may stay attached; no key on it is read |
@@ -27,10 +27,16 @@ Hardware details:
   backlight 14. The panel is mounted 180 degrees, so the firmware uses
   TFT_eSPI rotation 3 in landscape and rotation 2 in portrait.
 - Touch: FT6636 at `0x38`; reset is AW9523 `0x59` P13. A tap is the press edge.
-- Core keys on AW9523 `0x59`: P00 DOWN, P01 LEFT, P02 SELECT, P03 RIGHT,
-  P04 UP, P05 L1, P06 R2, P07 POWER. POWER's long press is a hardware switch.
+- Core keys on AW9523 `0x59`: P00 DOWN, P01 LEFT, P02 ENTER/SELECT, P03 RIGHT,
+  P04 UP, P05 L1, P06 R1 (top-right shoulder, acts as back), P07 POWER.
+  POWER's long press is a hardware switch.
+- Gamepad keys on TCA9555: left `0x22` P00 FN_L1, P01 FN_L2, P02 DOWN,
+  P03 RIGHT, P04 LEFT, P05 UP, P06 L1, P07 L2; right `0x26` P00 R2, P01 R1,
+  P02 X, P03 A, P04 B, P05 Y, P06 FN_R2, P07 FN_R1. All keys are active low.
 - RGB LED on AW9523 `0x59`: P10 red, P11 green, P12 blue, active low.
-- BOOT is GPIO38 and acts as another SELECT/confirm key.
+- GPIO38 (BOOT) short press toggles the scan on and off, same as POWER.
+- UI and radio are separate tasks: the UI runs on core 1 and the radio task
+  runs on core 0. A lock guards the shared signal table.
 - Every probe is non-blocking at the UI level. A missing optional module
   removes a feature, not a way to navigate.
 
@@ -38,48 +44,74 @@ Hardware details:
 
 The Signal IntelGo look is the same as the CYD build: rounded panels, header,
 filter chips, footer and list style. The selected row has a rounded accent
-outline. Touch, Core buttons, BOOT and the Gamepad all work.
+outline. Touch, Core buttons and the Gamepad all work.
 
-| Action | Core / BOOT | Gamepad | Touch |
+| Action | Core | Gamepad | Touch |
 |---|---|---|---|
 | Move selection | D-pad up/down | D-pad up/down | Tap a row |
 | Change filter (list/status) | D-pad left/right, or L1 | D-pad left/right, or X | Tap a filter chip |
-| Open / confirm | SELECT or BOOT | A | Tap row or primary footer |
-| Context action | L1 | X | Tap the footer action |
-| Back | R2 | B | Tap BACK |
-| Sweep both radios now | POWER, short press | Y or R1 | Tap SCAN |
-| Previous page | - | L1 or L2 | Tap PREV |
-| Next page | - | R2 | Tap NEXT |
+| Open / confirm | SELECT | A | Tap row or primary footer |
+| Context action | L1 | X or FN_R1 | Tap the footer action |
+| Back | R1 | B or FN_R2 | Tap BACK |
+| Toggle scan on/off | POWER, short press, or BOOT | Y | Tap STOP/SCAN |
+| Previous page | - | L1, L2 or FN_L1 | Tap PREV |
+| Next page | - | R1, R2 or FN_L2 | Tap NEXT |
 
 Screen behaviour:
 
-- **List:** up/down selects; SELECT/BOOT/A opens the detail page (or starts a
-  sweep when the list is empty); L1/X cycles the filter; R2/B opens settings.
-  Gamepad L1/L2 and R2 page the list.
+- Footer on list: `STOP`/`SCAN`, `PREV`, `NEXT`, `SETUP`.
+- Footer on status: `STOP`/`SCAN`, `SETUP`, `TOOLS`, `LIST`.
+- The scan button is an on/off toggle. `STOP` means scanning is on: tap it to
+  stop the current sweep and turn scanning off. `SCAN` means scanning is off:
+  tap it to turn scanning on and start a sweep. When scanning is on, the board
+  repeats sweeps while the screen is not busy with a tool. The same toggle is
+  on the status, settings and channels footers.
+- **List:** up/down selects; SELECT/A opens the detail page (or starts a
+  sweep when the list is empty); L1/X cycles the filter; R1/B opens settings.
+  Gamepad L1/L2/FN_L1 and R1/R2/FN_L2 page the list.
 - **Detail:** up/down or left/right moves to the next/previous signal;
-  SELECT/BOOT/A opens HUNT; L1/X opens MON for Wi-Fi or ENUM for BLE; R2/B
-  returns to the list.
-- **Status:** SELECT/BOOT/A sweeps; L1/X opens Tools; left/right changes filter;
-  R2/B returns to the list.
-- **Settings:** up/left and down/right change the colour theme; SELECT/BOOT/A
-  rotates landscape/portrait; L1/X opens Tools; R2/B returns to the list. Touch
-  selects a theme tile, orientation button or Tools.
-- **Tools:** up/down selects a row; SELECT/BOOT/A or L1/X activates it; left/right
-  or Gamepad L1/L2/R2 pages the menu; R2/B goes back. Touch taps a row to
-  activate it directly.
+  SELECT/A opens HUNT; L1/X opens MON for Wi-Fi or ENUM for BLE; R1/B
+  returns to the list. On an AP detail page, tap `SCAN CLIENTS` at the top to
+  start a Wi-Fi client scan at once and open the WIFI CLIENTS list. New clients
+  then appear in WIFI CLIENTS and under the AP in the AP filter.
+- The list keeps one row per MAC. A repeated MAC is merged, not shown twice,
+  and an AP wins over a client or BLE row with the same MAC. Each scan removes
+  rows of that type that the scan did not hear, so a signal disappears after
+  it is gone.
+- **Status:** SELECT/A sweeps; L1/X opens Tools; left/right changes filter;
+  R1/B returns to the list.
+- **Settings:** up/left and down/right change the colour theme; SELECT/A
+  rotates landscape/portrait; L1/X opens Tools; R1/B returns to the list. Touch
+  selects a theme tile, orientation button, Shell Text button, sound level or
+  Tools. **Classic** uses a blue header and blue footer buttons with a green
+  centre and blue letters. **Terminal** is a shell look with a `$` prompt,
+  bracketed footer keys and green-on-black text. Tap **SHELL TEXT** to edit the
+  terminal prompt text (20 characters, saved on the board).
+- **Tools:** up/down selects a row; SELECT/A or L1/X activates it; left/right
+  or Gamepad L1/L2/R1/R2/FN keys page the menu; R1/B goes back. Touch taps a
+  row to activate it directly.
 - **BLE spam:** up/down selects APPLE, MICROSOFT, SAMSUNG, GOOGLE or RANDOM;
-  SELECT/BOOT/A starts the selected mode; L1/X stops; R2/B goes back. Touch
+  SELECT/A starts the selected mode; L1/X stops; R1/B goes back. Touch
   taps a mode row to start it.
-- **Honeypot AP:** SELECT/BOOT/A toggles it; L1/X or left/right cycles the SSID
-  or BSSID; up/down cycles the portal title; Gamepad L1/L2/R2 cycle the BSSID.
-  Touch the SSID, BSSID or PORTAL line to cycle presets.
-- **Packet monitor:** SELECT/BOOT/A starts/stops; L1/X resets counters; R2/B
+- **Honeypot AP:** SELECT/A toggles it; L1/X or left/right cycles the SSID
+  or BSSID; up/down cycles the portal title; Gamepad L1/L2/R1/R2 cycle the
+  BSSID. Touch the SSID, BSSID or PORTAL line to cycle presets.
+- **Packet monitor:** SELECT/A starts/stops; L1/X resets counters; R1/B
   goes back.
-- **GATT enum:** up/down or left/right pages the text; SELECT/BOOT/A returns to
-  the detail page; L1/X returns to the list; R2/B goes back one page.
-- **Fox hunt:** SELECT/BOOT/A returns to detail; L1/X resets the peak; R2/B
-  returns to the list; the RGB LED shows signal strength (green strong, amber
-  medium, red weak).
+- **GATT enum:** tap `ENUM` on a BLE signal. The board stops any running scan
+  at once, including a BLE scan, so the radio is free for the GATT connection.
+  The scan stays stopped while the GATT screen is open and resumes after `BACK`
+  or `LIST` if the scan toggle is on. The board connects, starts service
+  discovery, and lists services, characteristics (with `R` when readable and
+  `*` when writable), descriptor UUIDs, and hex values for readable
+  characteristics. The timeout message appears only when discovery fails or
+  returns no services. up/down or left/right pages the text; SELECT/A
+  returns to the detail page; L1/X returns to the list; R1/B goes back one page.
+- **Fox hunt:** tap `HUNT` on a selected signal. The full sweep stops at once
+  and the board repeats sweeps for that signal only. SELECT/A returns to
+  detail; L1/X resets the peak; R1/B returns to the list. If the scan toggle is
+  off, tap `SCAN` on this screen for one target sweep. The RGB LED shows signal
+  strength (green strong, amber medium, red weak).
 
 The footer buttons match the touch targets, so every action on screen also has
 a button path.
@@ -99,7 +131,7 @@ TFT_eSPI 2.5.43 and the ST7789 pin map above.
 ### Install with the Attaky launcher
 
 1. Copy `firmware.bin` to the microSD card root. It can be renamed, for example
-   `SignalIntelGo-Field-1.3.0.bin`.
+   `SignalIntelGo-Field-1.4.5.bin`.
 2. Eject the card safely, insert it into the Cyber Deck Plus and open the
    Attaky launcher.
 3. Choose the bin from the launcher's SD file list and install it. The launcher
@@ -113,7 +145,7 @@ then install this bin from the launcher.
 ## The phone app
 
 Plug the Core into the phone with a USB-C data cable and open the app's sensor
-panel. The banner says `Signal IntelGo sensor field v1.3.0 (Attaky Cyber Deck
+panel. The banner says `Signal IntelGo sensor field v1.4.5 (Attaky Cyber Deck
 Plus, ESP32-S3)`, so the app treats it as a Signal IntelGo sensor and polls the
 same verbs it sends a bare C3/C5 sensor:
 
@@ -150,23 +182,119 @@ The BLE stack is NimBLE through the Arduino BLE library. Scan, GATT
 enumeration and BLE spam use the same Arduino BLE API, so the Attaky build has
 no Bluedroid dependency.
 
+## ESP-SDR receiver
+
+The Attaky Core also runs as a receive-only ESP-SDR for the app's SDR switch,
+over the same CH340X USB cable. Selecting ESP-SDR in the Tools list stops every
+Wi-Fi/BLE scan and monitor, deinitialises BLE, and shows a local live 2.4 GHz
+spectrum and waterfall on the screen. ESP-SDR is the first row in the Tools
+list. Its page is full screen with no app header. The screen uses the same
+16 MS/s raw IQ path as the SDR app, with a 1024-point FFT and 256 waterfall
+columns. The spectrum, frequency axis and waterfall match the ESP-WebSDR page
+(`https://espargos.net/espsdr/app/`): newest row on top, peak per display
+column, low RF on the left, the website blue / cyan / green / yellow / orange /
+cream palette on `#11191e`, a green trace with gradient fill on `#182126`, a
+1-2-5 frequency axis with an orange centre marker, and an auto floor/range that
+follows the 20th percentile noise level and the strongest bin. The frequency
+display and listen demodulation use standard I/Q orientation (raw Q negated),
+so signals above the tuned frequency appear on the right. The spectrum is
+pushed in 16-row strips with the shared strip buffer and the waterfall is
+updated in place without clearing it first, so the SDR page does not flash
+on each update and the SDR keeps enough free heap for capture.
+
+Local controls:
+
+  - **Tune:** tap the spectrum or waterfall to retune to the nearest whole MHz
+    (2300..2600 MHz). Footer **FREQ-** and **FREQ+** step by 1 MHz. The local SDR
+    window now shows the actual tuned frequency instead of Wi-Fi channel numbers.
+- **Zoom:** footer **Z 16M** cycles the displayed span through 16, 8, 4 and
+  2 MHz and crops/zooms the same live spectrum and waterfall around the tuned
+  frequency. The RF capture span stays 16 MS/s.
+- **Tune:** tap the spectrum or waterfall, tap footer **FREQ-** or **FREQ+**,
+  or press Core/Gamepad up/down or left/right to step by 1 MHz. Up and right
+  add 1 MHz; down and left subtract 1 MHz.
+- **HOLD/RUN:** there are no control buttons above the SDR chart now. Press
+  the Core **SELECT/ENTER** button (P02) to pause or resume the waterfall.
+- **Sound:** the shared speaker sound setting is in Settings. Tap the **SND**
+  button to cycle `SND OFF` and `SND 10%` through `SND 100%` in 10 % steps
+  (default 70 %). The setting is saved and applies to SDR listen and alert
+  beeps.
+- **Listen:** footer **LISTEN** turns on best-effort NFM demodulation of the
+  16 MS/s IQ bursts and plays it on the Media I/O NS4168 speaker amp over I2S
+  at 32 kHz. The Attaky Core and Media I/O datasheets map NS4168 BCLK
+  (M-BTB31), SDATA (M-BTB32) and LRCLK (M-BTB39) to F-BTB45/44/37 = GPIO17,
+  GPIO18 and GPIO21. The shared speaker code uses the ESP-IDF 5 standard I2S
+  driver recommended by the Attaky hardware catalog, with Philips stereo
+  16-bit frames and DMA 8 x 480. Mono PCM goes to both slots because the amp's
+  CTRL pin is strapped on the module. LISTEN starts with a short 80 ms 1 kHz
+  beep to confirm the speaker path. This is snapshot audio, not a gapless
+  continuous stream; **STOP** turns it off. The status line shows NFM,
+  `SOUND OFF`, or `NO I2S` if the I2S driver cannot start.
+- **MAIN UI:** returns to Signal IntelGo and restores scanning and BLE.
+
+Gamepad/Core keys on this page: left/right tune, previous/next zoom, SELECT /
+ENTER or L1/X HOLD/RUN, Y/POWER scan, B/R1 goes to MAIN UI. Alert hits
+also make a short two-tone speaker beep when the sound setting is not OFF.
+Scanning and BLE return when MAIN UI is pressed. The normal sensor console is
+115200 8N1; when
+the SDR app opens the bridge at 2 Mbaud and sends `\nSYNC <nonce>`, the console
+RX edge detector switches UART0 to 2 Mbaud before the `SYNC` bytes arrive. The
+firmware answers the ESP-SDR protocol 6 subset used on a USB-UART bridge:
+
+```
+INFO        -> S3SDR 6 burst 16380
+CAPS        -> CAPS UARTBAUD RXLIMITS TUNEEXT RX16 IQ8
+TRANSPORT?  -> TRANSPORT UART 2000000
+RANGE?      -> RANGE 2300 2600 1
+LIMITS?     -> 16 MS/s, 8-bit IQ
+FREQ <MHz>  -> OK (2300..2600 MHz, exact Wi-Fi channels use the calibrated path)
+CAP16 <n> 6 -> DATA <n> <crc32> <us> + n*2 bytes of packed signed 8-bit (I,Q)
+RELEASE     -> OK (also returns after 3.5 s of silence)
+```
+
+Radio and memory safety for the raw receiver:
+
+- Every radio user is stopped first: sweeps, packet monitor, USB pcap/hex
+  capture, BLE spam, honeypot and BLE GATT client. NimBLE is deinitialised and
+  Wi-Fi is parked promiscuous with no callback before the MAC capture starts.
+- The capture uses only SRAM bank 1 (`0x3FCC0000..0x3FCD0000`). It is reserved
+  from the heap at link time, so no heap, stack or static data shares it.
+- The RF capture does not change board GPIOs. Display (11/12/13/14/45/10),
+  microSD (5/6/7/8), I2C (1/2), BOOT (38) and UART0 (43/44, RX edge interrupt
+  only) stay with their owners; the only audio GPIOs are the Media I/O I2S pins
+  17, 21 and 18 when SDR listen or an alert beep uses the speaker. The S3's internal RF path is used and no
+  external RF pin is driven.
+- The raw receiver is RX only; no TX path is enabled. When the SDR app closes,
+  or after 3.5 s of silence, the firmware restores 115200 and reinitialises BLE
+  and Wi-Fi for the sensor console and screen.
+
+The request/response framing and byte packing follow the open-source ESP-SDR
+protocol (ESPARGOS/esp-sdr, GPL-3.0-or-later).
+
 ## Recon tools
 
-Open Tools from the status footer, the settings page or with L1/X. The rows
-match the CYD build:
+Open Tools from the status footer, the settings page or with L1/X. ESP-SDR is
+row 1, followed by the CYD tools:
 
 | Row | Tool | What it shows |
 |---|---|---|
-| 1 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count |
-| 2 | Probe watch | Clients that sent probe requests, by count and maker |
-| 3 | WPS survey | APs with WPS IE, locked/configured state, channel, maker |
-| 4 | Security survey | Auth suite, PMF state, WPS state |
-| 5 | Alerts | Passive monitors for deauth/beacon flood, evil twin, open bait AP, BLE flood, tool badge, Pwnagotchi and card skimmer |
-| 6 | Honeypot AP | Phantom open AP with local captive portal, hit counter, client list |
-| 7 | Save CSV | Writes AP, client and BLE tables to microSD (`/wg_recon_aps.csv`, `/wg_recon_clients.csv`, `/wg_recon_ble.csv`) |
-| 8 | USB capture | Starts/stops 802.11 radiotap PCAP on USB |
-| 9 | Packet monitor | Live management/control/data frames with rate, totals and MACs |
-| 10 | BLE spam | Fake Apple, Microsoft, Samsung, Google or random adverts |
+| 1 | ESP-SDR | Full-screen receive-only 2.4 GHz waterfall with tap/step tuning, 16/8/4/2 MHz zoom, Core SELECT HOLD/RUN, NFM speaker listen using the Settings sound percent, and MAIN UI |
+| 2 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count |
+| 3 | Probe watch | Clients that sent probe requests, by count and maker |
+| 4 | WPS survey | APs with WPS IE, locked/configured state, channel, maker |
+| 5 | Security survey | Auth suite, PMF state, WPS state |
+| 6 | Alerts | Passive monitors for deauth/beacon flood, evil twin, open bait AP, BLE flood, tool badge, Pwnagotchi and card skimmer |
+| 7 | Honeypot AP | Phantom open AP with local captive portal, hit counter, client list |
+| 8 | Save CSV | Writes AP, client and BLE tables to microSD (`/wg_recon_aps.csv`, `/wg_recon_clients.csv`, `/wg_recon_ble.csv`) |
+| 9 | USB capture | Starts/stops 802.11 radiotap PCAP on USB |
+| 10 | Packet monitor | Live management/control/data frames with rate, totals and MACs |
+| 11 | BLE spam | Fake Apple, Microsoft, Samsung, Google or random adverts |
+| 12 | BLE watch | BLE devices sorted by RSSI with name, MAC, maker, link flag and sighting count |
+| 13 | Hidden APs | Hidden SSID access points with BSSID, channel, maker and RSSI |
+| 14 | Wi-Fi clients | Wi-Fi client devices from probe/data frames: MAC, maker, channel, probes, frames, parent AP and RSSI; runs a client scan on open |
+| 15 | Open Wi-Fi | Open, WEP and OWE access points sorted weakest first: SSID, BSSID, channel, suite, maker and RSSI |
+| 16 | SSID twins | One SSID heard on several BSSIDs, grouped by SSID: possible evil twin candidates |
+| 17 | BLE phantom | Ghost ESP BadBLE-style BLE HID keyboard named `BLE PHANTOM`: pair, then run DuckyScript from SD or the built-in demo |
 
 BLE spam sends fake non-connectable advertisements with NimBLE advertising.
 Packet formats and device lists are adapted from Ghost ESP
@@ -174,10 +302,16 @@ Packet formats and device lists are adapted from Ghost ESP
 `ble_spam` app formats by @Willy-JL, @ECTO-1A and @Spooks4576. For authorized
 testing only.
 
+BLE Phantom adapts the Ghost ESP BadBLE HID keyboard idea. It advertises as
+`BLE PHANTOM`, uses Just Works pairing, then runs DuckyScript as BLE HID
+keystrokes. Put a script at `/blephantom.txt`, `/badble.txt` or the first
+`.txt` file in `/badble` on microSD. Without a card it runs a small built-in
+demo script. Credit to Ghost ESP (`main/managers/badble_manager.c`).
+
 ## Console
 
 The USB console is 115200 8N1 and keeps the same verbs as the CYD build:
 `status`, `gps`, `scanap`, `blescan`, `clientscan`, `dump`, `stopscan`,
 `survey`, `security`, `probes`, `channels`, `alerts`, `csv`, `phantom`,
-`pcap`, `hex`, `sort`, `batt`, `gatten [n]`, `blespam [apple|ms|samsung|google|random|stop]`
-and `reboot`.
+`pcap`, `hex`, `sort`, `batt`, `gatten [n]`, `blespam [apple|ms|samsung|google|random|stop]`,
+`blephantom [on|off|run]` and `reboot`.

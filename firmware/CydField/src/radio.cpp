@@ -10,21 +10,42 @@
 #include <esp_gattc_api.h>
 #include <esp_wifi.h>
 #include <ctype.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "blephantom.h"
 #include "blespam.h"
 #include "identity.h"
 #include "oui.h"
+
+// Classic ESP32 has 320 KiB DRAM and no PSRAM. SDR needs 32 KiB reserved for
+// raw capture, so keep the Wi-Fi buffer pools small enough for BLE + Wi-Fi to
+// start with free heap to spare. The Arduino WiFi init asks for 32 dynamic
+// TX and 32 dynamic RX buffers; 8 of each still covers scans, promiscuous
+// capture and the honeypot AP.
+extern "C" esp_err_t __real_esp_wifi_init(const wifi_init_config_t* config);
+extern "C" esp_err_t __wrap_esp_wifi_init(const wifi_init_config_t* config) {
+    if (config == nullptr) return __real_esp_wifi_init(config);
+    wifi_init_config_t cfg = *config;
+    cfg.static_rx_buf_num = 4;
+    cfg.dynamic_rx_buf_num = 8;
+    cfg.static_tx_buf_num = 4;
+    cfg.dynamic_tx_buf_num = 8;
+    cfg.cache_tx_buf_num = 4;
+    cfg.ampdu_rx_enable = 0;
+    cfg.ampdu_tx_enable = 0;
+    return __real_esp_wifi_init(&cfg);
+}
 
 namespace {
 
 using namespace radio;
 
 FieldSignal g_table[MAX_SIGNALS];
-constexpr int MAX_CLIENT_INFO = 24;
+constexpr int MAX_CLIENT_INFO = 16;
 ClientInfo g_clientInfo[MAX_CLIENT_INFO];
 int g_count = 0;
 uint32_t g_stamp = 0;
@@ -62,7 +83,7 @@ bool g_pmFilterOn = false;
 uint8_t g_pmFilterMac[6] = {0};
 uint8_t g_pmFilterChan = 1;
 
-constexpr uint32_t CLIENT_HOP_MS = 60;
+constexpr uint32_t CLIENT_HOP_MS = 150;
 constexpr int CLIENT_CHANNELS = 13;
 
 volatile uint16_t g_chanFrames[15] = {0};
@@ -462,6 +483,12 @@ void parseDhcpFrame(const uint8_t* p, int len, uint8_t subtype, ClientInfo* ci) 
     ci->dhcpType = classifyDhcp(ci->hostname, ci->dhcpVendor, prl);
 }
 
+void useAllPromiscuousFilters() {
+    wifi_promiscuous_filter_t filter = {};
+    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL;
+    esp_wifi_set_promiscuous_filter(&filter);
+}
+
 void storePacket(const uint8_t* p, int len, uint8_t ch, int8_t rssi, uint8_t ftype) {
     if (p == nullptr || len < 24) return;
     const uint8_t i = g_pmHead;
@@ -479,8 +506,11 @@ void storePacket(const uint8_t* p, int len, uint8_t ch, int8_t rssi, uint8_t fty
 
 void captureStore(const uint8_t* p, int len, int8_t rssi, uint8_t ch) {
     if (g_streamMode == 0 || p == nullptr || len <= 0) return;
-    const uint8_t next = (uint8_t)((g_capHead + 1) & 3);
-    if (next == g_capTail) return;
+    uint8_t next = (uint8_t)((g_capHead + 1) & 3);
+    if (next == g_capTail) {
+        // Drop the oldest frame rather than keep stale frames ahead of new ones.
+        g_capTail = (uint8_t)((g_capTail + 1) & 3);
+    }
     CapFrame& f = g_capQ[g_capHead];
     f.len = (uint16_t)(len > (int)sizeof f.data ? sizeof f.data : len);
     memcpy(f.data, p, f.len);
@@ -620,6 +650,9 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
             match = memcmp(p + 4, g_pmFilterMac, 6) == 0 ||
                     memcmp(p + 10, g_pmFilterMac, 6) == 0;
             if (!match && ftype != 1) match = memcmp(p + 16, g_pmFilterMac, 6) == 0;
+            if (!match && ftype == 2 && len >= 30 && (fc1 & 0x03) == 0x03) {
+                match = memcmp(p + 24, g_pmFilterMac, 6) == 0;
+            }
         }
         if (match) {
             g_pmTotal++;
@@ -657,7 +690,9 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
         }
         return;
     }
-    if (!g_clientActive && !g_passiveSniff) return;
+    // Harvest clients in monitor mode too, so a passive capture does not hide
+    // probe and data frames from the client table.
+    if (!g_clientActive && !g_passiveSniff && !g_monitorActive) return;
 
     const uint8_t* mac = nullptr;
     const uint8_t* ap = nullptr;  // associated AP BSSID from data frames
@@ -687,7 +722,7 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
         isData = true;
         if (toDs && !fromDs) {
             mac = p + 10;  // addr2: client -> AP
-            ap = p + 16;   // addr3: BSSID (also set on broadcast DHCP frames)
+            ap = p + 4;    // addr1: BSSID
             clientToAp = true;
         } else if (fromDs && !toDs) {
             mac = p + 4;   // addr1: AP -> client
@@ -753,14 +788,13 @@ class AdvSink : public BLEAdvertisedDeviceCallbacks {
     void onResult(BLEAdvertisedDevice dev) override { harvest(dev); }
 
     void harvest(BLEAdvertisedDevice& dev) {
-        const String addr = dev.getAddress().toString();  // aa:bb:cc:dd:ee:ff
-        unsigned m[6] = {0};
-        if (sscanf(addr.c_str(), "%02x:%02x:%02x:%02x:%02x:%02x", &m[0], &m[1], &m[2], &m[3],
-                   &m[4], &m[5]) != 6) {
-            return;
-        }
+        // Read the address bytes directly. The String form needs a heap
+        // allocation in the BLE callback, which can fail when the heap is low.
+        BLEAddress addr = dev.getAddress();
+        const uint8_t* native = addr.getNative();
+        if (native == nullptr) return;
         uint8_t mac[6];
-        for (int i = 0; i < 6; i++) mac[i] = (uint8_t)m[i];
+        memcpy(mac, native, 6);
 
         FieldSignal* s = hear(SIG_BLE, mac, (int8_t)dev.getRSSI(), millis());
         if (s == nullptr) return;
@@ -852,24 +886,63 @@ BLEScan* g_scan = nullptr;
 
 namespace radio {
 
+void pauseBle() {
+    if (blespam::isRunning()) blespam::stop();
+    if (!BLEDevice::getInitialized()) {
+        g_scan = nullptr;
+        g_bleActive = false;
+        return;
+    }
+    if (g_scan != nullptr && g_scan->isScanning()) g_scan->stop();
+    g_scan = nullptr;
+    g_bleActive = false;
+    blephantom::onBleDeinit();
+    BLEDevice::deinit(false);
+    delay(30);
+}
+
+
+bool ensureBle() {
+    if (!BLEDevice::getInitialized()) {
+        BLEDevice::init("IntelGo-CYD");
+    }
+    if (g_scan == nullptr) {
+        g_scan = BLEDevice::getScan();
+        if (g_scan == nullptr) {
+            Serial.println("[RADIO] BLE scan unavailable");
+        } else {
+            // Report every advertisement, not only the first packet from an address:
+            // Android phones often send sparse adverts and put the name in the scan
+            // response, so later packets must reach the table too.
+            g_scan->setAdvertisedDeviceCallbacks(&g_sink, true);
+            g_scan->setActiveScan(true);  // scan responses carry the name
+            // Full listen duty (window == interval) with Wi-Fi coexistence. A shorter
+            // window misses sparse phone adverts while Wi-Fi shares the radio.
+            g_scan->setInterval(100);
+            g_scan->setWindow(100);
+        }
+    }
+    return g_scan != nullptr;
+}
+
 void begin() {
     // Both radios are initialised here, once. The sweep functions only start
     // and stop them, so a failed Wi-Fi scan never leaves BLE un-booted.
-    BLEDevice::init("IntelGo-CYD");
-    g_scan = BLEDevice::getScan();
-    // Report every advertisement, not only the first packet from an address:
-    // Android phones often send sparse adverts and put the name in the scan
-    // response, so later packets must reach the table too.
-    g_scan->setAdvertisedDeviceCallbacks(&g_sink, true);
-    g_scan->setActiveScan(true);  // scan responses carry the name
-    // Full listen duty (window == interval) with Wi-Fi coexistence. A shorter
-    // window misses sparse phone adverts while Wi-Fi shares the radio.
-    g_scan->setInterval(100);
-    g_scan->setWindow(100);
-
+    // Start Arduino Wi-Fi only once, and before BLE: the Glibc/libc lock
+    // allocation at the end of Wi-Fi start fails if BLE has already taken
+    // most of the remaining heap (32 KiB is reserved for SDR capture).
+    // Do not call WiFi.mode() after SDR: the classic ESP32 core blocks there
+    // after BLE deinit.
+    static bool wifiStarted = false;
     WiFi.persistent(false);
-    WiFi.mode(WIFI_STA);
+    if (!wifiStarted) {
+        Serial.print("[RADIO] pre-wifi heap="); Serial.println(ESP.getFreeHeap());
+        WiFi.mode(WIFI_STA);
+        wifiStarted = true;
+        Serial.print("[RADIO] post-wifi heap="); Serial.println(ESP.getFreeHeap());
+    }
     WiFi.disconnect();
+    ensureBle();
 }
 
 int wifiSweep() {
@@ -888,6 +961,10 @@ bool wifiScanStart() {
     g_stamp++;
     prune(now);
 
+    // Wi-Fi events need heap for the Arduino event queue. With BLE alive the
+    // classic ESP32 has under 8 KiB left and the event allocation aborts.
+    // Pause BLE for the sweep; ensureBle() restarts it for the next BLE use.
+    if (ESP.getFreeHeap() < 45000UL) pauseBle();
     // 120 ms per channel keeps a 13-channel sweep near a second.
     const int16_t r = WiFi.scanNetworks(true, true, false, 120);
     if (r == WIFI_SCAN_RUNNING) {
@@ -927,6 +1004,7 @@ int bleSweep(uint32_t ms) {
 }
 
 bool bleScanStart(uint32_t ms) {
+    ensureBle();
     if (g_scan == nullptr || g_bleActive) return false;
     if (g_packetMon) packetMonStop();
     if (blespam::isRunning()) blespam::stop();
@@ -980,6 +1058,7 @@ void abortScan() {
 void passiveSniffStart() {
     if (g_passiveSniff || g_clientActive) return;
     g_stamp++;
+    useAllPromiscuousFilters();
     esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
     esp_wifi_set_promiscuous(true);
     g_passiveSniff = true;
@@ -1000,10 +1079,18 @@ void noteAp(const uint8_t mac[6], const char* ssid, uint8_t channel, int8_t rssi
 }
 
 bool clientScanStart() {
-    if (g_clientActive || g_wifiActive || g_passiveSniff) return false;
+    if (g_clientActive || g_passiveSniff) return false;
+    // A running Wi-Fi scan owns the radio but can be stopped for a client scan.
+    if (g_wifiActive) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        g_wifiActive = false;
+    }
     if (g_packetMon) packetMonStop();
     if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
+    // Promiscuous capture also needs heap buffers; free BLE when it is low.
+    if (ESP.getFreeHeap() < 45000UL) pauseBle();
     const uint32_t now = millis();
     g_stamp++;
     prune(now);
@@ -1013,6 +1100,7 @@ bool clientScanStart() {
     }
     g_clientStart = now;
     g_clientChannel = 1;
+    useAllPromiscuousFilters();
     esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
     esp_wifi_set_promiscuous(true);
     esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
@@ -1033,7 +1121,7 @@ bool clientScanPoll() {
             g_chanRate[i] = (uint16_t)((uint32_t)g_chanFrames[i] * 1000UL / CLIENT_HOP_MS);
         }
         g_clientActive = false;
-        esp_wifi_set_promiscuous(false);
+        if (!g_passiveSniff && !g_monitorActive && !g_packetMon) esp_wifi_set_promiscuous(false);
         removeUnheard(SIG_WIFI_CLIENT, g_stamp);
         g_done++;
         return true;
@@ -1393,6 +1481,29 @@ bool alertAt(int index, AlertInfo& out) {
 
 uint32_t alertSerial() { return g_alertSerial; }
 
+void alertRaise(uint8_t kind, const char* detail) { alertHit(kind, detail); }
+
+void suspendForSdr() {
+    abortScan();
+    if (g_streamMode != 0) stopStreamInternal();
+    if (g_packetMon) packetMonStop();
+    if (g_scan != nullptr) {
+        if (g_scan->isScanning()) g_scan->stop();
+        g_scan = nullptr;
+    }
+    g_packetMon = false;
+    g_monitorActive = false;
+    g_clientActive = false;
+    g_wifiActive = false;
+    g_bleActive = false;
+    esp_wifi_set_promiscuous(false);
+    blephantom::onBleDeinit();
+    BLEDevice::deinit(false);
+    delay(50);
+    WiFi.disconnect();
+    delay(50);
+}
+
 void streamSet(uint8_t mode) {
     if (mode > 2) mode = 0;
     if (mode == g_streamMode) return;
@@ -1404,6 +1515,7 @@ void streamSet(uint8_t mode) {
     g_capHead = g_capTail = 0;
     g_pcapHeaderSent = false;
     if (!g_clientActive && !g_wifiActive && !g_bleActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = 1;
@@ -1422,6 +1534,7 @@ void monitorPoll() {
     if (g_wifiActive || g_bleActive || g_clientActive) return;
     const uint32_t now = millis();
     if (!g_monitorActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = g_pmFilterOn ? g_pmFilterChan : 1;
@@ -1528,6 +1641,7 @@ bool packetMonBegin(bool filtered, const uint8_t* mac, uint8_t channel) {
     packetMonReset();
     g_packetMon = true;
     if (!g_monitorActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = g_pmFilterOn ? g_pmFilterChan : 1;
@@ -1762,6 +1876,7 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     if (out == nullptr || cap == 0) return false;
     out[0] = '\0';
     size_t len = 0;
+    ensureBle();
 
     if (g_gattQ == nullptr) {
         g_gattQ = xQueueCreate(24, sizeof(GattEvt));
@@ -1769,11 +1884,11 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
             appendLine(out, cap, len, "GATT out of memory");
             return false;
         }
-        // The Arduino BLE library already owns the Bluedroid GATT client
-        // callback. Register through its custom hook so its own events keep
-        // working and ours arrive too.
-        BLEDevice::setCustomGattcHandler(gattClientCb);
     }
+    // The Arduino BLE library already owns the Bluedroid GATT client
+    // callback. Register through its custom hook so its own events keep
+    // working and ours arrive too. Do this after every BLE re-init.
+    BLEDevice::setCustomGattcHandler(gattClientCb);
     const FieldSignal* target = find(SIG_BLE, mac);
     if (target != nullptr && target->connectable == 0) {
         appendLine(out, cap, len, "Device is advertising only");
@@ -1803,6 +1918,7 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     }
     if (!registered) {
         appendLine(out, cap, len, "GATT client busy");
+        xQueueReset(g_gattQ);
         return false;
     }
     bool connected = false;
@@ -1880,10 +1996,18 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
             appendLine(out, cap, len, "Disconnected");
             break;
         }
-        if (ev.kind == GEV_DIS_SRVC || ev.kind == GEV_SEARCH_CMPL) {
+        if (ev.kind == GEV_SEARCH_CMPL) {
             discDone = true;
             discStatus = ev.status;
             break;
+        }
+        if (ev.kind == GEV_DIS_SRVC) {
+            if (ev.status == ESP_GATT_OK) {
+                discDone = true;
+                discStatus = ev.status;
+                break;
+            }
+            discStatus = ev.status;
         }
     }
     auto fillServicesFromCache = [&](bool reportError) {
@@ -1922,7 +2046,7 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     // The discovery event can be missing even when the cache has services.
     // Try the cache directly, then cache search events. If there is still no
     // service data, list the raw cached GATT database so the page is not empty.
-    if (linkUp && svcCount == 0) {
+    if (linkUp && svcCount == 0 && !discDone) {
         fillServicesFromCache(false);
         if (svcCount > 0) searchDone = true;
     }
@@ -2100,9 +2224,10 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
         xQueueReset(g_gattQ);
         delay(100);
     }
+    const bool ok = linkUp && searchDone && svcCount > 0;
     if (truncated) appendLine(out, cap, len, "...");
-    appendLine(out, cap, len, "Done");
-    return true;
+    appendLine(out, cap, len, ok ? "Done" : "Failed");
+    return ok;
 }
 
 }  // namespace radio

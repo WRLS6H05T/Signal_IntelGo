@@ -19,7 +19,7 @@
 
 // --- Board identity ---
 constexpr const char* BOARD_NAME = "Attaky Cyber Deck Plus, ESP32-S3";
-constexpr const char* FW_VERSION = "1.3.0";
+constexpr const char* FW_VERSION = "1.4.16";
 constexpr const char* BLE_DEVICE_NAME = "IntelGo-Attaky";
 
 // --- Display ---
@@ -44,7 +44,7 @@ constexpr uint8_t I2C_KB_LEFT = 0x5A;   // Keyboard (optional, not read)
 constexpr uint8_t I2C_KB_RIGHT = 0x5B;
 
 // --- Buttons ---
-constexpr int PIN_BOOT = 38;  // direct GPIO, active low
+constexpr int PIN_BOOT = 38;  // direct GPIO, active low; toggles scan
 
 // --- microSD card (Expand Media I/O, separate SPI bus from the display) ---
 constexpr int PIN_SD_CS = 8;

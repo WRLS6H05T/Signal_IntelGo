@@ -12,8 +12,13 @@ namespace hw {
 
 struct Touch {
     bool tapped = false;
+    bool swiped = false;  // horizontal drag finished on release
     uint16_t x = 0;
     uint16_t y = 0;
+    uint16_t startX = 0;
+    uint16_t startY = 0;
+    int16_t dx = 0;
+    int16_t dy = 0;
 };
 
 struct Buttons {
@@ -26,20 +31,32 @@ struct Buttons {
 /** Starts I2C, touch, keys, Gamepad, RGB LED and battery. Call before ui::begin(). */
 void begin();
 
-/** True while the BOOT button (GPIO 38) is held. */
-bool bootPressed();
-
-/** Returns the combined Core keys, Gamepad and BOOT state. */
+/** Returns the combined Core keys and Gamepad state. */
 Buttons buttons();
 
-/** Returns one fresh tap edge with screen pixel coordinates in the current orientation. */
+/** Returns one fresh tap or swipe with screen pixel coordinates in the current orientation. */
 Touch touch();
+
+/** True while a finger is down; dx/dy give the drag from the press point in UI pixels. */
+bool touchHeld(int16_t& dx, int16_t& dy);
 
 /** Switches the touch mapping between landscape (false) and portrait (true). */
 void setPortrait(bool portrait);
 
+/** Selects the 180 degree flip for the touch mapping. */
+void setFlip(bool flip);
+
+/** Powers the touch controller down (false) or back up (true). */
+void touchPower(bool on);
+
 /** True when the FT6636 touch controller answered at boot. */
 bool touchReady();
+
+/** The Attaky Core has no vibration motor. Always returns false. */
+bool vibrate(bool on);
+
+/** Brightness level 0..100 for the TFT backlight. */
+void panelBacklight(uint8_t pct);
 
 /** Smooth 0..255 channel levels; mapped to the Core RGB LED. */
 void ledRgb(uint8_t r, uint8_t g, uint8_t b);

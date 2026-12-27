@@ -1,10 +1,12 @@
-// Signal IntelGo Field - Freenove ESP32 Display 2.8 (CYD, FNK0103).
+// Signal IntelGo Field - Attaky Cyber Deck Plus (Core: ESP32 1.0).
 //
-// Sweeps Wi-Fi 2.4 GHz and BLE, shows the findings on the touch screen, and
+// Sweeps Wi-Fi 2.4 GHz and BLE, shows the findings on the ST7789 screen, and
 // hands the same transcript to the Android app and the desktop app over USB.
-// Sweeps run without blocking the touch loop, with progress in the header.
+// Touch, Core keys, BOOT and the Gamepad navigate. Sweeps run without blocking
+// the input loop, with progress in the header.
 
 #include <Arduino.h>
+#include <nvs_flash.h>
 #include <esp_attr.h>
 #include <esp_system.h>
 #include <math.h>
@@ -12,11 +14,14 @@
 #include <string.h>
 
 #include "board.h"
+#include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
 #include "hw.h"
 #include "phantom.h"
 #include "radio.h"
+#include "sdr.h"
+#include "speaker.h"
 #include "storage.h"
 #include "ui.h"
 
@@ -50,7 +55,15 @@ uint32_t g_boot = 0;
 uint32_t g_lastPhantomRefresh = 0;
 uint32_t g_lastPmRefresh = 0;
 uint32_t g_lastSpamRefresh = 0;
-bool g_prevBoot = false;
+uint32_t g_lastBlePhantomRefresh = 0;
+uint32_t g_lastSdrRefresh = 0;
+uint32_t g_lastAlertSerial = 0;
+uint32_t g_lastAlertBeep = 0;
+uint32_t g_vibUntil = 0;
+bool g_lastSpotted = false;
+int g_gameDragDir = 0;  // live drag direction while steering GHOAZE
+uint32_t g_lastActivity = 0;
+bool g_sdrUiActive = false;
 
 enum ScanPhase : uint8_t { SCAN_IDLE, SCAN_WIFI, SCAN_CLIENTS, SCAN_BLE };
 ScanPhase g_scanPhase = SCAN_IDLE;
@@ -66,6 +79,8 @@ bool g_pmWant = false;
 uint8_t g_pmType = 0;
 uint8_t g_pmMac[6] = {0};
 uint8_t g_pmChan = 1;
+
+void clampToolSelection();
 
 void clampSelection() {
     const int n = radio::orderCount();
@@ -114,7 +129,10 @@ void moveSelection(int delta) {
     const int before = g_view.sel;
     g_view.sel += delta;
     clampSelection();
-    if (g_view.sel != before) g_dirty = true;
+    if (g_view.sel != before) {
+        g_view.detailPage = 0;
+        g_dirty = true;
+    }
 }
 
 void scrollPage(int direction) {
@@ -135,6 +153,7 @@ void setPortraitMode(bool on) {
     if (ui::portrait() == on) return;
     ui::setPortrait(on);
     hw::setPortrait(on);
+    hw::setFlip(ui::flip());
     clampSelection();
     g_dirty = true;
 }
@@ -222,7 +241,7 @@ void startHuntSweep() {
             return;
         }
     } else if (g_view.huntType == SIG_WIFI_CLIENT) {
-        g_scanEstMs = 800UL;
+        g_scanEstMs = 2100UL;
         if (radio::clientScanStart()) {
             g_scanPhase = SCAN_CLIENTS;
             return;
@@ -254,6 +273,7 @@ void startHunt() {
 }
 
 void syncSelectionTo(uint8_t type, const uint8_t mac[6]) {
+    g_view.detailPage = 0;
     radio::sortFor(g_view.filter);
     for (int i = 0; i < radio::orderCount(); i++) {
         const FieldSignal* s = radio::at(i);
@@ -316,11 +336,12 @@ void sweepNow(bool wifi, bool ble) {
     if (radio::packetMonActive()) radio::packetMonStop();
     if (phantom::active()) phantom::stop();
     if (blespam::isRunning()) blespam::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (radio::streamMode() != 0) radio::streamSet(0);
     g_view.scanning = true;
     g_view.scanProgress = 0;
     g_scanStartMs = millis();
-    g_scanEstMs = (wifi ? 2600UL : 0UL) + (ble ? 5000UL : 0UL);
+    g_scanEstMs = (wifi ? 3700UL : 0UL) + (ble ? 5000UL : 0UL);
     hw::led(4);
     g_dirty = true;
     g_scanClientsAfter = wifi;
@@ -375,10 +396,55 @@ void pollScan() {
     }
 }
 
+void stopRadioUsers() {
+    cancelSweep();
+    if (radio::packetMonActive()) radio::packetMonStop();
+    if (phantom::active()) phantom::stop();
+    if (blespam::isRunning()) blespam::stop();
+    if (blephantom::isRunning()) blephantom::stop();
+    if (radio::streamMode() != 0) radio::streamSet(0);
+    g_pmWant = false;
+    g_enumPending = false;
+}
+
+void enterSettings() {
+    g_view.screen = UI_SETTINGS;
+    g_dirty = true;
+}
+
+void serviceSdr() {
+    if (!sdr::requested()) return;
+    const bool onSdrPage = (g_view.screen == UI_SDR && g_sdrUiActive);
+    // Free every radio user before the raw receiver takes the PHY and SRAM.
+    stopRadioUsers();
+    sdr::stopMonitor();
+    if (!onSdrPage) radio::suspendForSdr();
+    hw::led(4);
+    sdr::run();
+    console::resetInput();
+    g_lastSweep = millis();
+    if (g_view.screen == UI_SDR) {
+        // Stay on the local SDR page with BLE off and no sensor scans; the
+        // next capture reopens Wi-Fi only as an idle PHY carrier.
+        g_sdrUiActive = true;
+        sdr::stopMonitor();
+        g_view.sdrListen = false;
+        g_view.sdrAudioBad = false;
+        hw::led(4);
+    } else {
+        // The SDR host is gone: bring the sensor radio and console back.
+        radio::begin();
+        g_sdrUiActive = false;
+        hw::led(1);
+    }
+    g_dirty = true;
+}
+
 void toggleScan() {
     if (g_view.scanOn) {
         g_view.scanOn = false;
         cancelSweep();
+        g_lastActivity = millis();
         g_dirty = true;
         return;
     }
@@ -391,16 +457,18 @@ void toggleScan() {
 }
 
 void startClientScan() {
-    const FieldSignal* s = radio::at(g_view.sel);
-    if (s == nullptr || s->type != SIG_WIFI) return;
+    // Stop every radio user first so the client scan always gets the PHY.
     if (g_scanPhase != SCAN_IDLE) cancelSweep();
+    radio::abortScan();
+    g_scanPhase = SCAN_IDLE;
     if (radio::packetMonActive()) radio::packetMonStop();
     if (phantom::active()) phantom::stop();
     if (blespam::isRunning()) blespam::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (radio::streamMode() != 0) radio::streamSet(0);
     g_view.scanProgress = 0;
     g_scanStartMs = millis();
-    g_scanEstMs = 900UL;
+    g_scanEstMs = 2100UL;
     g_scanBleAfter = false;
     g_scanClientsAfter = false;
     g_view.scanning = true;
@@ -411,6 +479,7 @@ void startClientScan() {
     } else {
         g_view.scanning = false;
         g_view.scanProgress = 0;
+        strncpy(g_view.notice, "client scan busy", sizeof g_view.notice - 1);
     }
 }
 
@@ -421,8 +490,23 @@ void tapFilter(int index) {
     refreshFilter();
 }
 
+bool openWeakAp(const FieldSignal* s) {
+    if (s == nullptr || s->type != SIG_WIFI) return false;
+    return s->auth == 0 || s->auth == 1 || s->akm == 5;
+}
+
+bool twinAp(const FieldSignal* s) {
+    if (s == nullptr || s->type != SIG_WIFI || s->name[0] == '\0') return false;
+    for (int i = 0; i < radio::tableCount(); i++) {
+        const FieldSignal* o = radio::tableAt(i);
+        if (o == nullptr || o == s || o->type != SIG_WIFI || o->name[0] == '\0') continue;
+        if (memcmp(o->mac, s->mac, 6) != 0 && strcmp(o->name, s->name) == 0) return true;
+    }
+    return false;
+}
+
 int auxItemCount(int screen) {
-    if (screen == UI_TOOLS) return 10;
+    if (screen == UI_TOOLS) return 19;
     if (screen == UI_ALERTS) return radio::alertCount();
     int n = 0;
     for (int i = 0; i < radio::tableCount(); i++) {
@@ -431,6 +515,11 @@ int auxItemCount(int screen) {
         if (screen == UI_PROBES && s->type == SIG_WIFI_CLIENT && s->probes > 0) n++;
         else if (screen == UI_WPS && s->type == SIG_WIFI && (s->wps & 1)) n++;
         else if (screen == UI_SECURITY && s->type == SIG_WIFI) n++;
+        else if (screen == UI_BLEWATCH && s->type == SIG_BLE) n++;
+        else if (screen == UI_HIDDEN && s->type == SIG_WIFI && s->name[0] == '\0') n++;
+        else if (screen == UI_CLIENTS && s->type == SIG_WIFI_CLIENT) n++;
+        else if (screen == UI_OPENAPS && s->type == SIG_WIFI && openWeakAp(s)) n++;
+        else if (screen == UI_TWINS && s->type == SIG_WIFI && twinAp(s)) n++;
     }
     return n;
 }
@@ -438,7 +527,8 @@ int auxItemCount(int screen) {
 void clampToolTop() {
     if (g_view.screen == UI_CHANNELS || g_view.screen == UI_PHANTOM) return;
     const int count = auxItemCount(g_view.screen);
-    const int rows = ui::visibleRows();
+    const int rows = (g_view.screen == UI_TOOLS) ? ui::toolsVisibleRows()
+                     : (g_view.screen == UI_ALERTS ? ui::alertRows() : ui::visibleRows());
     const int maxTop = count > rows ? count - rows : 0;
     if (g_view.toolTop > maxTop) g_view.toolTop = maxTop;
     if (g_view.toolTop < 0) g_view.toolTop = 0;
@@ -447,7 +537,75 @@ void clampToolTop() {
 void openToolScreen(UiScreen screen) {
     g_view.screen = screen;
     g_view.toolTop = 0;
+    if (screen == UI_TOOLS) g_view.toolSel = 0;
+    if (screen == UI_SPAM) g_view.spamSel = 0;
     clampToolTop();
+    g_dirty = true;
+}
+
+void leaveSdrUi() {
+    sdr::stopMonitor();
+    if (g_sdrUiActive || g_view.screen == UI_SDR) radio::begin();
+    console::resetInput();
+    g_sdrUiActive = false;
+    g_view.sdrListen = false;
+    g_view.sdrAudioBad = false;
+    g_lastSweep = millis();
+    hw::led(1);
+    g_dirty = true;
+}
+
+void enterSdrTool() {
+    stopRadioUsers();
+    sdr::stopMonitor();
+    radio::suspendForSdr();  // deinit BLE and stop Wi-Fi before raw capture
+    g_sdrUiActive = true;
+    g_view.sdrListen = false;
+    g_view.sdrAudioBad = false;
+    g_view.sdrHold = false;
+    hw::led(4);
+    openToolScreen(UI_SDR);
+    g_lastSdrRefresh = 0;
+}
+
+void setSdrFreq(int mhz) {
+    if (mhz < ui::SDR_FREQ_MIN) mhz = ui::SDR_FREQ_MIN;
+    if (mhz > ui::SDR_FREQ_MAX) mhz = ui::SDR_FREQ_MAX;
+    if ((uint16_t)mhz == g_view.sdrFreqMhz) return;
+    g_view.sdrFreqMhz = (uint16_t)mhz;
+    g_lastSdrRefresh = 0;
+    g_dirty = true;
+}
+
+void setSdrFreqDelta(int delta) { setSdrFreq((int)g_view.sdrFreqMhz + delta); }
+
+void toggleSdrHold() {
+    g_view.sdrHold = !g_view.sdrHold;
+    if (!g_view.sdrHold) g_lastSdrRefresh = 0;
+    g_dirty = true;
+}
+
+void cycleSdrZoom() {
+    g_view.sdrZoom = (uint8_t)((g_view.sdrZoom + 1) % ui::SDR_ZOOM_COUNT);
+    g_dirty = true;
+}
+
+void toggleSdrListen() {
+    if (g_view.sdrListen) {
+        g_view.sdrListen = false;
+        g_view.sdrAudioBad = false;
+        sdr::audioEnable(false);
+    } else {
+        // PWR is the SDR audio key: if sound was set to 0, turn it back on.
+        if (ui::soundPct() == 0) ui::setSoundPct(70);
+        if (sdr::audioEnable(true)) {
+            g_view.sdrListen = true;
+            g_view.sdrAudioBad = false;
+        } else {
+            g_view.sdrListen = false;
+            g_view.sdrAudioBad = true;
+        }
+    }
     g_dirty = true;
 }
 
@@ -457,6 +615,7 @@ void startPacketMon() {
         return;
     }
     if (phantom::active()) phantom::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (radio::streamMode() != 0) radio::streamSet(0);
     g_pmWant = false;
     if (g_pmFiltered) radio::packetMonStartFiltered(g_pmMac, g_pmChan);
@@ -472,12 +631,83 @@ void startSpam(blespam::Mode m) {
         return;
     }
     if (phantom::active()) phantom::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (radio::streamMode() != 0) radio::streamSet(0);
     if (radio::packetMonActive()) radio::packetMonStop();
     blespam::start(m);
     g_view.notice[0] = '\0';
     g_dirty = true;
 }
+
+void startBlePhantom() {
+    if (g_scanPhase != SCAN_IDLE) {
+        strncpy(g_view.notice, "wait for scan", sizeof g_view.notice - 1);
+        g_dirty = true;
+        return;
+    }
+    stopRadioUsers();
+    if (!blephantom::start()) {
+        strncpy(g_view.notice, "ble phantom failed", sizeof g_view.notice - 1);
+    } else {
+        g_view.notice[0] = '\0';
+    }
+    g_dirty = true;
+}
+
+void detailHunt() { startHunt(); }
+
+void detailMonOrEnum() {
+    const FieldSignal* s = radio::at(g_view.sel);
+    if (s != nullptr && s->type != SIG_BLE) {
+        g_pmFiltered = true;
+        g_pmType = s->type;
+        memcpy(g_pmMac, s->mac, 6);
+        g_pmChan = (s->channel >= 1 && s->channel <= 13) ? s->channel : 1;
+        g_pmReturn = UI_DETAIL;
+        openToolScreen(UI_PACKETMON);
+        startPacketMon();
+    } else {
+        requestEnum();
+    }
+}
+
+void detailScanClients() {
+    startClientScan();
+    openToolScreen(UI_CLIENTS);
+}
+
+void togglePhantom() {
+    if (phantom::active()) {
+        phantom::stop();
+    } else if (g_scanPhase == SCAN_IDLE) {
+        if (blespam::isRunning()) blespam::stop();
+        if (radio::streamMode() != 0) radio::streamSet(0);
+        if (!phantom::start()) {
+            strncpy(g_view.notice, "phantom start failed", sizeof g_view.notice - 1);
+        }
+    } else {
+        strncpy(g_view.notice, "wait for scan", sizeof g_view.notice - 1);
+    }
+    g_dirty = true;
+}
+
+void togglePacketMon() {
+    if (radio::packetMonActive()) {
+        g_pmWant = false;
+        radio::packetMonStop();
+    } else {
+        startPacketMon();
+    }
+    g_dirty = true;
+}
+
+void toggleBlePhantom() {
+    if (blephantom::isRunning()) blephantom::stop();
+    else startBlePhantom();
+    g_dirty = true;
+}
+
+void startGhostMaze();
 
 void tapFooter(int slot) {
     if (slot < 0 || slot >= ui::footerCount()) return;
@@ -488,26 +718,15 @@ void tapFooter(int slot) {
             g_view.enumBusy = false;
             syncSelectionTo(g_view.enumType, g_view.enumMac);
             g_view.screen = UI_DETAIL;
-            hw::led(1);
-            g_dirty = true;
-        } else if (slot == 1) {
-            if (!g_view.enumBusy && g_view.enumPage > 0) {
-                g_view.enumPage--;
-                g_dirty = true;
-            }
-        } else if (slot == 2) {
-            if (!g_view.enumBusy && g_view.enumPage + 1 < ui::enumPages(g_view.enumText)) {
-                g_view.enumPage++;
-                g_dirty = true;
-            }
         } else {
             g_enumPending = false;
             g_view.enumBusy = false;
             syncSelectionTo(g_view.enumType, g_view.enumMac);
             g_view.screen = UI_LIST;
-            hw::led(1);
-            g_dirty = true;
+            refreshFilter();
         }
+        hw::led(1);
+        g_dirty = true;
         return;
     }
 
@@ -518,11 +737,6 @@ void tapFooter(int slot) {
             hw::led(1);
             g_dirty = true;
         } else if (slot == 1) {
-            syncSelectionToHunt();
-            g_view.screen = UI_LIST;
-            hw::led(1);
-            g_dirty = true;
-        } else if (slot == 2) {
             const FieldSignal* s = radio::findSignal(g_view.huntType, g_view.huntMac);
             g_view.huntPeak = s != nullptr ? s->rssi : -127;
             g_view.huntPrev = g_view.huntPeak;
@@ -536,44 +750,23 @@ void tapFooter(int slot) {
 
     if (g_view.screen == UI_DETAIL) {
         if (slot == 0) {
-            moveSelection(-1);
-        } else if (slot == 1) {
-            moveSelection(+1);
-        } else if (slot == 2) {
             g_view.screen = UI_LIST;
             refreshFilter();
-        } else if (slot == 3) {
-            startHunt();
-        } else if (slot == 4) {
-            const FieldSignal* s = radio::at(g_view.sel);
-            if (s != nullptr && s->type != SIG_BLE) {
-                g_pmFiltered = true;
-                g_pmType = s->type;
-                memcpy(g_pmMac, s->mac, 6);
-                g_pmChan = (s->channel >= 1 && s->channel <= 13) ? s->channel : 1;
-                g_pmReturn = UI_DETAIL;
-                openToolScreen(UI_PACKETMON);
-                startPacketMon();
-            } else {
-                requestEnum();
-            }
+        } else {
+            g_view.notice[0] = '\0';
+            g_toolsReturn = UI_DETAIL;
+            openToolScreen(UI_TOOLS);
         }
         return;
     }
 
     if (g_view.screen == UI_STATUS) {
         if (slot == 0) {
-            toggleScan();
-        } else if (slot == 1) {
-            g_view.screen = UI_SETTINGS;
-            g_dirty = true;
-        } else if (slot == 2) {
+            enterSettings();
+        } else {
             g_view.notice[0] = '\0';
             g_toolsReturn = UI_STATUS;
             openToolScreen(UI_TOOLS);
-        } else {
-            g_view.screen = UI_LIST;
-            refreshFilter();
         }
         return;
     }
@@ -582,12 +775,28 @@ void tapFooter(int slot) {
         if (slot == 0) {
             g_view.screen = g_toolsReturn;
             g_dirty = true;
-        } else if (slot == 1) {
-            g_view.toolTop -= ui::visibleRows();
-            clampToolTop();
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_CALC) {
+        if (slot == 0) {
+            g_view.screen = UI_TOOLS;
             g_dirty = true;
-        } else if (slot == 2) {
-            g_view.toolTop += ui::visibleRows();
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_GHOSTMAZE) {
+        if (slot == 0) {
+            g_view.screen = UI_TOOLS;
+            g_view.toolTop = 19;
             clampToolTop();
             g_dirty = true;
         } else {
@@ -598,9 +807,9 @@ void tapFooter(int slot) {
     }
 
     if (g_view.screen == UI_PACKETMON) {
+        g_pmWant = false;
+        radio::packetMonStop();
         if (slot == 0) {
-            g_pmWant = false;
-            radio::packetMonStop();
             if (g_pmReturn == UI_DETAIL) {
                 syncSelectionTo(g_pmType, g_pmMac);
                 g_view.screen = UI_DETAIL;
@@ -608,24 +817,11 @@ void tapFooter(int slot) {
                 g_view.screen = UI_TOOLS;
                 g_view.toolTop = 0;
             }
-            g_dirty = true;
-        } else if (slot == 1) {
-            if (radio::packetMonActive()) {
-                g_pmWant = false;
-                radio::packetMonStop();
-            } else {
-                startPacketMon();
-            }
-            g_dirty = true;
-        } else if (slot == 2) {
-            radio::packetMonReset();
-            g_dirty = true;
         } else {
-            g_pmWant = false;
-            radio::packetMonStop();
             g_view.screen = UI_LIST;
             refreshFilter();
         }
+        g_dirty = true;
         return;
     }
 
@@ -634,11 +830,6 @@ void tapFooter(int slot) {
             g_view.screen = UI_TOOLS;
             g_view.toolTop = 0;
             g_dirty = true;
-        } else if (slot == 1) {
-            toggleScan();
-        } else if (slot == 2) {
-            g_view.screen = UI_STATUS;
-            g_dirty = true;
         } else {
             g_view.screen = UI_LIST;
             refreshFilter();
@@ -646,19 +837,26 @@ void tapFooter(int slot) {
         return;
     }
 
+    if (g_view.screen == UI_TERMEDIT) {
+        ui::termEditSave();
+        if (slot == 0) {
+            g_view.screen = UI_SETTINGS;
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        g_dirty = true;
+        return;
+    }
+
     if (g_view.screen == UI_PROBES || g_view.screen == UI_WPS ||
-        g_view.screen == UI_SECURITY || g_view.screen == UI_ALERTS) {
+        g_view.screen == UI_SECURITY || g_view.screen == UI_ALERTS ||
+        g_view.screen == UI_BLEWATCH || g_view.screen == UI_HIDDEN ||
+        g_view.screen == UI_CLIENTS || g_view.screen == UI_OPENAPS ||
+        g_view.screen == UI_TWINS) {
         if (slot == 0) {
             g_view.screen = UI_TOOLS;
             g_view.toolTop = 0;
-            g_dirty = true;
-        } else if (slot == 1) {
-            g_view.toolTop -= ui::visibleRows();
-            clampToolTop();
-            g_dirty = true;
-        } else if (slot == 2) {
-            g_view.toolTop += ui::visibleRows();
-            clampToolTop();
             g_dirty = true;
         } else {
             g_view.screen = UI_LIST;
@@ -672,22 +870,6 @@ void tapFooter(int slot) {
             g_view.screen = UI_TOOLS;
             g_view.toolTop = 0;
             g_dirty = true;
-        } else if (slot == 1) {
-            if (phantom::active()) {
-                phantom::stop();
-            } else if (g_scanPhase == SCAN_IDLE) {
-                if (blespam::isRunning()) blespam::stop();
-                if (radio::streamMode() != 0) radio::streamSet(0);
-                if (!phantom::start()) {
-                    strncpy(g_view.notice, "phantom start failed", sizeof g_view.notice - 1);
-                }
-            } else {
-                strncpy(g_view.notice, "wait for scan", sizeof g_view.notice - 1);
-            }
-            g_dirty = true;
-        } else if (slot == 2) {
-            storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
-            g_dirty = true;
         } else {
             g_view.screen = UI_LIST;
             refreshFilter();
@@ -700,14 +882,33 @@ void tapFooter(int slot) {
             g_view.screen = UI_TOOLS;
             g_view.toolTop = 0;
             g_dirty = true;
-        } else if (slot == 1) {
-            blespam::stop();
-            g_dirty = true;
-        } else if (slot == 2) {
-            startSpam(blespam::RANDOM);
         } else {
             g_view.screen = UI_LIST;
             refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_BLEPHANTOM) {
+        if (slot == 0) {
+            g_view.screen = UI_TOOLS;
+            g_view.toolTop = g_view.toolSel;
+            clampToolTop();
+            g_dirty = true;
+        } else {
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_SDR) {
+        if (slot == 0) {
+            g_view.screen = UI_LIST;
+            leaveSdrUi();
+            refreshFilter();
+        } else {
+            cycleSdrZoom();
         }
         return;
     }
@@ -715,57 +916,680 @@ void tapFooter(int slot) {
     if (g_view.screen == UI_SETTINGS) {
         if (slot == 0) {
             toggleScan();
-        } else if (slot == 1) {
+        } else {
             g_view.screen = UI_LIST;
             refreshFilter();
-        } else if (slot == 2) {
-            g_view.screen = UI_STATUS;
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_PREFS) {
+        if (slot == 0) {
+            g_view.screen = UI_SETTINGS;
             g_dirty = true;
         } else {
-            setPortraitMode(!ui::portrait());
+            g_view.screen = UI_LIST;
+            refreshFilter();
+        }
+        return;
+    }
+
+    if (g_view.screen == UI_GAMES) {
+        if (slot == 0) {
+            startGhostMaze();
+        } else {
+            g_view.screen = UI_TOOLS;
+            g_dirty = true;
         }
         return;
     }
 
     if (slot == 0) {
         toggleScan();
-    } else if (slot == 1) {
-        scrollPage(-1);
-    } else if (slot == 2) {
-        scrollPage(+1);
     } else {
-        g_view.screen = UI_SETTINGS;
+        enterSettings();
+    }
+}
+
+void cycleFilter(int delta) {
+    int next = (g_view.filter + delta) % ui::CHIP_COUNT;
+    if (next < 0) next += ui::CHIP_COUNT;
+    g_view.filter = next;
+    refreshFilter();
+}
+
+void clampToolSelection() {
+    const int count = auxItemCount(UI_TOOLS);
+    if (g_view.toolSel < 0) g_view.toolSel = 0;
+    if (g_view.toolSel >= count) g_view.toolSel = count - 1;
+    const int rows = ui::toolsVisibleRows();
+    if (g_view.toolSel < g_view.toolTop) g_view.toolTop = g_view.toolSel;
+    if (g_view.toolSel >= g_view.toolTop + rows) g_view.toolTop = g_view.toolSel - rows + 1;
+    clampToolTop();
+    g_dirty = true;
+}
+
+void pageToolSelection(int direction) {
+    const int rows = ui::toolsVisibleRows();
+    const int count = auxItemCount(UI_TOOLS);
+    g_view.toolTop += direction * rows;
+    clampToolTop();
+    if (g_view.toolSel < g_view.toolTop) g_view.toolSel = g_view.toolTop;
+    if (g_view.toolSel >= g_view.toolTop + rows) g_view.toolSel = g_view.toolTop + rows - 1;
+    if (g_view.toolSel >= count) g_view.toolSel = count - 1;
+    if (g_view.toolSel < 0) g_view.toolSel = 0;
+    g_dirty = true;
+}
+
+void startGhostMaze() {
+    // Free the radio so the maze runs with low power use.
+    stopRadioUsers();
+    g_view.scanOn = false;
+    openToolScreen(UI_GHOSTMAZE);
+    ui::gameStart();
+    g_dirty = true;
+}
+
+void activateTool(int idx) {
+    switch (idx) {
+        case 0: enterSdrTool(); break;
+        case 1: openToolScreen(UI_PHANTOM); break;
+        case 2: openToolScreen(UI_CALC); break;
+        case 3: openToolScreen(UI_CHANNELS); break;
+        case 4: openToolScreen(UI_PROBES); break;
+        case 5: openToolScreen(UI_WPS); break;
+        case 6: openToolScreen(UI_SECURITY); break;
+        case 7: openToolScreen(UI_ALERTS); break;
+        case 8:
+            storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
+            g_dirty = true;
+            break;
+        case 9:
+            if (radio::streamMode() == 0) {
+                if (phantom::active()) phantom::stop();
+                radio::streamSet(1);
+                strncpy(g_view.notice, "PCAP ON USB", sizeof g_view.notice - 1);
+            } else {
+                radio::streamSet(0);
+                g_view.notice[0] = '\0';
+            }
+            g_dirty = true;
+            break;
+        case 10:
+            g_pmFiltered = false;
+            g_pmReturn = UI_TOOLS;
+            openToolScreen(UI_PACKETMON);
+            startPacketMon();
+            break;
+        case 11:
+            openToolScreen(UI_SPAM);
+            break;
+        case 12:
+            openToolScreen(UI_BLEWATCH);
+            break;
+        case 13:
+            openToolScreen(UI_HIDDEN);
+            break;
+        case 14:
+            openToolScreen(UI_CLIENTS);
+            startClientScan();
+            break;
+        case 15:
+            openToolScreen(UI_OPENAPS);
+            break;
+        case 16:
+            openToolScreen(UI_TWINS);
+            break;
+        case 17:
+            openToolScreen(UI_BLEPHANTOM);
+            startBlePhantom();
+            break;
+        case 18:
+            openToolScreen(UI_GAMES);
+            break;
+        default: break;
+    }
+}
+
+void pressBack() {
+    switch (g_view.screen) {
+        case UI_LIST:
+            enterSettings();
+            break;
+        case UI_DETAIL:
+            g_view.screen = UI_LIST;
+            refreshFilter();
+            break;
+        case UI_STATUS:
+            g_view.screen = UI_LIST;
+            refreshFilter();
+            break;
+        case UI_SETTINGS:
+            g_view.screen = UI_LIST;
+            refreshFilter();
+            break;
+        case UI_PREFS:
+            g_view.screen = UI_SETTINGS;
+            g_dirty = true;
+            break;
+        case UI_GAMES:
+            g_view.screen = UI_TOOLS;
+            g_dirty = true;
+            break;
+        case UI_CALC:
+            g_view.screen = UI_TOOLS;
+            g_dirty = true;
+            break;
+        case UI_ENUM:
+            if (!g_view.enumBusy && g_view.enumPage > 0) {
+                g_view.enumPage--;
+                g_dirty = true;
+            } else {
+                syncSelectionTo(g_view.enumType, g_view.enumMac);
+                g_view.screen = UI_DETAIL;
+                hw::led(1);
+                g_dirty = true;
+            }
+            break;
+        case UI_HUNT:
+            syncSelectionToHunt();
+            g_view.screen = UI_LIST;
+            refreshFilter();
+            hw::led(1);
+            break;
+        default:
+            tapFooter(0);
+            break;
+    }
+}
+
+// Core keys and the Gamepad navigate without a screen tap:
+//   D-pad          move / change filter
+//   A / SELECT     open or confirm the primary action
+//   X / Core L1    context action (filter, ENUM/MON, tools, spam stop)
+//   B / Core R2    back (LIST -> SETTINGS, other pages -> previous)
+//   PWR            toggle scan on/off (also wakes and starts a scan)
+//   Gamepad L1/L2  previous page    Gamepad R1/R2  next page (R1 also sweeps)
+void handleButtons() {
+    const hw::Buttons b = hw::buttons();
+    static hw::Buttons prev;
+    const bool up = b.up && !prev.up;
+    const bool down = b.down && !prev.down;
+    const bool left = b.left && !prev.left;
+    const bool right = b.right && !prev.right;
+    const bool ok = b.ok && !prev.ok;
+    const bool back = b.back && !prev.back;
+    const bool act = b.act && !prev.act;
+    const bool scan = b.scan && !prev.scan;
+    const bool prevB = b.prev && !prev.prev;
+    const bool nextB = b.next && !prev.next;
+    prev = b;
+    const bool any = up || down || left || right || ok || back || act || scan || prevB || nextB;
+    if (any || b.held) g_lastActivity = millis();
+    if (!any) return;
+    if (g_view.enumBusy) return;
+    if (scan) {
+        if (g_view.screen == UI_GHOSTMAZE) {
+            // BOOT leaves the game to the tools list.
+            g_view.screen = UI_TOOLS;
+            g_view.toolTop = 19;
+            clampToolTop();
+            g_dirty = true;
+        } else if (g_view.screen == UI_SDR) {
+            toggleSdrHold();
+        } else {
+            toggleScan();
+        }
+        return;
+    }
+    if (back) {
+        pressBack();
+        return;
+    }
+
+    switch (g_view.screen) {
+        case UI_LIST:
+            if (up) moveSelection(-1);
+            else if (down) moveSelection(+1);
+            else if (left) cycleFilter(-1);
+            else if (right) cycleFilter(+1);
+            else if (prevB) scrollPage(-1);
+            else if (nextB) scrollPage(+1);
+            else if (act) {
+                cycleFilter(+1);
+            }
+            break;
+        case UI_DETAIL:
+            if (up || left || prevB) moveSelection(-1);
+            else if (down || right || nextB) moveSelection(+1);
+            else if (ok) detailHunt();
+            else if (act) detailMonOrEnum();
+            break;
+        case UI_STATUS:
+            if (left) cycleFilter(-1);
+            else if (right) cycleFilter(+1);
+            else if (ok) sweepNow(true, true);
+            else if (act) {
+                g_view.notice[0] = '\0';
+                g_toolsReturn = UI_STATUS;
+                openToolScreen(UI_TOOLS);
+            }
+            break;
+        case UI_SETTINGS:
+            if (ok || act) {
+                g_view.screen = UI_PREFS;
+                g_dirty = true;
+            }
+            break;
+        case UI_PREFS:
+            if (left || up) {
+                ui::setTheme((ui::theme() + ui::THEME_COUNT - 1) % ui::THEME_COUNT);
+                g_dirty = true;
+            } else if (right || down) {
+                ui::setTheme((ui::theme() + 1) % ui::THEME_COUNT);
+                g_dirty = true;
+            } else if (ok || act) {
+                g_view.screen = UI_SETTINGS;
+                g_dirty = true;
+            }
+            break;
+        case UI_GAMES:
+            if (ok || act) startGhostMaze();
+            break;
+        case UI_CALC:
+            if (ok) {
+                ui::calcPress("=");
+                g_dirty = true;
+            } else if (act) {
+                ui::calcPress("C");
+                g_dirty = true;
+            }
+            break;
+        case UI_GHOSTMAZE:
+            if (up) ui::gameInput(0, -1);
+            else if (down) ui::gameInput(0, 1);
+            else if (left) ui::gameInput(-1, 0);
+            else if (right) ui::gameInput(1, 0);
+            g_dirty = true;
+            break;
+        case UI_TOOLS:
+            if (up) {
+                g_view.toolSel--;
+                clampToolSelection();
+            } else if (down) {
+                g_view.toolSel++;
+                clampToolSelection();
+            } else if (left || prevB) {
+                pageToolSelection(-1);
+            } else if (right || nextB) {
+                pageToolSelection(+1);
+            } else if (act) {
+                activateTool(g_view.toolSel);
+            }
+            break;
+        case UI_SPAM:
+            if (up) {
+                if (g_view.spamSel > 0) {
+                    g_view.spamSel--;
+                    g_dirty = true;
+                }
+            } else if (down) {
+                if (g_view.spamSel < 4) {
+                    g_view.spamSel++;
+                    g_dirty = true;
+                }
+            } else if (act) {
+                blespam::stop();
+                g_dirty = true;
+            }
+            break;
+        case UI_BLEPHANTOM:
+            if (ok) toggleBlePhantom();
+            else if (act) {
+                blephantom::runScript();
+                g_dirty = true;
+            }
+            break;
+        case UI_PHANTOM:
+            if (ok) togglePhantom();
+            else if (act || left) {
+                phantom::cycleSsid();
+                g_dirty = true;
+            } else if (right) {
+                phantom::cycleBssid();
+                g_dirty = true;
+            } else if (up || down) {
+                phantom::cycleTitle();
+                g_dirty = true;
+            } else if (prevB || nextB) {
+                phantom::cycleBssid();
+                g_dirty = true;
+            }
+            break;
+        case UI_PACKETMON:
+            if (ok) togglePacketMon();
+            else if (act) {
+                radio::packetMonReset();
+                g_dirty = true;
+            }
+            break;
+        case UI_SDR:
+            // Core SELECT/ENTER toggles HOLD (the on-screen row is removed).
+            // Up/down and left/right both step the tuned frequency by 1 MHz.
+            if (ok) toggleSdrHold();
+            else if (up) setSdrFreqDelta(+1);
+            else if (down) setSdrFreqDelta(-1);
+            else if (left) setSdrFreqDelta(-1);
+            else if (right) setSdrFreqDelta(+1);
+            else if (prevB || nextB) cycleSdrZoom();
+            else if (act) toggleSdrHold();
+            break;
+        case UI_ENUM: {
+            const int pages = ui::enumPages(g_view.enumText);
+            if (up || left || prevB) {
+                if (!g_view.enumBusy && g_view.enumPage > 0) {
+                    g_view.enumPage--;
+                    g_dirty = true;
+                }
+            } else if (down || right || nextB) {
+                if (!g_view.enumBusy && g_view.enumPage + 1 < pages) {
+                    g_view.enumPage++;
+                    g_dirty = true;
+                }
+            } else if (ok) tapFooter(0);
+            else if (act) tapFooter(1);
+            break;
+        }
+        case UI_HUNT:
+            if (ok) tapFooter(0);
+            else if (act) tapFooter(1);
+            break;
+        case UI_CHANNELS:
+            if (ok || act) toggleScan();
+            break;
+        case UI_TERMEDIT:
+            if (left || up) {
+                if (g_view.termPos > 0) g_view.termPos--;
+                g_dirty = true;
+            } else if (right || down) {
+                if (g_view.termPos + 1 < ui::TERM_TEXT_MAX) g_view.termPos++;
+                g_dirty = true;
+            } else if (ok) {
+                tapFooter(0);
+            } else if (act) {
+                ui::termEditCycle(g_view.termPos, +1);
+                g_dirty = true;
+            }
+            break;
+        default:
+            if (up) {
+                g_view.toolTop--;
+                clampToolTop();
+                g_dirty = true;
+            } else if (down) {
+                g_view.toolTop++;
+                clampToolTop();
+                g_dirty = true;
+            } else if (left || prevB) {
+                g_view.toolTop -= (g_view.screen == UI_ALERTS ? ui::alertRows() : ui::visibleRows());
+                clampToolTop();
+                g_dirty = true;
+            } else if (right || nextB) {
+                g_view.toolTop += (g_view.screen == UI_ALERTS ? ui::alertRows() : ui::visibleRows());
+                clampToolTop();
+                g_dirty = true;
+            }
+            break;
+    }
+}
+
+bool isAuxListScreen(int screen) {
+    return screen == UI_PROBES || screen == UI_WPS || screen == UI_SECURITY ||
+           screen == UI_ALERTS || screen == UI_BLEWATCH || screen == UI_HIDDEN ||
+           screen == UI_CLIENTS || screen == UI_OPENAPS || screen == UI_TWINS;
+}
+
+void swipePage(int dir) {
+    if (g_view.screen == UI_LIST) {
+        scrollPage(dir);
+        return;
+    }
+    if (g_view.screen == UI_DETAIL) {
+        g_view.detailPage = g_view.detailPage ? 0 : 1;
+        g_dirty = true;
+        return;
+    }
+    if (g_view.screen == UI_ENUM) {
+        if (!g_view.enumBusy) {
+            const int np = g_view.enumPage + dir;
+            if (np >= 0 && np < ui::enumPages(g_view.enumText)) {
+                g_view.enumPage = np;
+                g_dirty = true;
+            }
+        }
+        return;
+    }
+    if (g_view.screen == UI_TOOLS) {
+        g_view.toolTop += dir * ui::toolsVisibleRows();
+        clampToolTop();
+        g_dirty = true;
+    } else if (isAuxListScreen(g_view.screen)) {
+        g_view.toolTop += dir * (g_view.screen == UI_ALERTS ? ui::alertRows() : ui::visibleRows());
+        clampToolTop();
         g_dirty = true;
     }
 }
 
 void handleTouch(const hw::Touch& t) {
+    if (!t.tapped && !t.swiped) return;
+    g_lastActivity = millis();
+    if (g_view.screen == UI_GHOSTMAZE) {
+        const int adx = t.dx < 0 ? -t.dx : t.dx;
+        const int ady = t.dy < 0 ? -t.dy : t.dy;
+        // A short drag also steers, so the player does not need a long swipe.
+        if (t.swiped || adx >= 10 || ady >= 10) ui::gameInput(t.dx, t.dy);
+        else ui::gameTap(t.x, t.y);
+        g_dirty = true;
+        return;
+    }
+    if (g_view.screen == UI_PREFS && t.swiped && ui::themeBoxAt(t.startX, t.startY)) {
+        const int delta = t.dx < 0 ? 1 : -1;
+        ui::setTheme((ui::theme() + delta + ui::THEME_COUNT) % ui::THEME_COUNT);
+        g_dirty = true;
+        return;
+    }
+    if (t.swiped && g_view.screen == UI_SDR) {
+        // Swipe up/down tunes 1 MHz; swipe left/right changes the MHz span.
+        const int adx = t.dx < 0 ? -t.dx : t.dx;
+        const int ady = t.dy < 0 ? -t.dy : t.dy;
+        if (ady >= adx) {
+            setSdrFreqDelta(t.dy < 0 ? +1 : -1);
+        } else if (t.dx < 0) {
+            cycleSdrZoom();
+        } else {
+            g_view.sdrZoom = (uint8_t)((g_view.sdrZoom + ui::SDR_ZOOM_COUNT - 1) % ui::SDR_ZOOM_COUNT);
+            g_dirty = true;
+        }
+        return;
+    }
+    if (t.swiped && g_view.screen == UI_CALC) {
+        // A thumb roll on a key: use the point where the finger went down.
+        const char* key = ui::calcKeyAt(t.startX, t.startY);
+        if (key != nullptr) {
+            ui::calcPress(key);
+            g_dirty = true;
+        }
+        return;
+    }
+    if (t.swiped) {
+        // Swipe up = next page, swipe down = previous page.
+        if (t.dy <= -24) swipePage(+1);
+        else if (t.dy >= 24) swipePage(-1);
+        return;
+    }
     if (!t.tapped) return;
     const int foot = ui::footerAt(t.x, t.y);
     if (foot >= 0) {
         tapFooter(foot);
         return;
     }
-    if (g_view.screen == UI_DETAIL && ui::apScanClientsAt(t.x, t.y)) {
-        startClientScan();
+    if (g_view.screen == UI_DETAIL) {
+        const FieldSignal* s = radio::at(g_view.sel);
+        if (s != nullptr) {
+            const int b = ui::detailBtnAt(t.x, t.y, ui::detailBtnCount(s->type == SIG_WIFI));
+            if (b == 0) {
+                detailHunt();
+                return;
+            }
+            if (b == 1) {
+                detailMonOrEnum();
+                return;
+            }
+            if (b == 2) {
+                detailScanClients();
+                return;
+            }
+        }
+        // A tap inside the signal panel switches summary and more-info pages.
+        if (t.y >= ui::DETAIL_PANEL_Y && t.y < ui::DETAIL_PANEL_Y + ui::detailPanelH()) {
+            g_view.detailPage = g_view.detailPage ? 0 : 1;
+            g_dirty = true;
+        }
+        return;
+    }
+    // Action buttons inside tool panels (same rects as drawHudRow).
+    switch (g_view.screen) {
+        case UI_CHANNELS: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::chanBtnY(), ui::HUD_BTN_H, 2);
+            if (b == 0) toggleScan();
+            else if (b == 1) {
+                g_view.screen = UI_STATUS;
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_PHANTOM: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::phantomBtnY(), ui::HUD_BTN_H, 2);
+            if (b == 0) togglePhantom();
+            else if (b == 1) {
+                storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_PACKETMON: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::pmBtnY(), ui::HUD_BTN_H, 2);
+            if (b == 0) togglePacketMon();
+            else if (b == 1) {
+                radio::packetMonReset();
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_SPAM: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::spamBtnY(), ui::spamBtnH(), 2);
+            if (b == 0) {
+                blespam::stop();
+                g_dirty = true;
+            } else if (b == 1) {
+                startSpam(blespam::RANDOM);
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_BLEPHANTOM: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::blephBtnY(), ui::HUD_BTN_H, 2);
+            if (b == 0) toggleBlePhantom();
+            else if (b == 1) {
+                blephantom::runScript();
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_ALERTS: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::alertBtnY(), ui::HUD_BTN_H, 1);
+            if (b == 0) {
+                ui::toggleAlertMode();
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        case UI_TERMEDIT: {
+            const int b = ui::hudBtnAt(t.x, t.y, ui::termBtnY(), ui::HUD_BTN_H, 3);
+            if (b == 0) {
+                if (g_view.termPos > 0) g_view.termPos--;
+                g_dirty = true;
+            } else if (b == 1) {
+                if (g_view.termPos + 1 < ui::TERM_TEXT_MAX) g_view.termPos++;
+                g_dirty = true;
+            } else if (b == 2) {
+                ui::termEditCycle(g_view.termPos, +1);
+                g_dirty = true;
+            }
+            if (b >= 0) return;
+            break;
+        }
+        default: break;
+    }
+    if (g_view.screen == UI_SDR) {
+        // Bottom row is the footer (MAIN gold, Z 16M). Sound is the PWR button.
+        if (ui::sdrTapZone(t.x, t.y) != 0) {
+            setSdrFreq(ui::sdrTapFreq(t.x, g_view.sdrFreqMhz, g_view.sdrZoom));
+            return;
+        }
+    }
+    if (g_view.screen == UI_CALC) {
+        const char* key = ui::calcKeyAt(t.x, t.y);
+        if (key != nullptr) {
+            ui::calcPress(key);
+            g_dirty = true;
+        }
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
-        const int theme = ui::themeAt(t.x, t.y);
-        if (theme >= 0) {
-            ui::setTheme(theme);
+        if (ui::setupOpenAt(t.x, t.y)) {
+            g_view.screen = UI_PREFS;
             g_dirty = true;
             return;
         }
+        if (ui::setupToolsAt(t.x, t.y)) {
+            g_view.notice[0] = '\0';
+            g_toolsReturn = UI_SETTINGS;
+            openToolScreen(UI_TOOLS);
+            return;
+        }
+        if (ui::setupStatusAt(t.x, t.y)) {
+            g_view.screen = UI_STATUS;
+            g_dirty = true;
+            return;
+        }
+        if (ui::setupGamesAt(t.x, t.y)) {
+            openToolScreen(UI_GAMES);
+            return;
+        }
+        return;
+    }
+    if (g_view.screen == UI_PREFS) {
         const int orient = ui::orientAt(t.x, t.y);
         if (orient >= 0) {
             setPortraitMode(orient == 1);
             return;
         }
-        if (ui::toolsAt(t.x, t.y)) {
-            g_view.notice[0] = '\0';
-            g_toolsReturn = UI_SETTINGS;
-            openToolScreen(UI_TOOLS);
+        if (ui::flipAt(t.x, t.y)) {
+            ui::setFlip(!ui::flip());
+            hw::setFlip(ui::flip());
+            g_dirty = true;
+            return;
+        }
+        const int br = ui::brightAt(t.x, t.y);
+        if (br >= 0) {
+            ui::setUiBright((int)ui::uiBright() + (br == 0 ? -5 : 5));
+            g_dirty = true;
             return;
         }
         return;
@@ -783,6 +1607,7 @@ void handleTouch(const hw::Touch& t) {
             const int index = g_view.top + row;
             if (index < radio::orderCount()) {
                 g_view.sel = index;
+                g_view.detailPage = 0;
                 g_view.screen = UI_DETAIL;
                 g_dirty = true;
             }
@@ -804,48 +1629,24 @@ void handleTouch(const hw::Touch& t) {
     if (g_view.screen == UI_SPAM) {
         const int row = ui::rowAt(t.x, t.y);
         if (row >= 0 && row < 5) {
+            g_view.spamSel = row;
             startSpam((blespam::Mode)(row + 1));
             return;
         }
     }
     if (g_view.screen == UI_TOOLS) {
-        const int row = ui::rowAt(t.x, t.y);
+        const int row = ui::toolsRowAt(t.x, t.y);
         if (row >= 0) {
             const int idx = g_view.toolTop + row;
-            switch (idx) {
-                case 0: openToolScreen(UI_CHANNELS); break;
-                case 1: openToolScreen(UI_PROBES); break;
-                case 2: openToolScreen(UI_WPS); break;
-                case 3: openToolScreen(UI_SECURITY); break;
-                case 4: openToolScreen(UI_ALERTS); break;
-                case 5: openToolScreen(UI_PHANTOM); break;
-                case 6:
-                    storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
-                    g_dirty = true;
-                    break;
-                case 7:
-                    if (radio::streamMode() == 0) {
-                        if (phantom::active()) phantom::stop();
-                        radio::streamSet(1);
-                        strncpy(g_view.notice, "PCAP ON USB", sizeof g_view.notice - 1);
-                    } else {
-                        radio::streamSet(0);
-                        g_view.notice[0] = '\0';
-                    }
-                    g_dirty = true;
-                    break;
-                case 8:
-                    g_pmFiltered = false;
-                    g_pmReturn = UI_TOOLS;
-                    openToolScreen(UI_PACKETMON);
-                    startPacketMon();
-                    break;
-                case 9:
-                    openToolScreen(UI_SPAM);
-                    break;
-                default: break;
+            if (idx >= 0 && idx < auxItemCount(UI_TOOLS)) {
+                g_view.toolSel = idx;
+                activateTool(idx);
             }
         }
+    }
+    if (g_view.screen == UI_GAMES) {
+        const int row = ui::toolsRowAt(t.x, t.y);
+        if (row == 0) startGhostMaze();
     }
 }
 
@@ -855,11 +1656,24 @@ void setup() {
     const uint32_t t0 = millis();
 
     console::begin();
+    // Make sure NVS is ready before Wi-Fi and BLE read calibration data.
+    esp_err_t nvsErr = nvs_flash_init();
+    if (nvsErr != ESP_OK) {
+        nvs_flash_erase();
+        nvsErr = nvs_flash_init();
+    }
+    Serial.printf("[NVS] init=%d\r\n", (int)nvsErr);
+    sdr::begin();
     hw::begin();
+    speaker::powerDown();  // amplifier stays off until a sound is played
+    // Probe the microSD before the radio starts, then release it for the radio.
+    storage::begin();
+    Serial.printf("[SD] card %s\r\n", storage::sdReady() ? storage::sdLabel() : "not found");
     radio::begin();
     phantom::begin();
     ui::begin();
     hw::setPortrait(ui::portrait());
+    hw::setFlip(ui::flip());
 
     console::banner();
 
@@ -875,6 +1689,7 @@ void setup() {
 
     refreshFilter();
     g_view.screen = UI_LIST;
+    g_lastActivity = millis();
     g_dirty = true;
 
     // One frame before radio work: a still picture shows the screen and
@@ -888,10 +1703,49 @@ void setup() {
 
 void loop() {
     uint32_t now = millis();
+    serviceSdr();
+    if (g_sdrUiActive && g_view.screen != UI_SDR) leaveSdrUi();
     pollScan();
     phantom::poll();
     radio::monitorPoll();
     blespam::poll();
+    blephantom::poll();
+
+    // Alert hits use the selected feedback: speaker beep or motor pulse.
+    const uint32_t alertSerial = radio::alertSerial();
+    if (g_lastAlertSerial == 0) {
+        g_lastAlertSerial = alertSerial;
+    } else if (alertSerial != g_lastAlertSerial) {
+        g_lastAlertSerial = alertSerial;
+        if (now - g_lastAlertBeep >= 400UL) {
+            if (ui::alertMode() == 0) {
+                if (ui::soundPct() > 0) {
+                    g_lastAlertBeep = now;
+                    speaker::beepAlert();
+                }
+            } else {
+                g_lastAlertBeep = now;
+                hw::vibrate(true);
+                g_vibUntil = now + 180UL;
+            }
+        }
+    }
+    if (g_vibUntil != 0 && (int32_t)(now - g_vibUntil) >= 0) {
+        g_vibUntil = 0;
+        hw::vibrate(false);
+    }
+
+    // GHOAZE scanner spotted the player: use the same sound or vibration choice.
+    const bool spotted = ui::gameSpotted();
+    if (spotted && !g_lastSpotted) {
+        if (ui::alertMode() == 0) {
+            if (ui::soundPct() > 0) speaker::beepAlert();
+        } else {
+            hw::vibrate(true);
+            g_vibUntil = now + 180UL;
+        }
+    }
+    g_lastSpotted = spotted;
 
     updateLed(now);
     if (g_view.screen != UI_PACKETMON && radio::packetMonActive()) radio::packetMonStop();
@@ -908,10 +1762,23 @@ void loop() {
         g_lastSpamRefresh = now;
         g_dirty = true;
     }
+    if (g_view.screen == UI_BLEPHANTOM && now - g_lastBlePhantomRefresh >= 250UL) {
+        g_lastBlePhantomRefresh = now;
+        g_dirty = true;
+    }
+    // Keep the waterfall moving. While NFM listen runs the updates are slower
+    // so the audio capture gets most of the radio time.
+    if (g_view.screen == UI_SDR && !g_view.sdrHold &&
+        now - g_lastSdrRefresh >= (g_view.sdrListen ? 300UL : 120UL)) {
+        g_lastSdrRefresh = now;
+        g_dirty = true;
+    }
+    // GHOST MAZE: move the player and phantoms, redraw only on a step.
+    if (g_view.screen == UI_GHOSTMAZE && ui::gameTick(now)) g_dirty = true;
 
-    if (g_enumPending && g_scanPhase == SCAN_IDLE) doEnum();
+    if (g_view.screen != UI_SDR && g_enumPending && g_scanPhase == SCAN_IDLE) doEnum();
 
-    if (g_scanPhase == SCAN_IDLE && !g_enumPending && console::poll()) {
+    if (g_scanPhase == SCAN_IDLE && g_view.screen != UI_SDR && !g_enumPending && console::poll()) {
         // Use the loop's own timestamp: assigning a later millis() here made
         // now - g_lastHost underflow and look like a 49-day-old poll.
         g_lastHost = now;
@@ -937,9 +1804,29 @@ void loop() {
     if (now - g_lastInput >= 30) {
         g_lastInput = now;
         handleTouch(hw::touch());
-        const bool boot = hw::bootPressed();
-        if (boot && !g_prevBoot) sweepNow(true, true);
-        g_prevBoot = boot;
+        if (g_view.screen == UI_GHOSTMAZE) {
+            // Live drag steering: while a finger is down, steer as soon as it
+            // moves 12 px. Only a direction change triggers a new input.
+            int16_t hdx = 0, hdy = 0;
+            int dir = 0;
+            if (hw::touchHeld(hdx, hdy)) {
+                const int adx = hdx < 0 ? -hdx : hdx;
+                const int ady = hdy < 0 ? -hdy : hdy;
+                if (adx >= 12 || ady >= 12) {
+                    if (adx > ady) dir = hdx < 0 ? -1 : 1;
+                    else dir = hdy < 0 ? -2 : 2;
+                }
+            }
+            if (dir != g_gameDragDir) {
+                g_gameDragDir = dir;
+                if (dir == -1) ui::gameInput(-1, 0);
+                else if (dir == 1) ui::gameInput(1, 0);
+                else if (dir == -2) ui::gameInput(0, -1);
+                else if (dir == 2) ui::gameInput(0, 1);
+                if (dir != 0) g_dirty = true;
+            }
+        }
+        handleButtons();
     }
 
     // Standalone sweeps. A USB host poll drives its own sweeps, so the tool
@@ -951,7 +1838,8 @@ void loop() {
         startPacketMon();
     }
     if (g_view.scanOn && g_scanPhase == SCAN_IDLE && !hostActive && !g_enumPending &&
-        g_view.screen != UI_ENUM && !phantom::active() && !blespam::isRunning() &&
+        g_view.screen != UI_ENUM && g_view.screen != UI_SDR && !g_sdrUiActive &&
+        !phantom::active() && !blespam::isRunning() && !blephantom::isRunning() &&
         radio::streamMode() == 0 && !radio::packetMonActive() && !g_pmWant) {
         if (g_view.screen == UI_HUNT) {
             if (now - g_lastSweep >= 250UL) startHuntSweep();
@@ -969,5 +1857,10 @@ void loop() {
         ui::render(g_view);
     }
 
-    delay(4);
+    if (g_view.screen == UI_SDR && g_sdrUiActive && g_view.sdrListen) {
+        // Keep the NFM capture loop tight so the I2S DMA queue stays fed.
+        yield();
+    } else {
+        delay(4);
+    }
 }

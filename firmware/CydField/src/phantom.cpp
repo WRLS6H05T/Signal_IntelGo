@@ -1,10 +1,10 @@
 #include "phantom.h"
 
 #include <Arduino.h>
-#include <DNSServer.h>
 #include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <esp_wifi.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,8 +14,10 @@
 #include "storage.h"
 
 namespace {
-DNSServer g_dns;
-WebServer g_web(80);
+WiFiUDP* g_dnsUdp = nullptr;
+uint8_t* g_dnsReq = nullptr;
+uint8_t* g_dnsOut = nullptr;
+WebServer* g_web = nullptr;
 bool g_active = false;
 bool g_started = false;
 uint32_t g_hits = 0;
@@ -23,7 +25,7 @@ char g_ssid[33] = "IntelGo-Phantom";
 uint8_t g_bssid[6] = {0x02, 0x49, 0x47, 0x50, 0x48, 0x4E};  // local test address
 char g_title[33] = "Signal IntelGo Phantom";
 char g_body[160] = "Phantom honeypot test access point. This page is local to the device.";
-char g_page[1024];
+char* g_page = nullptr;  // allocated only while the honeypot is active
 
 constexpr int MAX_PCLIENTS = 8;
 phantom::Client g_clients[MAX_PCLIENTS];
@@ -32,9 +34,10 @@ int g_clientCount = 0;
 uint32_t g_lastPoll = 0;
 
 void buildPage() {
+    if (g_page == nullptr) return;
     // A page on the microSD card overrides the built-in landing page.
-    if (storage::readPortalPage(g_page, sizeof g_page)) return;
-    snprintf(g_page, sizeof g_page,
+    if (storage::readPortalPage(g_page, 1024)) return;
+    snprintf(g_page, 1024,
              "<!doctype html><html><head><meta charset=utf-8>"
              "<meta name=viewport content='width=device-width,initial-scale=1'>"
              "<title>%s</title><style>body{font-family:sans-serif;background:#081018;color:#fff;"
@@ -76,7 +79,76 @@ void onWifiEvent(WiFiEvent_t event) {
 }
 
 void handleRoot() {
-    g_web.send(200, "text/html", g_page);
+    if (g_web != nullptr && g_page != nullptr) g_web->send(200, "text/html", g_page);
+}
+
+uint16_t dnsRd16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
+void dnsWr16(uint8_t* p, uint16_t v) {
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)(v & 0xFF);
+}
+
+// Small captive DNS responder on UDP 53. It answers A/ANY queries with the AP
+// address and sends an empty NOERROR reply for other types. Unlike DNSServer
+// it does not start a permanent AsyncUDP task, so the heap comes back after
+// the honeypot stops.
+void pollDns() {
+    if (g_dnsUdp == nullptr || g_dnsReq == nullptr || g_dnsOut == nullptr) return;
+    uint8_t* const req = g_dnsReq;
+    uint8_t* const out = g_dnsOut;
+    const int len = g_dnsUdp->parsePacket();
+    if (len <= 0) return;
+    int n = len;
+    if (n > 512) n = 512;
+    n = g_dnsUdp->read(req, n);
+    if (n < 12) return;
+    if (req[2] & 0x80) return;  // response packet, not a query
+    if (dnsRd16(req + 4) == 0) return;
+    int off = 12;
+    while (off < n && req[off] != 0) {
+        if (req[off] & 0xC0) {
+            off += 2;
+            break;
+        }
+        off += 1 + req[off];
+    }
+    if (off >= n) return;
+    off++;  // skip the root label
+    if (off + 4 > n) return;
+    const uint16_t qtype = dnsRd16(req + off);
+    const int qend = off + 4;
+    if (qend > 512) return;
+    memcpy(out, req, (size_t)qend);
+    dnsWr16(out + 2, 0x8180);  // standard response, recursion available, NOERROR
+    int pos = qend;
+    int answers = 0;
+    if (qtype == 1 || qtype == 255) {  // A or ANY
+        out[pos++] = 0xC0;  // pointer to the question name
+        out[pos++] = 0x0C;
+        dnsWr16(out + pos, 1);  // type A
+        pos += 2;
+        dnsWr16(out + pos, 1);  // class IN
+        pos += 2;
+        out[pos++] = 0;
+        out[pos++] = 0;
+        out[pos++] = 0;
+        out[pos++] = 60;  // TTL 60 s
+        dnsWr16(out + pos, 4);
+        pos += 2;
+        const IPAddress ip = WiFi.softAPIP();
+        out[pos++] = ip[0];
+        out[pos++] = ip[1];
+        out[pos++] = ip[2];
+        out[pos++] = ip[3];
+        answers = 1;
+    }
+    dnsWr16(out + 4, (uint16_t)1);  // QDCOUNT
+    dnsWr16(out + 6, (uint16_t)answers);
+    dnsWr16(out + 8, 0);
+    dnsWr16(out + 10, 0);
+    g_dnsUdp->beginPacket(g_dnsUdp->remoteIP(), g_dnsUdp->remotePort());
+    g_dnsUdp->write(out, (size_t)pos);
+    g_dnsUdp->endPacket();
 }
 
 void updateClients() {
@@ -127,12 +199,16 @@ namespace phantom {
 
 void begin() {
     loadPrefs();
-    buildPage();
     WiFi.onEvent(onWifiEvent);
 }
 
 bool start() {
     if (g_active) return true;
+    // The AP and web server need the heap that BLE holds. Stop scans and BLE
+    // first; BLE starts again on demand after the AP is stopped.
+    radio::abortScan();
+    radio::pauseBle();
+    if (g_page == nullptr) g_page = (char*)malloc(1024);
     buildPage();
     WiFi.mode(WIFI_AP);
     delay(100);
@@ -145,12 +221,22 @@ bool start() {
     esp_wifi_get_channel(&primary, &second);
     radio::passiveSniffStart();
     radio::noteAp(g_bssid, g_ssid, primary, -35);
-    const IPAddress ip = WiFi.softAPIP();
-    g_dns.setErrorReplyCode(DNSReplyCode::NoError);
-    g_dns.start(53, "*", ip);
-    g_web.on("/", handleRoot);
-    g_web.onNotFound(handleRoot);
-    g_web.begin();
+    if (g_dnsReq == nullptr) g_dnsReq = (uint8_t*)malloc(512);
+    if (g_dnsOut == nullptr) g_dnsOut = (uint8_t*)malloc(512 + 16);
+    if (g_dnsUdp == nullptr) g_dnsUdp = new WiFiUDP();
+    if (g_dnsUdp != nullptr && g_dnsReq != nullptr && g_dnsOut != nullptr) {
+        g_dnsUdp->begin(WiFi.softAPIP(), 53);
+    }
+    // Create the web server for each session, then delete it on stop so the
+    // BLE stack gets the full boot heap back after the honeypot ends.
+    if (g_web == nullptr) {
+        g_web = new WebServer(80);
+        if (g_web != nullptr) {
+            g_web->on("/", handleRoot);
+            g_web->onNotFound(handleRoot);
+            g_web->begin();
+        }
+    }
     g_hits = 0;
     g_clientCount = 0;
     memset(g_clients, 0, sizeof g_clients);
@@ -163,9 +249,26 @@ bool start() {
 void stop() {
     if (!g_active) return;
     radio::passiveSniffStop();
-    g_web.stop();
-    g_dns.stop();
+    if (g_web != nullptr) {
+        g_web->stop();
+        delete g_web;
+        g_web = nullptr;
+    }
+    if (g_dnsUdp != nullptr) {
+        g_dnsUdp->stop();
+        delete g_dnsUdp;
+        g_dnsUdp = nullptr;
+    }
+    free(g_dnsReq);
+    g_dnsReq = nullptr;
+    free(g_dnsOut);
+    g_dnsOut = nullptr;
+    free(g_page);
+    g_page = nullptr;
     WiFi.softAPdisconnect(true);
+    // Drop the AP driver state fully, then return to station mode for scans.
+    WiFi.mode(WIFI_OFF);
+    delay(50);
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
     g_active = false;
@@ -176,8 +279,8 @@ bool active() { return g_active; }
 
 void poll() {
     if (!g_active) return;
-    g_dns.processNextRequest();
-    g_web.handleClient();
+    pollDns();
+    if (g_web != nullptr) g_web->handleClient();
     const uint32_t now = millis();
     if (now - g_lastPoll >= 500) {
         g_lastPoll = now;

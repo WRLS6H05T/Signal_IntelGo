@@ -1,6 +1,7 @@
 #include "hw.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <Wire.h>
 
 #include "board.h"
@@ -16,7 +17,19 @@ bool g_keyboard = false;
 bool g_touch = false;
 bool g_touchDown = false;
 bool g_portrait = false;
+bool g_flip = false;
+bool g_touchPower = true;
+bool g_touchActive = false;
+bool g_swiped = false;
 uint8_t g_rgbBits = 0x0F;
+
+uint16_t g_startX = 0;
+uint16_t g_startY = 0;
+uint16_t g_lastX = 0;
+uint16_t g_lastY = 0;
+hw::Touch g_swipeTouch;
+
+bool g_blPwm = false;
 
 bool probe(uint8_t addr) {
     Wire.beginTransmission(addr);
@@ -111,32 +124,79 @@ hw::Touch g_lastTouch;
 bool g_tapped = false;
 
 void touchRead() {
-    if (!g_touch) return;
+    if (!g_touch || !g_touchPower) return;
     // buf[0] = fingers, buf[1..4] = first contact:
     //   [1] = (event << 6) | x_hi, [2] = x_lo, [3] = id | y_hi, [4] = y_lo
     uint8_t buf[5] = {0};
     if (!readRegs(I2C_TOUCH, 0x02, buf, sizeof buf)) return;
     const uint8_t event = (uint8_t)((buf[1] >> 6) & 0x03);
     const bool down = buf[0] != 0 && event != 0x01;  // 0x01 = lift up
-    // A tap is the press edge. Coordinates are latched on that edge, mapped
-    // to the current screen orientation, and returned once by hw::touch().
-    if (down && !g_touchDown) {
-        uint16_t px = (uint16_t)(((buf[1] & 0x0F) << 8) | buf[2]);
-        uint16_t py = (uint16_t)(((buf[3] & 0x0F) << 8) | buf[4]);
+    auto mapPoint = [&](uint16_t px, uint16_t py, uint16_t& x, uint16_t& y) {
         if (px > 239) px = 239;
         if (py > 319) py = 319;
-        hw::Touch t;
         if (!g_portrait) {
-            // Rotation 3: landscape 320x240, upright on the 180-degree panel.
-            t.x = (uint16_t)(319 - py);
-            t.y = px;
+            if (!g_flip) {
+                // Rotation 3: landscape 320x240, upright on the 180-degree panel.
+                x = (uint16_t)(319 - py);
+                y = px;
+            } else {
+                // Rotation 1: the same landscape turned 180 degrees.
+                x = py;
+                y = (uint16_t)(239 - px);
+            }
         } else {
-            // Rotation 2: portrait 240x320, upright on the 180-degree panel.
-            t.x = (uint16_t)(239 - px);
-            t.y = (uint16_t)(319 - py);
+            if (!g_flip) {
+                // Rotation 2: portrait 240x320, 180 degrees from rotation 0.
+                x = (uint16_t)(239 - px);
+                y = (uint16_t)(319 - py);
+            } else {
+                // Rotation 0: the same portrait turned 180 degrees.
+                x = px;
+                y = py;
+            }
         }
-        g_lastTouch = t;
-        g_tapped = true;
+    };
+    if (down) {
+        uint16_t vx = 0, vy = 0;
+        mapPoint((uint16_t)(((buf[1] & 0x0F) << 8) | buf[2]),
+                 (uint16_t)(((buf[3] & 0x0F) << 8) | buf[4]), vx, vy);
+        if (!g_touchDown) {
+            g_touchActive = true;
+            g_startX = vx;
+            g_startY = vy;
+            g_lastX = vx;
+            g_lastY = vy;
+        } else {
+            g_lastX = vx;
+            g_lastY = vy;
+        }
+    } else if (g_touchDown && g_touchActive) {
+        g_touchActive = false;
+        const int dx = (int)g_lastX - (int)g_startX;
+        const int dy = (int)g_lastY - (int)g_startY;
+        const int adx = dx < 0 ? -dx : dx;
+        const int ady = dy < 0 ? -dy : dy;
+        if ((adx >= 24 && adx > ady) || (ady >= 24 && ady > adx)) {
+            hw::Touch s;
+            s.x = g_lastX;
+            s.y = g_lastY;
+            s.startX = g_startX;
+            s.startY = g_startY;
+            s.dx = (int16_t)dx;
+            s.dy = (int16_t)dy;
+            s.swiped = true;
+            g_swipeTouch = s;
+            g_swiped = true;
+        } else {
+            hw::Touch t;
+            t.x = g_startX;
+            t.y = g_startY;
+            t.dx = (int16_t)dx;
+            t.dy = (int16_t)dy;
+            t.tapped = true;
+            g_lastTouch = t;
+            g_tapped = true;
+        }
     }
     g_touchDown = down;
 }
@@ -187,6 +247,7 @@ bool batteryINA226(int& percent, float& volts) {
 namespace hw {
 
 void begin() {
+    pinMode(PIN_BOOT, INPUT_PULLUP);
     g_bus = Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
     if (!g_bus) {
         Serial.println("[HW] I2C bus did not start; screen and radio only");
@@ -209,7 +270,6 @@ void begin() {
     g_gpLeft = tca9555Init(I2C_GP_LEFT);
     g_gpRight = tca9555Init(I2C_GP_RIGHT);
     g_keyboard = probe(I2C_KB_LEFT) || probe(I2C_KB_RIGHT);
-    pinMode(PIN_BOOT, INPUT_PULLUP);
 
     // FT6636 touch: pulse CTP_RESET (AW9523 0x59 P13, active low), then apply
     // the known-good report period.
@@ -232,46 +292,76 @@ void begin() {
                   g_keyboard ? "ignored" : "absent", g_touch ? "ok" : "absent");
 }
 
-bool bootPressed() { return digitalRead(PIN_BOOT) == LOW; }
-
 Buttons buttons() {
     Buttons b;
+    b.scan = digitalRead(PIN_BOOT) == LOW;  // BOOT GPIO38, active low
     uint8_t p0 = 0xFF;
     uint8_t p1 = 0xFF;
     if (g_aw59 && aw9523Read(I2C_AW_IO, p0, p1)) {
+        // Core: ESP32 1.0 datasheet, AW9523 @ 0x59, all active low.
         b.down = !(p0 & (1u << 0));   // P00
         b.left = !(p0 & (1u << 1));   // P01
-        b.ok = !(p0 & (1u << 2));     // P02 SELECT / ENTER
+        b.ok = !(p0 & (1u << 2));     // P02 ENTER / SELECT
         b.right = !(p0 & (1u << 3));  // P03
         b.up = !(p0 & (1u << 4));     // P04
-        b.act = !(p0 & (1u << 5));    // P05 L1
-        b.back = !(p0 & (1u << 6));   // P06 R2 top-right shoulder
+        b.act = !(p0 & (1u << 5));    // P05 L1 top-left shoulder
+        b.back = !(p0 & (1u << 6));   // P06 R1 top-right shoulder (acts as back)
         b.scan = !(p0 & (1u << 7));   // P07 POWER short press
     }
 
     if (g_gpLeft) {
+        // Control: Gamepad (Bottom) 1.0 datasheet, TCA9555 @ 0x22.
         uint16_t v = 0xFFFF;
         if (tca9555Read(I2C_GP_LEFT, v)) {
-            b.up = b.up || !(v & (1u << 5));
-            b.down = b.down || !(v & (1u << 2));
-            b.left = b.left || !(v & (1u << 4));
-            b.right = b.right || !(v & (1u << 3));
-            const bool l1 = !(v & (1u << 6));
-            const bool l2 = !(v & (1u << 7));
-            b.prev = b.prev || l1 || l2;
+            b.up = b.up || !(v & (1u << 5));    // P05
+            b.down = b.down || !(v & (1u << 2));  // P02
+            b.left = b.left || !(v & (1u << 4));  // P04
+            b.right = b.right || !(v & (1u << 3));  // P03
+            const bool l1 = !(v & (1u << 6));   // P06 L1 (top + front)
+            const bool l2 = !(v & (1u << 7));   // P07 L2 (top + front)
+            const bool fnL1 = !(v & (1u << 0));  // P00 FN_L1
+            const bool fnL2 = !(v & (1u << 1));  // P01 FN_L2
+            b.prev = b.prev || l1 || l2 || fnL1;
+            b.next = b.next || fnL2;
         }
     }
     if (g_gpRight) {
+        // Control: Gamepad (Bottom) 1.0 datasheet, TCA9555 @ 0x26.
         uint16_t v = 0xFFFF;
         if (tca9555Read(I2C_GP_RIGHT, v)) {
-            b.ok = b.ok || !(v & (1u << 3));   // A
-            b.back = b.back || !(v & (1u << 4));  // B
-            b.act = b.act || !(v & (1u << 2));  // X
-            b.scan = b.scan || !(v & (1u << 5)) || !(v & (1u << 1));  // Y, R1
-            b.next = b.next || !(v & (1u << 0));  // R2
+            b.ok = b.ok || !(v & (1u << 3));    // P03 A
+            b.back = b.back || !(v & (1u << 4)) || !(v & (1u << 6));  // P04 B, P06 FN_R2
+            b.act = b.act || !(v & (1u << 2)) || !(v & (1u << 7));    // P02 X, P07 FN_R1
+            b.scan = b.scan || !(v & (1u << 5));  // P05 Y
+            const bool r1 = !(v & (1u << 1));   // P01 R1 (top + front)
+            const bool r2 = !(v & (1u << 0));   // P00 R2 (top + front)
+            b.next = b.next || r1 || r2;
         }
     }
-    b.ok = b.ok || bootPressed();
+    // Match the physical D-pad to the screen orientation. Portrait is 180
+    // degrees from landscape, and the flip option adds another 180 degrees.
+    {
+        const bool pu = b.up;
+        const bool pd = b.down;
+        const bool pl = b.left;
+        const bool pr = b.right;
+        if (!g_portrait && g_flip) {
+            b.up = pd;
+            b.down = pu;
+            b.left = pr;
+            b.right = pl;
+        } else if (g_portrait && !g_flip) {
+            b.up = pl;
+            b.down = pr;
+            b.left = pd;
+            b.right = pu;
+        } else if (g_portrait && g_flip) {
+            b.up = pr;
+            b.down = pl;
+            b.left = pu;
+            b.right = pd;
+        }
+    }
     b.held = b.up || b.down || b.left || b.right || b.ok || b.back || b.act ||
              b.scan || b.prev || b.next;
     return b;
@@ -284,13 +374,47 @@ Touch touch() {
         g_tapped = false;
         t = g_lastTouch;
         t.tapped = true;
+        return t;
+    }
+    if (g_swiped) {
+        g_swiped = false;
+        t = g_swipeTouch;
+        t.swiped = true;
     }
     return t;
+}
+
+bool touchHeld(int16_t& dx, int16_t& dy) {
+    if (!g_touchDown || !g_touch || !g_touchPower) return false;
+    dx = (int16_t)((int)g_lastX - (int)g_startX);
+    dy = (int16_t)((int)g_lastY - (int)g_startY);
+    return true;
 }
 
 bool touchReady() { return g_touch; }
 
 void setPortrait(bool portrait) { g_portrait = portrait; }
+
+void setFlip(bool flip) { g_flip = flip; }
+
+void touchPower(bool on) { g_touchPower = on; }
+
+bool vibrate(bool on) {
+    (void)on;
+    return false;
+}
+
+void panelBacklight(uint8_t pct) {
+    if (pct > 100) pct = 100;
+    if (!g_blPwm) {
+        g_blPwm = ledcAttach(PIN_TFT_BL, TFT_BACKLIGHT_PWM_HZ, 8);
+    }
+    if (g_blPwm) {
+        ledcWrite(PIN_TFT_BL, (uint32_t)pct * 255UL / 100UL);
+    } else {
+        digitalWrite(PIN_TFT_BL, pct > 0 ? HIGH : LOW);
+    }
+}
 
 int batteryMilliVolts() {
     int pct = -1;

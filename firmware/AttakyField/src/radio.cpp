@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blephantom.h"
 #include "blespam.h"
 #include "identity.h"
 #include "oui.h"
@@ -59,7 +60,7 @@ bool g_pmFilterOn = false;
 uint8_t g_pmFilterMac[6] = {0};
 uint8_t g_pmFilterChan = 1;
 
-constexpr uint32_t CLIENT_HOP_MS = 60;
+constexpr uint32_t CLIENT_HOP_MS = 150;
 constexpr int CLIENT_CHANNELS = 13;
 
 volatile uint16_t g_chanFrames[15] = {0};
@@ -84,6 +85,7 @@ AlertSlot g_alerts[ALERT_COUNT] = {
     {"TOOL BADGE", 0, 0, ""},
     {"PWNAGOTCHI", 0, 0, ""},
     {"CARD SKIMMER", 0, 0, ""},
+    {"HONEYPOT HIT", 0, 0, ""},
 };
 
 // Rolling one-second counters for the flood monitors.
@@ -134,20 +136,35 @@ FieldSignal* acquire(uint8_t type, const uint8_t mac[6]) {
     return s;
 }
 
-/** Drops stale entries and any repeated type+MAC rows, then compacts. */
+/** Drops stale entries and any repeated MAC rows, then compacts. */
 void prune(uint32_t now) {
     int out = 0;
     for (int i = 0; i < g_count; i++) {
         if (now - g_table[i].lastMs > SIGNAL_STALE_MS) continue;
-        bool dup = false;
+        int dup = -1;
         for (int j = 0; j < out; j++) {
-            if (g_table[j].type == g_table[i].type &&
-                memcmp(g_table[j].mac, g_table[i].mac, 6) == 0) {
-                dup = true;
+            if (memcmp(g_table[j].mac, g_table[i].mac, 6) == 0) {
+                dup = j;
                 break;
             }
         }
-        if (dup) continue;
+        if (dup >= 0) {
+            if (g_table[i].type == SIG_WIFI && g_table[dup].type != SIG_WIFI) {
+                g_table[dup] = g_table[i];
+            }
+            continue;
+        }
+        if (out != i) g_table[out] = g_table[i];
+        out++;
+    }
+    g_count = out;
+}
+
+/** Removes rows of [type] that the finished scan did not hear. */
+void removeUnheard(uint8_t type, uint32_t stamp) {
+    int out = 0;
+    for (int i = 0; i < g_count; i++) {
+        if (g_table[i].type == type && g_table[i].sweepStamp != stamp) continue;
         if (out != i) g_table[out] = g_table[i];
         out++;
     }
@@ -206,6 +223,12 @@ bool containsNoCase(const char* hay, const char* needle) {
     return false;
 }
 
+void useAllPromiscuousFilters() {
+    wifi_promiscuous_filter_t filter = {};
+    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL;
+    esp_wifi_set_promiscuous_filter(&filter);
+}
+
 void storePacket(const uint8_t* p, int len, uint8_t ch, int8_t rssi, uint8_t ftype) {
     if (p == nullptr || len < 24) return;
     const uint8_t i = g_pmHead;
@@ -223,8 +246,11 @@ void storePacket(const uint8_t* p, int len, uint8_t ch, int8_t rssi, uint8_t fty
 
 void captureStore(const uint8_t* p, int len, int8_t rssi, uint8_t ch) {
     if (g_streamMode == 0 || p == nullptr || len <= 0) return;
-    const uint8_t next = (uint8_t)((g_capHead + 1) & 3);
-    if (next == g_capTail) return;
+    uint8_t next = (uint8_t)((g_capHead + 1) & 3);
+    if (next == g_capTail) {
+        // Drop the oldest frame rather than keep stale frames ahead of new ones.
+        g_capTail = (uint8_t)((g_capTail + 1) & 3);
+    }
     CapFrame& f = g_capQ[g_capHead];
     f.len = (uint16_t)(len > (int)sizeof f.data ? sizeof f.data : len);
     memcpy(f.data, p, f.len);
@@ -364,6 +390,9 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
             match = memcmp(p + 4, g_pmFilterMac, 6) == 0 ||
                     memcmp(p + 10, g_pmFilterMac, 6) == 0;
             if (!match && ftype != 1) match = memcmp(p + 16, g_pmFilterMac, 6) == 0;
+            if (!match && ftype == 2 && len >= 30 && (fc1 & 0x03) == 0x03) {
+                match = memcmp(p + 24, g_pmFilterMac, 6) == 0;
+            }
         }
         if (match) {
             g_pmTotal++;
@@ -401,7 +430,9 @@ void wifiFrameCb(void* buf, wifi_promiscuous_pkt_type_t type) {
         }
         return;
     }
-    if (!g_clientActive) return;
+    // Harvest clients in monitor mode too, so a passive capture does not hide
+    // probe and data frames from the client table.
+    if (!g_clientActive && !g_monitorActive) return;
 
     const uint8_t* mac = nullptr;
     const uint8_t* ap = nullptr;  // associated AP BSSID from data frames
@@ -478,14 +509,13 @@ class AdvSink : public BLEAdvertisedDeviceCallbacks {
     void onResult(BLEAdvertisedDevice dev) override { harvest(dev); }
 
     void harvest(BLEAdvertisedDevice& dev) {
-        const String addr = dev.getAddress().toString();  // aa:bb:cc:dd:ee:ff
-        unsigned m[6] = {0};
-        if (sscanf(addr.c_str(), "%02x:%02x:%02x:%02x:%02x:%02x", &m[0], &m[1], &m[2], &m[3],
-                   &m[4], &m[5]) != 6) {
-            return;
-        }
+        // Read the address bytes directly. The String form needs a heap
+        // allocation in the BLE callback, which can fail when the heap is low.
+        BLEAddress addr = dev.getAddress();
+        const uint8_t* native = addr.getNative();
+        if (native == nullptr) return;
         uint8_t mac[6];
-        for (int i = 0; i < 6; i++) mac[i] = (uint8_t)m[i];
+        memcpy(mac, native, 6);
 
         FieldSignal* s = hear(SIG_BLE, mac, (int8_t)dev.getRSSI(), millis());
         if (s == nullptr) return;
@@ -572,6 +602,7 @@ class AdvSink : public BLEAdvertisedDeviceCallbacks {
 
 AdvSink g_sink;
 BLEScan* g_scan = nullptr;
+BLEClient* g_gattClient = nullptr;
 
 }  // namespace
 
@@ -595,6 +626,31 @@ void begin() {
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
+}
+
+void suspendForSdr() {
+    abortScan();
+    stopStreamInternal();
+    packetMonStop();
+    if (g_scan != nullptr) {
+        if (g_scan->isScanning()) g_scan->stop();
+        g_scan = nullptr;
+    }
+    // BLEDevice::deinit deletes the client and scan objects, so forget both
+    // pointers before the SDR session and recreate them through begin().
+    g_gattClient = nullptr;
+    g_packetMon = false;
+    g_monitorActive = false;
+    g_clientActive = false;
+    g_wifiActive = false;
+    g_bleActive = false;
+    esp_wifi_set_promiscuous(false);
+    blephantom::onBleDeinit();
+    BLEDevice::deinit(false);
+    delay(50);
+    WiFi.disconnect();
+    WiFi.mode(WIFI_MODE_NULL);  // releases the PHY for the raw receiver
+    delay(50);
 }
 
 int wifiSweep() {
@@ -639,6 +695,7 @@ bool wifiScanPoll() {
     }
     WiFi.scanDelete();
     g_wifiActive = false;
+    if (n >= 0) removeUnheard(SIG_WIFI, g_stamp);
     g_done++;
     return true;
 }
@@ -654,6 +711,7 @@ bool bleScanStart(uint32_t ms) {
     if (g_scan == nullptr || g_bleActive) return false;
     if (g_packetMon) packetMonStop();
     if (blespam::isRunning()) blespam::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (g_streamMode != 0) stopStreamInternal();
     const uint32_t now = millis();
     g_stamp++;
@@ -677,12 +735,38 @@ bool bleScanPoll() {
     if ((int32_t)(now - g_bleEnd) < 0) return false;
     if (g_scan->isScanning() && (int32_t)(now - g_bleEnd) < 1500) return false;
     g_bleActive = false;
+    removeUnheard(SIG_BLE, g_stamp);
     g_done++;
     return true;
 }
 
+void abortScan() {
+    if (g_wifiActive) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        g_wifiActive = false;
+        g_done++;
+    }
+    if (g_bleActive) {
+        if (g_scan != nullptr && g_scan->isScanning()) g_scan->stop();
+        g_bleActive = false;
+        g_done++;
+    }
+    if (g_clientActive) {
+        g_clientActive = false;
+        if (!g_monitorActive && !g_packetMon) esp_wifi_set_promiscuous(false);
+        g_done++;
+    }
+}
+
 bool clientScanStart() {
-    if (g_clientActive || g_wifiActive) return false;
+    if (g_clientActive) return false;
+    // A running Wi-Fi scan owns the radio but can be stopped for a client scan.
+    if (g_wifiActive) {
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        g_wifiActive = false;
+    }
     if (g_packetMon) packetMonStop();
     if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
@@ -695,6 +779,7 @@ bool clientScanStart() {
     }
     g_clientStart = now;
     g_clientChannel = 1;
+    useAllPromiscuousFilters();
     esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
     esp_wifi_set_promiscuous(true);
     esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
@@ -716,6 +801,7 @@ bool clientScanPoll() {
         }
         g_clientActive = false;
         esp_wifi_set_promiscuous(false);
+        removeUnheard(SIG_WIFI_CLIENT, g_stamp);
         g_done++;
         return true;
     }
@@ -1026,6 +1112,8 @@ bool alertAt(int index, AlertInfo& out) {
 
 uint32_t alertSerial() { return g_alertSerial; }
 
+void alertRaise(uint8_t kind, const char* detail) { alertHit(kind, detail); }
+
 void streamSet(uint8_t mode) {
     if (mode > 2) mode = 0;
     if (mode == g_streamMode) return;
@@ -1037,6 +1125,7 @@ void streamSet(uint8_t mode) {
     g_capHead = g_capTail = 0;
     g_pcapHeaderSent = false;
     if (!g_clientActive && !g_wifiActive && !g_bleActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = 1;
@@ -1055,6 +1144,7 @@ void monitorPoll() {
     if (g_wifiActive || g_bleActive || g_clientActive) return;
     const uint32_t now = millis();
     if (!g_monitorActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = g_pmFilterOn ? g_pmFilterChan : 1;
@@ -1161,6 +1251,7 @@ bool packetMonBegin(bool filtered, const uint8_t* mac, uint8_t channel) {
     packetMonReset();
     g_packetMon = true;
     if (!g_monitorActive) {
+        useAllPromiscuousFilters();
         esp_wifi_set_promiscuous_rx_cb(wifiFrameCb);
         esp_wifi_set_promiscuous(true);
         g_monitorChannel = g_pmFilterOn ? g_pmFilterChan : 1;
@@ -1287,20 +1378,21 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
         return false;
     }
     if (blespam::isRunning()) blespam::stop();
+    if (blephantom::isRunning()) blephantom::stop();
     if (g_scan != nullptr) {
         if (g_scan->isScanning()) g_scan->stop();
         g_scan->clearResults();
     }
     delay(150);
 
-    static BLEClient* client = nullptr;
-    if (client == nullptr) {
-        client = BLEDevice::createClient();
-        if (client == nullptr) {
+    if (g_gattClient == nullptr) {
+        g_gattClient = BLEDevice::createClient();
+        if (g_gattClient == nullptr) {
             appendLine(out, cap, len, "GATT client busy");
             return false;
         }
     }
+    BLEClient* client = g_gattClient;
 
     char macStr[18];
     formatMac(mac, macStr);
@@ -1324,12 +1416,16 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
     }
     appendLine(out, cap, len, "Connected");
 
+    // NimBLE's getServices() clears old services and starts service discovery
+    // on the connected link. It returns an empty map on a failed discovery.
     auto* services = client->getServices();
     const int svcCount = services != nullptr ? (int)services->size() : 0;
     bool linkUp = client->isConnected();
+    bool ok = linkUp && svcCount > 0;
     bool truncated = false;
     char line[112];
     if (!linkUp) {
+        ok = false;
         appendLine(out, cap, len, "Disconnected");
     } else if (svcCount == 0) {
         appendLine(out, cap, len, "Service discovery timeout");
@@ -1375,7 +1471,9 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
                 if (chr == nullptr) continue;
                 formatUuid(chr->getUUID(), uuid, sizeof uuid);
                 const bool readable = chr->canRead();
-                snprintf(line, sizeof line, " C %s%s", uuid, readable ? " R" : "");
+                const bool writable = chr->canWrite() || chr->canWriteNoResponse();
+                snprintf(line, sizeof line, " C %s%s%s", uuid, readable ? " R" : "",
+                         writable ? " *" : "");
                 appendLine(out, cap, len, line);
 
                 if (readable && canReadMore && reads < 24) {
@@ -1420,13 +1518,14 @@ bool gattEnumerate(uint8_t addrType, const uint8_t mac[6], char* out, size_t cap
         }
     }
 
+    if (!linkUp) ok = false;
     if (client->isConnected()) {
         client->disconnect();
         for (int i = 0; i < 100 && client->isConnected(); i++) delay(20);
     }
     delay(100);
     if (truncated) appendLine(out, cap, len, "...");
-    appendLine(out, cap, len, "Done");
-    return true;
+    appendLine(out, cap, len, ok ? "Done" : "Failed");
+    return ok;
 }
 }  // namespace radio
