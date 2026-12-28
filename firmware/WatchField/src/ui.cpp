@@ -3595,8 +3595,6 @@ void drawWatchFace(const UiView& v) {
     } else {
         snprintf(buf, sizeof buf, "%02d:%02d", v.clockH, v.clockM);
         textCenter(8, 120, 140, FG, bg, buf);
-        snprintf(buf, sizeof buf, ":%02d", v.clockS);
-        textCenter(2, 120, 194, ACCENT, bg, buf);
     }
     // Small battery label at the bottom, no border.
     const uint16_t battCol = pct < 0 ? DIM : (pct <= 5 ? RED : (pct < 18 ? 0xFFE0 : FG));
