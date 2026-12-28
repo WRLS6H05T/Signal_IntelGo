@@ -410,8 +410,8 @@ void stopRadioUsers() {
 
 // Low-power watch face: stop the radio, dim the AMOLED and show the clock.
 // The PCF85063 RTC supplies date/time when it has valid data; otherwise the
-// face shows time since boot with no date line. After the same idle time the
-// display turns off and the CPU sleeps (black deep sleep).
+// face shows time since boot with no date line. Only the watch face turns
+// black automatically after the idle time; normal screens and scans stay on.
 constexpr uint32_t LOW_POWER_IDLE_MS = 90000UL;
 
 void updateWatchClock() {
@@ -2082,17 +2082,8 @@ void loop() {
     // does not spend the antenna twice behind its back. On the fox hunt page
     // the sweep repeats for the selected signal only.
     const bool hostActive = console::hostSeen() && (now - g_lastHost < 25000UL);
-    const bool idleScreen = g_view.screen == UI_LIST || g_view.screen == UI_STATUS ||
-                            g_view.screen == UI_SETTINGS || g_view.screen == UI_DETAIL ||
-                            g_view.screen == UI_CLOCKSET;
-    // After 90 s with no input, turn the display black and sleep from the idle
-    // pages even if a scan is on: enterBlackSleep stops the scan and the radio.
-    // Wait for the current sweep to finish so the radio shuts down cleanly.
-    if (idleScreen && g_scanPhase == SCAN_IDLE && !hostActive &&
-        !Serial.available() && now - g_lastActivity >= LOW_POWER_IDLE_MS) {
-        enterBlackSleep();
-        return;
-    }
+    // No automatic sleep on normal screens: a scan keeps running. BOOT puts
+    // the watch into the watch face; only the watch face turns black by itself.
     if (g_view.screen != UI_PACKETMON && g_pmWant) g_pmWant = false;
     if (g_view.screen == UI_PACKETMON && g_pmWant && g_scanPhase == SCAN_IDLE) {
         startPacketMon();
