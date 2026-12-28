@@ -3908,6 +3908,27 @@ uint32_t g_glFlashUntil = 0;
 uint32_t g_glRng = 0x1234567u;
 int g_glFlashX = 0;
 int g_glFlashY = 0;
+uint8_t g_glFrameMode = 0;  // 0 none, 1 brief, 2 run, 3 over
+struct GlFramePrev {
+    bool shipOn;
+    int shipX;
+    bool enemyOn[GL_ENEMIES];
+    int enemyX[GL_ENEMIES];
+    int enemyY[GL_ENEMIES];
+    bool shotOn[GL_BULLETS];
+    int shotX[GL_BULLETS];
+    int shotY[GL_BULLETS];
+    bool eshotOn[GL_EBULLETS];
+    int eshotX[GL_EBULLETS];
+    int eshotY[GL_EBULLETS];
+    bool flashOn;
+    int flashX;
+    int flashY;
+    int score;
+    int wave;
+    int lives;
+};
+GlFramePrev g_glPrev;
 bool g_glAlive[GL_ENEMIES];
 GlShot g_glShots[GL_BULLETS];
 GlShot g_glEShots[GL_EBULLETS];
@@ -3950,6 +3971,7 @@ void glResetFormation() {
 }
 void glStartRun(uint32_t now) {
     g_glBrief = false;
+    g_glFrameMode = 0;
     g_glOn = true;
     g_glOver = false;
     g_glScore = 0;
@@ -4132,11 +4154,7 @@ bool glStep(uint32_t now) {
     return true;
 }
 
-void drawGalaxyGame() {
-    const int w = screenW();
-    const int h = screenH();
-    const uint32_t now = millis();
-    tft.fillScreen(0x0000);
+void glDrawStars(uint32_t now, int w, int h) {
     // Star field: fixed pseudo-random stars with light twinkle.
     for (int i = 0; i < 42; i++) {
         const int sx = (i * 73 + 17) % w;
@@ -4146,36 +4164,104 @@ void drawGalaxyGame() {
         else if (i % 3 == 0) c = DIM;
         tft.fillRect(sx, sy, 1, 1, c);
     }
-    tft.drawRect(0, 0, w, h, EDGE);
+}
+
+void drawGalaxyGame() {
+    const int w = screenW();
+    const int h = screenH();
+    const uint32_t now = millis();
+    const uint8_t mode = g_glBrief ? 1 : (g_glOver ? 3 : 2);
+    const bool reset = (mode != g_glFrameMode);
+    if (reset) {
+        // New screen or new mode: paint the whole frame once.
+        g_glFrameMode = mode;
+        memset(&g_glPrev, 0, sizeof g_glPrev);
+        g_glPrev.score = -1;
+        g_glPrev.wave = -1;
+        g_glPrev.lives = -1;
+        tft.fillScreen(0x0000);
+        glDrawStars(now, w, h);
+        tft.drawRect(0, 0, w, h, EDGE);
+    }
+    const int py = glPlayerY();
+    const int px = g_glPlayerX;
+
+    if (mode == 1 || mode == 3) {
+        // Brief and game-over screens do not move: draw them once only.
+        if (!reset) return;
+        char buf[48];
+        snprintf(buf, sizeof buf, "SCORE %d", g_glScore);
+        text(2, 8, 7, FG, 0x0000, buf);
+        snprintf(buf, sizeof buf, "WAVE %d", g_glWave);
+        textRight(2, w - 8, 7, ACCENT, 0x0000, buf);
+        if (mode == 1) {
+            const int bx = 14, bw = w - 28;
+            const int bh = 190;
+            const int by = (h - bh) / 2 + 4;
+            tft.fillRoundRect(bx, by, bw, bh, 14, PANEL);
+            tft.drawRoundRect(bx, by, bw, bh, 14, ACCENT);
+            textCenter(4, w / 2, by + 28, ACCENT, PANEL, "NEON RAID");
+            textCenter(1, w / 2, by + 52, DIM, PANEL, "HACKER SPACE SHOOTER");
+            textCenter(1, w / 2, by + 78, FG, PANEL, "YOU: ROOT SHIP");
+            textCenter(1, w / 2, by + 94, FG, PANEL, "THEM: ICE DRONE SWARM");
+            textCenter(1, w / 2, by + 120, DIM, PANEL, "DRAG / < >: MOVE SHIP");
+            textCenter(1, w / 2, by + 136, DIM, PANEL, "TAP / SELECT: FIRE PACKETS");
+            textCenter(1, w / 2, by + 152, DIM, PANEL, "CLEAR EACH WAVE TO SCORE");
+            textCenter(2, w / 2, by + 174, AMBER, PANEL, "TAP TO START");
+            return;
+        }
+    }
+
+    if (mode == 2) {
+        // Run mode: erase only the moving parts of the last frame instead of
+        // clearing the whole screen. The border and background stay steady.
+        if (g_glPrev.shipOn) tft.fillRect(g_glPrev.shipX - 10, py - 12, 21, 19, 0x0000);
+        for (int e = 0; e < GL_ENEMIES; e++) {
+            if (g_glPrev.enemyOn[e]) {
+                tft.fillRect(g_glPrev.enemyX[e] - 10, g_glPrev.enemyY[e] - 8, 20, 14, 0x0000);
+            }
+        }
+        for (int i = 0; i < GL_BULLETS; i++) {
+            if (g_glPrev.shotOn[i]) {
+                tft.fillRect(g_glPrev.shotX[i] - 3, g_glPrev.shotY[i] - 1, 7, 9, 0x0000);
+            }
+        }
+        for (int i = 0; i < GL_EBULLETS; i++) {
+            if (g_glPrev.eshotOn[i]) {
+                tft.fillRect(g_glPrev.eshotX[i] - 3, g_glPrev.eshotY[i] - 1, 7, 8, 0x0000);
+            }
+        }
+        if (g_glPrev.flashOn) {
+            tft.fillRect(g_glPrev.flashX - 9, g_glPrev.flashY - 9, 19, 18, 0x0000);
+        }
+        if (g_glPrev.score != g_glScore) tft.fillRect(0, 4, w / 2, 20, 0x0000);
+        if (g_glPrev.wave != g_glWave) tft.fillRect(w / 2, 4, w / 2, 20, 0x0000);
+        if (g_glPrev.lives != g_glLives) tft.fillRect(0, h - 14, w, 12, 0x0000);
+        glDrawStars(now, w, h);
+        tft.drawRect(0, 0, w, h, EDGE);
+    }
 
     char buf[48];
-    snprintf(buf, sizeof buf, "SCORE %d", g_glScore);
-    text(2, 8, 7, FG, 0x0000, buf);
-    snprintf(buf, sizeof buf, "WAVE %d", g_glWave);
-    textRight(2, w - 8, 7, ACCENT, 0x0000, buf);
-
-    if (g_glBrief) {
-        const int bx = 14, bw = w - 28;
-        const int bh = 190;
-        const int by = (h - bh) / 2 + 4;
-        tft.fillRoundRect(bx, by, bw, bh, 14, PANEL);
-        tft.drawRoundRect(bx, by, bw, bh, 14, ACCENT);
-        textCenter(4, w / 2, by + 28, ACCENT, PANEL, "NEON RAID");
-        textCenter(1, w / 2, by + 52, DIM, PANEL, "HACKER SPACE SHOOTER");
-        textCenter(1, w / 2, by + 78, FG, PANEL, "YOU: ROOT SHIP");
-        textCenter(1, w / 2, by + 94, FG, PANEL, "THEM: ICE DRONE SWARM");
-        textCenter(1, w / 2, by + 120, DIM, PANEL, "DRAG / < >: MOVE SHIP");
-        textCenter(1, w / 2, by + 136, DIM, PANEL, "TAP / SELECT: FIRE PACKETS");
-        textCenter(1, w / 2, by + 152, DIM, PANEL, "CLEAR EACH WAVE TO SCORE");
-        textCenter(2, w / 2, by + 174, AMBER, PANEL, "TAP TO START");
-        return;
+    if (g_glPrev.score != g_glScore) {
+        snprintf(buf, sizeof buf, "SCORE %d", g_glScore);
+        text(2, 8, 7, FG, 0x0000, buf);
+        g_glPrev.score = g_glScore;
+    }
+    if (g_glPrev.wave != g_glWave) {
+        snprintf(buf, sizeof buf, "WAVE %d", g_glWave);
+        textRight(2, w - 8, 7, ACCENT, 0x0000, buf);
+        g_glPrev.wave = g_glWave;
+    }
+    if (g_glPrev.lives != g_glLives) {
+        snprintf(buf, sizeof buf, "ROOT x%d", g_glLives);
+        textCenter(1, w / 2, h - 10, DIM, 0x0000, buf);
+        g_glPrev.lives = g_glLives;
     }
 
     // Player ship (blinks briefly after a hit).
-    const int py = glPlayerY();
-    const int px = g_glPlayerX;
     const bool blink = (int32_t)(g_glInvulnUntil - now) > 0 && ((now / 90u) & 1u);
-    if (!blink && !g_glOver) {
+    const bool shipOn = !blink && !g_glOver;
+    if (shipOn) {
         tft.fillRect(px - 1, py - 11, 2, 9, FG);
         tft.fillRect(px - 6, py - 2, 12, 6, ACCENT);
         tft.fillRect(px - 9, py + 3, 4, 3, ACCENT);
@@ -4212,14 +4298,37 @@ void drawGalaxyGame() {
         tft.fillRect(g_glEShots[i].x - 1, g_glEShots[i].y, 2, 6, RED);
         tft.fillRect(g_glEShots[i].x - 2, g_glEShots[i].y + 1, 4, 2, AMBER);
     }
-    if ((int32_t)(g_glFlashUntil - now) > 0) {
+    const bool flashOn = (int32_t)(g_glFlashUntil - now) > 0;
+    if (flashOn) {
         const int fx = g_glFlashX, fy = g_glFlashY;
         tft.fillRect(fx - 8, fy, 16, 1, AMBER);
         tft.fillRect(fx, fy - 8, 1, 16, AMBER);
     }
-    // Remaining lives at the bottom.
-    snprintf(buf, sizeof buf, "ROOT x%d", g_glLives);
-    textCenter(1, w / 2, h - 10, DIM, 0x0000, buf);
+
+    if (mode == 2) {
+        g_glPrev.shipOn = shipOn;
+        g_glPrev.shipX = px;
+        for (int e = 0; e < GL_ENEMIES; e++) {
+            g_glPrev.enemyOn[e] = g_glAlive[e];
+            if (g_glAlive[e]) {
+                g_glPrev.enemyX[e] = glEnemyX(e % GL_COLS, now);
+                g_glPrev.enemyY[e] = glEnemyY(e / GL_COLS);
+            }
+        }
+        for (int i = 0; i < GL_BULLETS; i++) {
+            g_glPrev.shotOn[i] = g_glShots[i].on;
+            g_glPrev.shotX[i] = g_glShots[i].x;
+            g_glPrev.shotY[i] = g_glShots[i].y;
+        }
+        for (int i = 0; i < GL_EBULLETS; i++) {
+            g_glPrev.eshotOn[i] = g_glEShots[i].on;
+            g_glPrev.eshotX[i] = g_glEShots[i].x;
+            g_glPrev.eshotY[i] = g_glEShots[i].y;
+        }
+        g_glPrev.flashOn = flashOn;
+        g_glPrev.flashX = g_glFlashX;
+        g_glPrev.flashY = g_glFlashY;
+    }
 
     if (g_glOver) {
         const int bx = 18, bw = w - 36;
@@ -4426,6 +4535,7 @@ bool gameSpotted() {
 
 void galaxyStart() {
     g_glBrief = true;
+    g_glFrameMode = 0;
     g_glOn = false;
     g_glOver = false;
     g_glScore = 0;
