@@ -83,6 +83,36 @@ uint8_t g_pmChan = 1;
 
 void clampToolSelection();
 
+/** Tools own the radio only through their own on/off controls: no sweep runs here. */
+bool isToolScreen(int screen) {
+    switch (screen) {
+        case UI_TOOLS:
+        case UI_CALC:
+        case UI_CHANNELS:
+        case UI_PROBES:
+        case UI_WPS:
+        case UI_SECURITY:
+        case UI_ALERTS:
+        case UI_PHANTOM:
+        case UI_PACKETMON:
+        case UI_SPAM:
+        case UI_SDR:
+        case UI_BLEWATCH:
+        case UI_HIDDEN:
+        case UI_CLIENTS:
+        case UI_OPENAPS:
+        case UI_TWINS:
+        case UI_TERMEDIT:
+        case UI_BLEPHANTOM:
+        case UI_GAMES:
+        case UI_GHOSTMAZE:
+        case UI_GALAXY:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void clampSelection() {
     const int n = radio::orderCount();
     if (n == 0) {
@@ -449,6 +479,12 @@ void toggleScan() {
         g_dirty = true;
         return;
     }
+    if (isToolScreen(g_view.screen)) {
+        strncpy(g_view.notice, "scans are off in tools", sizeof g_view.notice - 1);
+        g_view.notice[sizeof g_view.notice - 1] = '\0';
+        g_dirty = true;
+        return;
+    }
     g_view.scanOn = true;
     g_lastSweep = millis() - SWEEP_PERIOD_MS;
     if (g_scanPhase == SCAN_IDLE && g_view.screen != UI_ENUM && g_view.screen != UI_HUNT) {
@@ -536,6 +572,9 @@ void clampToolTop() {
 }
 
 void openToolScreen(UiScreen screen) {
+    // Entering the tools menu stops the background sweep and every radio tool.
+    if (screen == UI_TOOLS) stopRadioUsers();
+    else if (g_scanPhase != SCAN_IDLE) cancelSweep();
     g_view.screen = screen;
     g_view.toolTop = 0;
     if (screen == UI_TOOLS) g_view.toolSel = 0;
@@ -673,8 +712,8 @@ void detailMonOrEnum() {
 }
 
 void detailScanClients() {
-    startClientScan();
     openToolScreen(UI_CLIENTS);
+    startClientScan();
 }
 
 void togglePhantom() {
@@ -1167,7 +1206,7 @@ void handleButtons() {
             g_dirty = true;
         } else if (g_view.screen == UI_SDR) {
             toggleSdrHold();
-        } else {
+        } else if (!isToolScreen(g_view.screen)) {
             toggleScan();
         }
         return;
@@ -1913,7 +1952,7 @@ void loop() {
         startPacketMon();
     }
     if (g_view.scanOn && g_scanPhase == SCAN_IDLE && !hostActive && !g_enumPending &&
-        g_view.screen != UI_ENUM && g_view.screen != UI_SDR && !g_sdrUiActive &&
+        g_view.screen != UI_ENUM && !isToolScreen(g_view.screen) && !g_sdrUiActive &&
         !phantom::active() && !blespam::isRunning() && !blephantom::isRunning() &&
         radio::streamMode() == 0 && !radio::packetMonActive() && !g_pmWant) {
         if (g_view.screen == UI_HUNT) {

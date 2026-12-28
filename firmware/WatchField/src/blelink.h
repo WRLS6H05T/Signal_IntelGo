@@ -22,6 +22,15 @@ constexpr const char* DATA_UUID = "7a1f5e21-3c6b-4a2e-9f1d-5b8c2d4e6f70";
  */
 void begin();
 
+/** Loads the saved BLE link switch (default on). Call before radio::begin(). */
+void loadSetting();
+
+/** True when the BLE console link is allowed to advertise. */
+bool enabled();
+
+/** Turns the BLE console link on or off, saves the choice and starts or stops advertising. */
+void setEnabled(bool on);
+
 /**
  * Clears the saved server/characteristic pointers before BLEDevice::deinit.
  * Call this just before deinit so begin() rebuilds the service afterwards.

@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "oui.h"
@@ -1242,6 +1243,15 @@ void drawSettings(const UiView& v) {
     textCenter(2, fsx + fsw / 2, fsy + fsh / 2, g_fullSleep ? ACCENT_FG : HEAD_FG, fsfill,
                g_fullSleep ? "FULL SLEEP: ON" : "FULL SLEEP: OFF");
     tft.drawRoundRect(fsx, fsy, fsw, fsh, 10, g_fullSleep ? ACCENT : EDGE);
+
+    // BLE link toggle: the phone subscribes to the Watch console while wardriving.
+    const int blx = setupBleX();
+    const bool linkOn = blelink::enabled();
+    const uint16_t blfill = linkOn ? ACCENT : HEAD;
+    tft.fillRoundRect(blx, fsy, setupBleW(), fsh, 10, blfill);
+    textCenter(2, blx + setupBleW() / 2, fsy + fsh / 2, linkOn ? ACCENT_FG : HEAD_FG, blfill,
+               linkOn ? "BLE LINK: ON" : "BLE LINK: OFF");
+    tft.drawRoundRect(blx, fsy, setupBleW(), fsh, 10, linkOn ? ACCENT : EDGE);
 
     const int cw = setupCellW();
     const int ch = setupGridH();

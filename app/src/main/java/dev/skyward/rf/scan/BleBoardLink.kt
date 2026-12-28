@@ -70,6 +70,8 @@ class BleBoardLink(
 
     private val assembler = BleTranscriptAssembler(MAX_TEXT)
 
+    fun isRunning(): Boolean = running
+
     fun start() {
         if (running) return
         running = true

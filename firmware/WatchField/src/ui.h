@@ -233,10 +233,18 @@ inline int setupSleepH() {
     return h;
 }
 inline int setupSleepY() { return setupOpenY() + setupOpenH() + 6; }
-inline int setupSleepW() { return settingsCtlW(); }
+inline int setupSleepW() { return (settingsCtlW() - 6) / 2; }
 inline bool setupSleepAt(int x, int y) {
     return x >= setupSleepX() && x < setupSleepX() + setupSleepW() &&
            y >= setupSleepY() && y < setupSleepY() + setupSleepH();
+}
+// BLE link on/off beside FULL SLEEP: lets the Watch send sweeps to the phone while wardriving.
+inline int setupBleX() { return setupSleepX() + setupSleepW() + 6; }
+inline int setupBleY() { return setupSleepY(); }
+inline int setupBleW() { return setupSleepW(); }
+inline bool setupBleAt(int x, int y) {
+    return x >= setupBleX() && x < setupBleX() + setupBleW() &&
+           y >= setupBleY() && y < setupBleY() + setupSleepH();
 }
 // Setup grid under SETTINGS: CLOCK, TOOLS / STATUS, GAMES (two large rows).
 inline int setupCellW() { return (settingsCtlW() - 6) / 2; }

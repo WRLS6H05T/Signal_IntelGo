@@ -127,10 +127,14 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
         val esp: Boolean = false,
         /** ESP-SDR chip code: S3, C5, C6, ESP32... */
         val family: String = "",
-        /** True when the CAPS reply names the ESPsoup firmware fork (protocol-compatible). */
+        /** True when the CAPS reply names the ESPsoup firmware fork. */
         val espSoup: Boolean = false,
         /** CAPS tokens the board advertised, kept for the SDR tab readout. */
         val caps: List<String> = emptyList(),
+        /** True when this ESPsoup board can run the GFSK packet catcher and decode finds. */
+        val soupScanAvailable: Boolean = false,
+        /** True while the ESPsoup finds scan runs instead of the spectrum stream. */
+        val soupScanning: Boolean = false,
     )
 
     private val _state = MutableStateFlow(Status())
@@ -138,6 +142,17 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
 
     private val _spectrum = MutableStateFlow(FloatArray(Spectrum.BINS) { Spectrum.FLOOR })
     val spectrum: StateFlow<FloatArray> = _spectrum
+
+    /** Decoded ESPsoup finds, newest first. Empty on a board without the packet catcher. */
+    private val _finds = MutableStateFlow<List<EspSoup.Find>>(emptyList())
+    val finds: StateFlow<List<EspSoup.Find>> = _finds
+
+    private val findLock = Any()
+    private val findMap = LinkedHashMap<String, EspSoup.Find>()
+
+    /** On by default for an ESPsoup board: the SDR tab can still switch back to the spectrum. */
+    @Volatile
+    private var soupScan = true
 
     /** Where the pin goes: the phone's own fix, read at the moment recording starts. */
     @Volatile
@@ -252,6 +267,24 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
         ruledOutIds.clear()
         _state.value = Status(detail = "off")
         _spectrum.value = FloatArray(Spectrum.BINS) { Spectrum.FLOOR }
+        synchronized(findLock) {
+            findMap.clear()
+            _finds.value = emptyList()
+        }
+    }
+
+    /** Turns the ESPsoup GFSK finds scan on or off (spectrum stays available). */
+    fun setEspSoupScan(on: Boolean) {
+        soupScan = on
+        _state.value = _state.value.copy(soupScanning = on && _state.value.soupScanAvailable && active.get())
+    }
+
+    /** Empties the findings list. */
+    fun clearEspSoupFinds() {
+        synchronized(findLock) {
+            findMap.clear()
+            _finds.value = emptyList()
+        }
     }
 
     /** Tuned centre, in MHz. Applied the next time the dongle is opened, or live for ESP-SDR. */
@@ -543,6 +576,7 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
             }.getOrNull()?.let { EspSdr.parseCaps(it) }.orEmpty()
             val espSoup = EspSdr.isEspSoupCaps(caps)
             val boardLabel = if (espSoup) "ESPsoup" else "ESP-SDR"
+            val soupGfsk = espSoup && "GFSKPKT" in caps
             _state.value = Status(
                 attached = true,
                 name = "${chip.deviceName} $boardLabel",
@@ -552,6 +586,7 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
                 family = chip.code,
                 espSoup = espSoup,
                 caps = caps.sorted(),
+                soupScanAvailable = soupGfsk,
             )
 
             val defaultTransport = if (device.vendorId == VID_ESPRESSIF) "USB" else "UART"
@@ -610,11 +645,22 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
                 detail = "$boardLabel · ${chip.deviceName}",
                 espSoup = espSoup,
                 caps = caps.sorted(),
+                soupScanAvailable = soupGfsk,
             )
 
             val hasSpecN = "SPECN" in caps
+            val hasFreqK = espSoup && "FREQK" in caps
             var tunedFreq = -1
             while (active.get()) {
+                // ESPsoup finds: the on-chip GFSK packet catcher scans the three BLE channels
+                // and decodes the packets into the findings list. The spectrum returns as soon
+                // as the operator switches the scan off.
+                if (soupGfsk && soupScan) {
+                    val ok = streamSoupScan(port, hasFreqK)
+                    tunedFreq = -1
+                    if (!ok) break
+                    continue
+                }
                 val want = EspSdr.nearestFrequency(chip.code, requestedMhz, extended, range)
                 if (want != tunedFreq) {
                     // ESPsoup adds 1 kHz steps (FREQK). Upstream ESP-SDR stays on 1 MHz FREQ.
@@ -652,6 +698,102 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
             active.set(false)
             if (currentDeviceId == device.deviceId) currentDeviceId = -1
         }
+    }
+
+    private fun publishFind(f: EspSoup.Find) {
+        synchronized(findLock) {
+            val sorted = EspSoup.merge(findMap, f, limit = 100)
+            findMap.clear()
+            for (item in sorted) findMap[item.key] = item
+            _finds.value = sorted
+        }
+    }
+
+    /**
+     * ESPsoup finds scan: walks the three BLE advertising channels (37/38/39), runs the on-chip
+     * GFSK BLE packet catcher and decodes each packet into the findings list. Stops the current
+     * GFSK run and restores the gain when the scan is switched off.
+     */
+    private fun streamSoupScan(
+        port: EspPort,
+        hasFreqK: Boolean,
+    ): Boolean {
+        val channels = listOf(2402 to 37, 2426 to 38, 2480 to 39)
+        _state.value = _state.value.copy(streaming = true, soupScanning = true)
+        // Fixed gain: the hardware AGC changes gain inside a BLE packet and breaks GFSK.
+        port.writeLine("GAIN MANUAL 60")
+        port.readLine(600)
+        var count = 0
+        while (active.get() && soupScan) {
+            val (mhz, chan) = channels[count % channels.size]
+            count++
+            val tuneCmd = if (hasFreqK) "FREQK ${mhz * 1000}" else "FREQ $mhz"
+            port.writeLine(tuneCmd)
+            val tuneReply = port.readLine(2000)
+            if (tuneReply == null || tuneReply.startsWith("ERR")) {
+                _state.value = _state.value.copy(
+                    streaming = false,
+                    soupScanning = false,
+                    detail = "ESPsoup tune failed${if (tuneReply != null) ": $tuneReply" else ""}",
+                )
+                // Fall back to the normal spectrum path, which reports tune errors in one place.
+                soupScan = false
+                return active.get()
+            }
+            // 8 MS/s, decimate by 2, 1 Mbit BLE, mode 0 (BLE PDU + CRC-24), channel fixed.
+            port.writeLine("GFSK 4 2 1000 0 255 8E89BED6 32 1 $chan 1")
+            var start = port.readLine(3000)
+            if (start == null || start.startsWith("ERR")) {
+                // Stricter builds may reject the optional tail; defaults are BLE 1 Mbit.
+                port.discardInput()
+                port.writeLine("GFSK 4 2 1000 0")
+                start = port.readLine(3000)
+            }
+            if (start == null || !start.startsWith("OK GFSK")) {
+                _state.value = _state.value.copy(
+                    streaming = false,
+                    soupScanning = false,
+                    detail = "ESPsoup packet catcher refused${if (start != null) ": $start" else ""}",
+                )
+                soupScan = false
+                port.writeLine("GAIN HARDWARE")
+                port.readLine(600)
+                return active.get()
+            }
+            _state.value = _state.value.copy(
+                streaming = true,
+                soupScanning = true,
+                centerMhz = mhz.toDouble(),
+                detail = "ESPsoup finds · BLE ch $chan · $mhz MHz",
+            )
+            val parser = EspSoup.GfskParser()
+            val deadline = SystemClock.elapsedRealtime() + 2500
+            var packets = _state.value.frames
+            while (active.get() && soupScan && SystemClock.elapsedRealtime() < deadline && !parser.ended) {
+                val chunk = port.readAvailable(120)
+                if (chunk != null) {
+                    for (pkt in parser.feed(chunk)) {
+                        packets++
+                        if ((pkt.flags and EspSoup.FLAG_BLE_PDU) != 0) {
+                            EspSoup.decodeBle(pkt, mhz)?.let { find -> publishFind(find) }
+                        }
+                    }
+                    _state.value = _state.value.copy(frames = packets)
+                }
+            }
+            // Stop the continuous GFSK run and wait for its END line.
+            port.writeLine("STOP")
+            val stopDeadline = SystemClock.elapsedRealtime() + 1500
+            while (active.get() && SystemClock.elapsedRealtime() < stopDeadline && !parser.ended) {
+                val chunk = port.readAvailable(120)
+                if (chunk != null) parser.feed(chunk)
+            }
+            port.discardInput()
+        }
+        port.writeLine("GAIN HARDWARE")
+        port.readLine(600)
+        _state.value = _state.value.copy(soupScanning = false)
+        return active.get()
     }
 
     private fun streamSpec(

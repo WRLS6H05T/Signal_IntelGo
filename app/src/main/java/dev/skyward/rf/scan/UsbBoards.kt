@@ -443,6 +443,7 @@ class UsbBoards(private val context: Context) {
 
     fun current(): List<Board> = _state.value
 
+    @Synchronized
     fun start() {
         if (registered) return
         val mgr = manager ?: return
@@ -465,11 +466,9 @@ class UsbBoards(private val context: Context) {
             for (device in mgr.deviceList.values) onAttached(device)
         }
         ensureWatchdog()
-        // The wireless half of the same roster: it runs whenever the cable
-        // watcher does, so one switch turns on boards however they answer.
-        bleLink.start()
     }
 
+    @Synchronized
     fun stop() {
         if (registered) runCatching { context.unregisterReceiver(receiver) }
         registered = false
@@ -480,9 +479,29 @@ class UsbBoards(private val context: Context) {
         manual.clear()
         devices.clear()
         attached.clear()
-        bleLink.stop()
-        wireless.clear()
         publish()
+    }
+
+    /** True while the BLE board link is looking for or connected to a field tool. */
+    fun isBleLinkRunning(): Boolean = bleLink.isRunning()
+
+    /**
+     * Turns the drive's BLE board link on or off without touching the USB watcher.
+     *
+     * The Watch, CYD and Attaky advertise the same console service; while this is on the
+     * phone listens for them and any sweep that arrives is logged in the drive.
+     */
+    @Synchronized
+    fun setBleLink(on: Boolean) {
+        if (on) {
+            bleLink.start()
+            return
+        }
+        bleLink.stop()
+        if (wireless.isNotEmpty()) {
+            wireless.clear()
+            publish()
+        }
     }
 
     fun rescan() {

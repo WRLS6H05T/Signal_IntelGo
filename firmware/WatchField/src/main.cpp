@@ -1807,6 +1807,11 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
+        if (ui::setupBleAt(t.x, t.y)) {
+            blelink::setEnabled(!blelink::enabled());
+            g_dirty = true;
+            return;
+        }
         if (ui::setupSleepAt(t.x, t.y)) {
             ui::setFullSleep(!ui::fullSleep());
             g_dirty = true;
@@ -1934,6 +1939,7 @@ void setup() {
     sdr::begin();
     hw::begin();
     speaker::powerDown();  // amplifier stays off until a sound is played
+    blelink::loadSetting();
     radio::begin();
     phantom::begin();
     Serial.printf("[SD] card %s\r\n", storage::sdReady() ? "mounted" : "absent");

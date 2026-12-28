@@ -9,12 +9,12 @@
     "name": "SignalIntelGo-CYD-1.5.0.bin",
     "device": "Freenove CYD 2.8 (ESP32)",
     "offset": "0x10000",
-    "size": 2733840
+    "size": 2729968
   },
   {
     "name": "SignalIntelGo-Watch-1.5.0.bin",
     "device": "Waveshare S3 AMOLED 2.06 (merged)",
     "offset": "0x0",
-    "size": 2403040
+    "size": 2403712
   }
 ]

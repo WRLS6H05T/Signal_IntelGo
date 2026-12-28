@@ -242,6 +242,22 @@ fun SdrBody(
             color = if (status.streaming) Sky.textDim else Sky.warn,
             fontSize = 9.sp,
         )
+        if (status.soupScanAvailable) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SoupModeButton("FINDS", active = status.soupScanning) { c.sdr.setEspSoupScan(true) }
+                SoupModeButton("SPECTRUM", active = !status.soupScanning) { c.sdr.setEspSoupScan(false) }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (status.soupScanning) "ESPsoup BLE scan" else "ESPsoup spectrum",
+                    color = Sky.textDim,
+                    fontSize = 8.sp,
+                )
+            }
+        }
         if (status.espSoup && status.caps.isNotEmpty()) {
             Spacer(Modifier.height(3.dp))
             val fork = status.caps.filter {
@@ -260,6 +276,19 @@ fun SdrBody(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun SoupModeButton(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) Sky.sdr.copy(alpha = 0.28f) else Sky.outline.copy(alpha = 0.3f))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(label, style = SkywardThemeLabel(), color = if (active) Sky.sdr else Sky.textDim, fontSize = 8.sp)
     }
 }
 

@@ -3841,12 +3841,12 @@ void drawMazeGame() {
             tft.fillRect(cx + 3, cy + cell - 5, bw * p / 100, 2, AMBER);
         }
     }
-    static const uint16_t kBotCols[MZ_GHOSTS] = {AMBER, PURPLE, GREEN};
+    const uint16_t botCols[MZ_GHOSTS] = {AMBER, PURPLE, GREEN};
     for (int i = 0; i < MZ_GHOSTS; i++) {
         if (g_mzGx[i] < vx0 || g_mzGx[i] > vx1 || g_mzGy[i] < vy0 || g_mzGy[i] > vy1) continue;
         const int gx = ox + (g_mzGx[i] - vx0) * cell;
         const int gy = oy + (g_mzGy[i] - vy0) * cell;
-        const uint16_t col = fright ? ACCENT : kBotCols[i];
+        const uint16_t col = fright ? ACCENT : botCols[i];
         if (i == 2 && !fright && g_mzScanOn) {
             // Scanner radar ring while it stops to scan.
             tft.drawRoundRect(gx - 5, gy - 5, cell + 10, cell + 10, 6, GREEN);
@@ -4191,14 +4191,14 @@ void drawGalaxyGame() {
     }
 
     // Enemy ICE drones.
-    static const uint16_t kRowCol[GL_ROWS] = {PURPLE, ACCENT, AMBER, GREEN};
+    const uint16_t rowCol[GL_ROWS] = {PURPLE, ACCENT, AMBER, GREEN};
     for (int e = 0; e < GL_ENEMIES; e++) {
         if (!g_glAlive[e]) continue;
         const int col = e % GL_COLS;
         const int row = e / GL_COLS;
         const int ex = glEnemyX(col, now);
         const int ey = glEnemyY(row);
-        const uint16_t c = kRowCol[row % GL_ROWS];
+        const uint16_t c = rowCol[row % GL_ROWS];
         tft.fillRoundRect(ex - 7, ey - 4, 14, 8, 3, c);
         tft.fillRect(ex - 3, ey - 7, 6, 4, c);
         tft.fillRect(ex - 9, ey + 2, 2, 3, c);

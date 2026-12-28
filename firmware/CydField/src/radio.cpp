@@ -31,11 +31,13 @@ extern "C" esp_err_t __real_esp_wifi_init(const wifi_init_config_t* config);
 extern "C" esp_err_t __wrap_esp_wifi_init(const wifi_init_config_t* config) {
     if (config == nullptr) return __real_esp_wifi_init(config);
     wifi_init_config_t cfg = *config;
-    cfg.static_rx_buf_num = 4;
-    cfg.dynamic_rx_buf_num = 8;
-    cfg.static_tx_buf_num = 4;
-    cfg.dynamic_tx_buf_num = 8;
-    cfg.cache_tx_buf_num = 4;
+    // Keep the pools small: BLE + the BLE link need ~90 KiB, and the classic
+    // ESP32 only has 320 KiB DRAM. Low pools leave heap for BLE events and scans.
+    cfg.static_rx_buf_num = 2;
+    cfg.dynamic_rx_buf_num = 4;
+    cfg.static_tx_buf_num = 2;
+    cfg.dynamic_tx_buf_num = 4;
+    cfg.cache_tx_buf_num = 2;
     cfg.ampdu_rx_enable = 0;
     cfg.ampdu_tx_enable = 0;
     return __real_esp_wifi_init(&cfg);
@@ -46,7 +48,7 @@ namespace {
 using namespace radio;
 
 FieldSignal g_table[MAX_SIGNALS];
-constexpr int MAX_CLIENT_INFO = 16;
+constexpr int MAX_CLIENT_INFO = 8;
 ClientInfo g_clientInfo[MAX_CLIENT_INFO];
 int g_count = 0;
 uint32_t g_stamp = 0;
@@ -68,7 +70,7 @@ uint8_t g_monitorChannel = 1;
 uint32_t g_monitorHopMs = 0;
 
 // On-screen packet monitor state.
-constexpr int PM_RING = 24;
+constexpr int PM_RING = 8;
 PacketInfo g_pmRing[PM_RING];
 volatile uint8_t g_pmHead = 0;
 volatile uint8_t g_pmStored = 0;

@@ -54,7 +54,7 @@ constexpr int PIN_SD_MOSI = 23;
 constexpr uint32_t CONSOLE_BAUD = 115200;
 
 // --- Signal table ---
-constexpr int MAX_SIGNALS = 56;  // 32 KiB of DRAM is reserved for SDR capture
+constexpr int MAX_SIGNALS = 40;  // keep DRAM free for BLE + Wi-Fi + the BLE link
 constexpr uint32_t SIGNAL_STALE_MS = 5UL * 60UL * 1000UL;
 
 // Standalone sweep cadence when no host is polling.

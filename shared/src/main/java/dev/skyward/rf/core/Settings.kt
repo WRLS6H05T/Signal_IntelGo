@@ -115,6 +115,14 @@ data class Settings(
     val esp32Enabled: Boolean = false,
     /** GhostESP, ESP32 Marauder, Biscuit and anything else ESP32 plugged into the USB port. */
     val esp32UsbEnabled: Boolean = false,
+    /**
+     * Link the Watch and other field tools over BLE while wardriving.
+     *
+     * On, the phone subscribes to the tool's BLE console and its Wi-Fi and BLE sweeps are
+     * logged in the drive that is recording. Off, the link is left alone and no BLE sweep
+     * joins the drive. Independent of the ESP32 sensors and USB switches.
+     */
+    val driveBleLinkEnabled: Boolean = false,
     val esp32MqttEnabled: Boolean = false,
     val esp32Broker: String = "tcp://broker.hivemq.com:1883",
     val esp32Topic: String = "skyward/esp32/#",
@@ -233,6 +241,7 @@ class SettingsStore(private val store: FileStore) {
             meshCoreEnabled = false,
             esp32Enabled = false,
             esp32UsbEnabled = false,
+            driveBleLinkEnabled = false,
             esp32MqttEnabled = false,
             subGhzEnabled = false,
             sdrEnabled = false,

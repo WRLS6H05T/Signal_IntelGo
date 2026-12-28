@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -50,6 +51,7 @@ import dev.skyward.rf.core.WifiBand
 import dev.skyward.rf.core.WifiSecurity
 import dev.skyward.rf.core.WifiVendor
 import dev.skyward.rf.peer.PeerProtocol
+import dev.skyward.rf.scan.UsbBoards
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.wardrive.LoggedCounts
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +67,8 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
     val rf by c.airspace.rfSnapshot.collectAsState()
     val counts by c.airspace.loggedCounts.collectAsState()
     val sky by c.airspace.state.collectAsState()
+    val settings by c.settingsStore.state.collectAsState()
+    val usbBoards by c.esp32Usb.state.collectAsState()
 
     val wifiOk = c.rf.hasWifiPermission()
     val bleOk = c.rf.hasBlePermission()
@@ -238,6 +242,75 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                 }
                 Spacer(Modifier.height(12.dp))
                 LiveGpsRow(c, counts)
+            }
+        }
+
+        // ---- Watch BLE link: sweeps from the field tools join this drive ----
+        item {
+            val bleBoards = usbBoards.filter { it.transport == UsbBoards.Transport.BLE }
+            SectionCard(
+                title = "BLE link",
+                trailing = when {
+                    !settings.driveBleLinkEnabled -> "off"
+                    bleBoards.isNotEmpty() -> "linked"
+                    !bleOk -> "permission"
+                    else -> "searching"
+                },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Watch BLE link", color = Sky.text, fontSize = 13.sp)
+                        Text(
+                            "Link the Watch over Bluetooth and log its Wi-Fi and BLE sweeps in this drive.",
+                            color = Sky.textDim,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    Switch(
+                        checked = settings.driveBleLinkEnabled,
+                        onCheckedChange = { on ->
+                            c.settingsStore.update { it.copy(driveBleLinkEnabled = on) }
+                            c.esp32Usb.setBleLink(on)
+                            if (on && !bleOk) onFixPermissions()
+                        },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                if (!settings.driveBleLinkEnabled) {
+                    Text(
+                        "Off. Turn on to receive Watch sweeps over BLE.",
+                        color = Sky.textDim,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    if (bleBoards.isEmpty()) {
+                        Text(
+                            "Searching. Turn on BLE LINK on the Watch (SETUP > BLE LINK).",
+                            color = Sky.textDim,
+                            fontSize = 11.sp,
+                        )
+                    } else {
+                        bleBoards.forEach { b ->
+                            KeyValueRow("Board", b.label)
+                            KeyValueRow(
+                                "Last sweep",
+                                "${b.sweep.aps.size} Wi-Fi \u00b7 ${b.sweep.devices.size} BLE",
+                            )
+                        }
+                    }
+                    KeyValueRow(
+                        "Logged in this drive",
+                        "${wd.wifiCount} Wi-Fi \u00b7 ${wd.bleCount} BLE",
+                        Sky.warn,
+                    )
+                    if (!wd.active) {
+                        Text(
+                            "Start the drive to log these signals.",
+                            color = Sky.textDim,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
             }
         }
 
