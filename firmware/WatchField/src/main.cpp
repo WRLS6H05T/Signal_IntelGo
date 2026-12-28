@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
@@ -2008,6 +2009,9 @@ void loop() {
                 g_dirty = false;
                 ui::render(g_view);
             }
+            // Cheap when BLE is off or nobody is subscribed; keeps a connected
+            // tablet served without leaving the watch face.
+            blelink::tick();
             delay(20);
             return;
         }
@@ -2101,6 +2105,9 @@ void loop() {
         refreshFilter();
         g_dirty = true;
     }
+
+    // Wireless console: one dump per finished sweep to a subscribed tablet.
+    blelink::tick();
 
     if (g_lastBatt == 0 || now - g_lastBatt >= 2000UL) {
         g_lastBatt = now ? now : 1;

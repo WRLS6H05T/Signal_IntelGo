@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -125,6 +126,7 @@ fun AppRoot(c: Container) {
         Triple("Drive", Icons.Filled.PlayArrow, 1),
         Triple("Log", Icons.Filled.List, 2),
         Triple("Setup", Icons.Filled.Settings, 3),
+        Triple("SDR", Icons.Filled.SettingsInputAntenna, 4),
     )
     val current = tabs[tab.coerceIn(0, tabs.lastIndex)]
 
@@ -138,7 +140,8 @@ fun AppRoot(c: Container) {
                 0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 }, camera = mapCamera)
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
-                else -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
+                3 -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
+                else -> SdrScreen(c, Modifier.fillMaxSize())
             }
 
             // The Watcher's status box is not here: it lives under the clock in the map's

@@ -97,6 +97,69 @@ class SensorHost(
     private val jobs = HashMap<String, Job>()
     private val gates = HashMap<String, Mutex>()
 
+    /** Boards answering over BLE: same roster, console and recorder as the cabled ones. */
+    private val _bleNote = MutableStateFlow("off")
+    val bleNote: StateFlow<String> = _bleNote
+
+    private val boardBle = BoardBleHost(
+        scope,
+        onDump = { id, text -> ingestBle(id, text) },
+        onGone = { id -> forgetBle(id) },
+        onNote = { note -> _bleNote.value = note },
+    )
+
+    fun startBle() = boardBle.start()
+
+    fun stopBle() {
+        boardBle.stop()
+        val paths = _boards.value.keys.filter { it.startsWith(BLE_PREFIX) }
+        if (paths.isEmpty()) return
+        _boards.update { it - paths.toSet() }
+        _console.update { it - paths.toSet() }
+    }
+
+    private fun isBle(path: String): Boolean = path.startsWith(BLE_PREFIX)
+
+    /**
+     * Folds one BLE transcript into the roster, console and session log.
+     *
+     * The Watch, CYD and Attaky firmwares print the same lines their USB console prints, so
+     * the shared parser does the work. A dump with an empty sweep keeps the table it already
+     * had instead of wiping the map when a board has nothing new to say.
+     */
+    private fun ingestBle(identifier: String, text: String) {
+        if (identifier.isBlank() || text.isBlank()) return
+        val path = BLE_PREFIX + identifier
+        forText(text) { line -> log(path, line, outbound = false) }
+        val prev = _boards.value[path]
+        val identity = prev?.identity ?: SensorIdentity.from(text)
+        val sweep = Esp32Console.parseScan(text)
+        val reading = Esp32Console.parse(text)
+        val last = text.lineSequence().lastOrNull { it.isNotBlank() }?.trim()?.take(160) ?: prev?.lastLine.orEmpty()
+        val base = prev ?: BoardState(path = path, detail = "BLE · $identifier", connected = true)
+        val next = base.copy(
+            detail = "BLE · $identifier",
+            connected = true,
+            identity = identity,
+            plan = if (base.identity == null && identity != null) ScanPlan.defaultBand(identity.dualBand, identity.hasBle) else base.plan,
+            reading = base.reading.merge(reading),
+            sweep = if (sweep.isEmpty) base.sweep else sweep,
+            lastLine = last,
+            polls = base.polls + 1,
+            note = if (identity == null) "unidentified" else "ok",
+        )
+        _boards.update { it + (path to next) }
+        if (!sweep.isEmpty) onSweep(next)
+    }
+
+    private fun forgetBle(identifier: String) {
+        val path = BLE_PREFIX + identifier
+        if (_boards.value.containsKey(path)) {
+            _boards.update { it - path }
+            _console.update { it - path }
+        }
+    }
+
     /** Ports on this machine that were not there before appear as rows, unconnected. */
     fun refresh() {
         scope.launch(Dispatchers.IO) {
@@ -123,6 +186,9 @@ class SensorHost(
     }
 
     fun connect(path: String) {
+        // A BLE board is already streaming: its LINK button must not open a serial port with
+        // a Bluetooth address as the port name.
+        if (isBle(path)) return
         if (links.containsKey(path)) return
         val link = SerialLink(path)
         links[path] = link
@@ -143,6 +209,12 @@ class SensorHost(
     }
 
     fun disconnect(path: String) {
+        if (isBle(path)) {
+            val id = path.removePrefix(BLE_PREFIX)
+            boardBle.dismiss(id)
+            forgetBle(id)
+            return
+        }
         jobs.remove(path)?.cancel()
         links.remove(path)?.close()
         gates.remove(path)
@@ -159,6 +231,8 @@ class SensorHost(
 
     /** A line typed into the console: sent as-is, and read back for a couple of seconds. */
     fun send(path: String, verb: String) {
+        // BLE is one-way board-to-desk: the firmware streams sweeps, it does not take verbs.
+        if (isBle(path)) return
         val link = links[path] ?: return
         val gate = gates[path] ?: return
         val line = verb.trim()
@@ -275,6 +349,8 @@ class SensorHost(
         const val POLL_GAP_MS: Long = 1_200
 
         const val MAX_LINES: Int = 400
+
+        private const val BLE_PREFIX = "BLE "
 
         private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     }

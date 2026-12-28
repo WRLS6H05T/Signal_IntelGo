@@ -47,6 +47,9 @@ import java.util.concurrent.locks.ReentrantLock
  *  - **Attaky firmware** (the Signal IntelGo field tool for the Attaky Cyber Deck Plus) prints
  *    `Signal IntelGo sensor field vX.Y.Z (Attaky Cyber Deck Plus, ESP32-S3)`, so it is told
  *    apart from both the bare SignalSensor and the CYD by the word Attaky.
+ *  - **Watch firmware** (the Signal IntelGo field tool for the Waveshare ESP32-S3 AMOLED 2.06)
+ *    prints `Signal IntelGo sensor field vX.Y.Z (Waveshare ESP32-S3-Touch-AMOLED-2.06, ESP32-S3)`
+ *    and a `Watch:` line, so it is told apart by Watch/Waveshare.
  */
 object UsbBoardMatch {
 
@@ -58,6 +61,7 @@ object UsbBoardMatch {
     private val GHOST_VERBS = listOf("scanap", "bledetect", "badble", "karma", "pineap", "blebridge")
     private val CYD_WORD = Regex("""\bcyd\b""")
     private val ATTAKY_WORD = Regex("""\battaky\b""")
+    private val WATCH_WORD = Regex("""\b(?:watch|waveshare)\b""")
 
     /**
      * [text] is everything the board printed while being probed; [dualPort] is true when two
@@ -74,6 +78,7 @@ object UsbBoardMatch {
         if (d.contains("biscuit")) return Hit(BoardFamily.BISCUIT, versionOf(text))
         if (d.contains("cyd")) return Hit(BoardFamily.CYD, versionOf(text))
         if (d.contains("attaky")) return Hit(BoardFamily.ATTAKY, versionOf(text))
+        if (d.contains("watch") || d.contains("waveshare")) return Hit(BoardFamily.WATCH, versionOf(text))
         if (d.contains("signal intelgo")) return Hit(BoardFamily.SIGNALSENSOR, versionOf(text))
         val t = text.trim()
         if (t.isEmpty()) return if (dualPort) Hit(BoardFamily.BISCUIT, "") else null
@@ -87,6 +92,7 @@ object UsbBoardMatch {
             // name to the first two lines. Attaky is checked first because its banner has no
             // CYD word, while CYD's banner names its own board.
             val family = when {
+                WATCH_WORD.containsMatchIn(lower) -> BoardFamily.WATCH
                 ATTAKY_WORD.containsMatchIn(lower) -> BoardFamily.ATTAKY
                 CYD_WORD.containsMatchIn(lower) -> BoardFamily.CYD
                 else -> BoardFamily.SIGNALSENSOR
@@ -290,6 +296,7 @@ class UsbBoards(private val context: Context) {
                 BoardFamily.SIGNALSENSOR -> "SignalSensor"
                 BoardFamily.CYD -> "CYD"
                 BoardFamily.ATTAKY -> "Attaky"
+                BoardFamily.WATCH -> "Watch"
                 BoardFamily.ESP32 -> "ESP32"
             }
 
@@ -1137,6 +1144,7 @@ class UsbBoards(private val context: Context) {
             BoardFamily.SIGNALSENSOR -> "SignalSensor"
             BoardFamily.CYD -> "CYD"
             BoardFamily.ATTAKY -> "Attaky"
+            BoardFamily.WATCH -> "Watch"
             BoardFamily.ESP32 -> chip.ifBlank { "ESP32 board" }
         }
         return when {
@@ -1203,8 +1211,8 @@ class UsbBoards(private val context: Context) {
         val reading = Esp32Console.parse(text)
         val sweep = Esp32Console.parseScan(text)
         // The BLE dump carries the same status block as a cable poll, so the same classifier
-        // names CYD and Attaky boards here instead of filing every wireless dump as a bare
-        // SignalSensor.
+        // names CYD, Attaky and Watch boards here instead of filing every wireless dump as a
+        // bare SignalSensor.
         val hit = UsbBoardMatch.classify(text, dualPort = false)
         val family = hit?.family ?: prev?.family ?: BoardFamily.SIGNALSENSOR
         val version = hit?.version?.takeIf { it.isNotBlank() }

@@ -15,8 +15,8 @@ object Watcher {
 
     const val WAKE = "watcher"
 
-    /** The four screens the voice can open, by the tab index the scaffold uses. */
-    enum class Tab(val index: Int) { MAP(0), DRIVE(1), LOG(2), SETUP(3) }
+    /** The screens the voice can open, by the tab index the scaffold uses. */
+    enum class Tab(val index: Int) { MAP(0), DRIVE(1), LOG(2), SETUP(3), SDR(4) }
 
     enum class Command {
         REPORT, HELP,

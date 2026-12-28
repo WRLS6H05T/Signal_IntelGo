@@ -119,6 +119,76 @@ object EspSdr {
         return t.split(Regex("\\s+")).drop(1).filter { it.isNotBlank() }.toSet()
     }
 
+    /**
+     * CAPS tokens that only the ESPsoup fork advertises.
+     *
+     * ESPsoup keeps every upstream ESP-SDR command and reply, so the app can talk to it as an
+     * ESP-SDR board; these tokens are what tell the two apart. Keep the list to fork-only tokens
+     * (SPECDB, SWEEP, DDC, FREQK, TUNEM, ...) so an ordinary ESP-SDR or Attaky board is not
+     * labelled ESPsoup just because it has RX16 or IQ8.
+     */
+    private val ESP_SOUP_CAPS = setOf(
+        "SPECDB", "SWEEP", "DDC", "CAPT", "BIGCAP", "FREQK", "TUNEM", "VFM",
+        "GFSK", "GFSKPKT", "STREAM8", "STREAM16", "CSPEC", "CPKT", "CGRID",
+        "PARLIO", "DCCAL", "DCAUTO",
+    )
+
+    /** True when a CAPS reply comes from the ESPsoup firmware fork. */
+    fun isEspSoupCaps(caps: Set<String>): Boolean = caps.any { it in ESP_SOUP_CAPS }
+
+    /** The fork-only capabilities, ordered as the firmware listed them, for the SDR readout. */
+    fun espSoupCaps(caps: Set<String>): List<String> =
+        caps.filter { it in ESP_SOUP_CAPS }.sorted()
+
+    /** "TEMP <celsius>" from an ESPsoup board, or null when the reply is not a temperature. */
+    fun parseTemp(line: String): Float? {
+        val t = line.trim()
+        if (!t.startsWith("TEMP ")) return null
+        return t.removePrefix("TEMP ").trim().toFloatOrNull()
+    }
+
+    /** "FWOPT <version> [text]" from an ESPsoup board; null when absent. */
+    fun parseFwOpt(line: String): String? {
+        val t = line.trim()
+        if (!t.startsWith("FWOPT ")) return null
+        return t.removePrefix("FWOPT ").trim().ifBlank { null }
+    }
+
+    /** "FREQK <kHz>" and "FREQK?" reply; null when the line is not a frequency. */
+    fun parseFreqK(line: String): Int? {
+        val t = line.trim()
+        if (!t.startsWith("FREQK ")) return null
+        return t.removePrefix("FREQK ").trim().toIntOrNull()
+    }
+
+    /**
+     * Decodes the ESPsoup legacy 0.01 dB spectrum block (`SPEC <nfft> <crc> <us> <t0>` + nfft
+     * little-endian int16 values, -fs/2..+fs/2). Returns null when the block is short or fails
+     * its CRC, so a damaged reply never becomes a fake trace.
+     */
+    fun decodeSpecDb(block: ByteArray): FloatArray? {
+        if (block.size < 4) return null
+        val lineEnd = (0 until block.size).firstOrNull { block[it].toInt() == 10 } ?: return null
+        val header = String(block, 0, lineEnd, Charsets.US_ASCII).trim()
+        val m = Regex("""^SPEC\s+(\d+)\s+([0-9a-fA-F]{1,8})\s+(\d+)\s+(\d+)$""").matchEntire(header)
+            ?: return null
+        val nfft = m.groupValues[1].toIntOrNull() ?: return null
+        val stored = m.groupValues[2].toLongOrNull(16) ?: return null
+        if (nfft !in 64..1024) return null
+        val payloadAt = lineEnd + 1
+        val length = nfft * 2
+        if (block.size < payloadAt + length) return null
+        if (crc32(block, payloadAt, length) != stored) return null
+        val out = FloatArray(nfft)
+        for (i in 0 until nfft) {
+            val lo = block[payloadAt + i * 2].toInt() and 0xFF
+            val hi = block[payloadAt + i * 2 + 1].toInt()
+            val raw = (hi shl 8) or lo
+            out[i] = (raw / 100f).coerceIn(Spectrum.FLOOR, 0f)
+        }
+        return out
+    }
+
     fun parseTransport(line: String): String? =
         TRANSPORT.matchEntire(line.trim())?.groupValues?.get(1)
 

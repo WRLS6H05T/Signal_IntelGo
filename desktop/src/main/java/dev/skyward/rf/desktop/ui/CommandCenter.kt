@@ -529,7 +529,7 @@ private fun MapPane(
                     onToggle = { espOpen = !espOpen },
                 ) {
                     if (boards.isEmpty()) {
-                        Text("No serial ports. Plug a board in.", color = Desk.dim, fontSize = 10.sp)
+                        Text("No boards. Plug one in, or bring a Signal IntelGo board within BLE range.", color = Desk.dim, fontSize = 10.sp)
                     }
                     boards.forEach { board ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -839,8 +839,8 @@ private fun SensorsRail(
             }
         }
         Spacer(Modifier.height(6.dp))
-        if (ports.isEmpty()) {
-            Text("No serial ports. Plug a board in.", color = Desk.dim, fontSize = 12.sp)
+        if (boards.isEmpty()) {
+            Text("No boards. Plug one in, or bring a Signal IntelGo board within BLE range.", color = Desk.dim, fontSize = 12.sp)
         }
         LazyColumn(Modifier.weight(1f, fill = false)) {
             items(boards, key = { it.path }) { board ->
@@ -1713,8 +1713,11 @@ private fun SetupPane(
         Spacer(Modifier.height(16.dp))
         SectionLabel("BOARDS")
         Spacer(Modifier.height(8.dp))
+        val bleNote by host.bleNote.collectAsState()
+        Text("BLE: $bleNote", color = Desk.dim, fontSize = 10.sp, fontFamily = Desk.mono)
+        Spacer(Modifier.height(4.dp))
         if (boards.isEmpty()) {
-            Text("No serial ports seen. A board on a cable is a radio the desk has and the phone does not always.", color = Desk.dim, fontSize = 11.sp)
+            Text("No boards seen. Plug a board into a cable, or bring a Signal IntelGo Watch, CYD or Attaky within BLE range.", color = Desk.dim, fontSize = 11.sp)
         } else {
             // Each board is switched on and off from here as well as from the rail, and its plan is
             // cycled rather than picked from a list: a board offers only the bands its silicon has,

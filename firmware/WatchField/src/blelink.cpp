@@ -7,6 +7,8 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
 
+#include "blephantom.h"
+#include "blespam.h"
 #include "console.h"
 #include "radio.h"
 
@@ -15,7 +17,19 @@ namespace {
 bool g_subscribed = false;
 bool g_force = false;
 uint32_t g_lastSent = 0;
+BLEServer* g_server = nullptr;
 BLECharacteristic* g_char = nullptr;
+
+void configureAdvertising() {
+    BLEAdvertising* adv = BLEDevice::getAdvertising();
+    if (adv == nullptr) return;
+    adv->stop();
+    adv->reset();
+    adv->addServiceUUID(blelink::SERVICE_UUID);
+    adv->setScanResponse(true);
+    adv->setMinPreferred(0x06);  // iOS-friendly connection interval
+    adv->start();
+}
 
 /**
  * Pushes the transcript out in notifications.
@@ -76,7 +90,7 @@ class ServerCb : public BLEServerCallbacks {
         g_subscribed = false;
         // Advertising has to be restarted by hand, or the tool disappears from
         // the phone until it is power-cycled.
-        BLEDevice::getAdvertising()->start();
+        if (!blephantom::isRunning() && !blespam::isRunning()) configureAdvertising();
     }
 };
 
@@ -112,31 +126,48 @@ DataCb g_dataCb;
 namespace blelink {
 
 void begin() {
-    BLEServer* server = BLEDevice::createServer();
-    server->setCallbacks(new ServerCb());
+    if (!BLEDevice::getInitialized()) return;
 
-    BLEService* service = server->createService(SERVICE_UUID);
-    g_char = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-    BLE2902* cccd = new BLE2902();
+    if (g_server == nullptr) {
+        g_server = BLEDevice::createServer();
+        if (g_server == nullptr) return;
+        g_server->setCallbacks(new ServerCb());
+
+        BLEService* service = g_server->createService(SERVICE_UUID);
+        if (service == nullptr) return;
+        g_char = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+        if (g_char == nullptr) return;
+        BLE2902* cccd = new BLE2902();
 #if defined(CONFIG_BLUEDROID_ENABLED)
-    cccd->setCallbacks(&g_cccdCb);
+        cccd->setCallbacks(&g_cccdCb);
 #else
-    g_char->setCallbacks(&g_dataCb);
+        g_char->setCallbacks(&g_dataCb);
 #endif
-    g_char->addDescriptor(cccd);
-    service->start();
+        g_char->addDescriptor(cccd);
+        service->start();
+        g_lastSent = 0;
+    }
 
-    BLEAdvertising* adv = BLEDevice::getAdvertising();
-    adv->addServiceUUID(SERVICE_UUID);
-    adv->setScanResponse(true);
-    adv->setMinPreferred(0x06);  // iOS-friendly connection interval
-    adv->start();
+    // Advertise our service unless BLE spam or the HID phantom is using the
+    // advertiser. Those features call begin() again when they stop.
+    if (!blephantom::isRunning() && !blespam::isRunning()) configureAdvertising();
+}
 
+void onBleDeinit() {
+    // BLEDevice::deinit deletes the server and characteristic; never reuse
+    // the old pointers after the stack comes back.
+    g_subscribed = false;
+    g_force = false;
+    g_server = nullptr;
+    g_char = nullptr;
     g_lastSent = 0;
 }
 
 void tick() {
+    if (!BLEDevice::getInitialized()) return;
+
     if (!g_subscribed) return;
+
     const uint32_t serial = radio::sweepSerial();
     if (!g_force && serial == g_lastSent) return;
     g_force = false;

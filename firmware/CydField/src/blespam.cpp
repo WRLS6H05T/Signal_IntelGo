@@ -12,6 +12,7 @@
 // Bluedroid raw advertising API instead of NimBLE.
 
 #include "blespam.h"
+#include "blelink.h"
 
 #include <Arduino.h>
 #include <BLEDevice.h>
@@ -386,6 +387,8 @@ void stop() {
     g_mode = OFF;
     g_pktMode = OFF;
     g_phase = 0;
+    // Give the advertiser back to the wireless console link.
+    blelink::begin();
 }
 
 bool isRunning() { return g_running; }

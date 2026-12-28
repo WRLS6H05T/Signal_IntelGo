@@ -20,10 +20,11 @@ import android.os.Looper
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import dev.skyward.rf.core.CrashLog
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /**
- * The Attaky field tool without a cable.
+ * The field tools without a cable: CYD, Watch and Attaky all advertise the same BLE service.
  *
  * The firmware advertises one service and streams the same transcript its USB console prints -
  * `AP <mac> RSSI <dbm> CH <n> SSID=<name>` and `BLE <addr> RSSI <dbm> NAME=<name>` - split into
@@ -41,7 +42,7 @@ class BleBoardLink(
 ) {
 
     companion object {
-        /** Advertised by `firmware/AttakyField`; the service the phone scans for. */
+        /** Advertised by `firmware/AttakyField`, `firmware/CydField` and `firmware/WatchField`. */
         val SERVICE: UUID = UUID.fromString("7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70")
 
         /** Notifications carrying the transcript, chunked. */
@@ -61,15 +62,21 @@ class BleBoardLink(
     @Volatile
     private var running = false
 
+    @Volatile
     private var gatt: BluetoothGatt? = null
+
+    @Volatile
     private var key = ""
-    private val text = StringBuilder()
-    private val lines = ArrayList<String>(64)
+
+    private val assembler = BleTranscriptAssembler(MAX_TEXT)
 
     fun start() {
         if (running) return
-        if (!permitted()) return
         running = true
+        if (!permitted()) {
+            retry()
+            return
+        }
         scan()
     }
 
@@ -77,8 +84,7 @@ class BleBoardLink(
         running = false
         main.removeCallbacksAndMessages(null)
         drop()
-        text.setLength(0)
-        lines.clear()
+        synchronized(assembler) { assembler.reset() }
     }
 
     // Before Android 12 the Bluetooth permissions are granted at install time.
@@ -89,20 +95,27 @@ class BleBoardLink(
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun scan() {
-        if (!running) return
-        val manager = context.getSystemService(BluetoothManager::class.java) ?: return
-        val adapter = manager.adapter ?: return
-        if (!adapter.isEnabled) {
+        if (!running || gatt != null) return
+        if (!permitted()) {
             retry()
             return
         }
-        val scanner = adapter.bluetoothLeScanner ?: return
+        val manager = context.getSystemService(BluetoothManager::class.java)
+        val adapter = manager?.adapter
+        val scanner = adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner
+        if (scanner == null) {
+            retry()
+            return
+        }
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
         runCatching { scanner.startScan(listOf(filter), settings, scanCallback) }
-            .onFailure { CrashLog.recordQuiet(context, "ble-board-scan", it) }
+            .onFailure {
+                CrashLog.recordQuiet(context, "ble-board-scan", it)
+                retry()
+            }
     }
 
     private val scanCallback = object : ScanCallback() {
@@ -122,32 +135,59 @@ class BleBoardLink(
     }
 
     private fun connect(device: BluetoothDevice) {
-        key = device.address ?: return
-        text.setLength(0)
-        lines.clear()
-        gatt = runCatching {
+        if (!running || gatt != null) return
+        key = runCatching { device.address }.getOrNull().orEmpty()
+        if (key.isBlank()) {
+            retry()
+            return
+        }
+        synchronized(assembler) { assembler.reset() }
+        val opened = runCatching {
             device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         }.onFailure { CrashLog.recordQuiet(context, "ble-board-connect", it) }.getOrNull()
+        if (opened == null) {
+            retry()
+            return
+        }
+        gatt = opened
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (!running) {
+                drop(g)
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                runCatching { g.discoverServices() }
+                val discovered = runCatching { g.discoverServices() }.getOrDefault(false)
+                if (!discovered) fail(g)
                 return
             }
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val gone = key
-                drop()
+                drop(g)
                 if (gone.isNotBlank()) onGone(gone)
                 retry()
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            val characteristic = g.getService(SERVICE)?.getCharacteristic(DATA) ?: return
-            if (!g.setCharacteristicNotification(characteristic, true)) return
-            val descriptor = characteristic.getDescriptor(CCCD) ?: return
+            if (!running || status != BluetoothGatt.GATT_SUCCESS) {
+                fail(g)
+                return
+            }
+            val characteristic = g.getService(SERVICE)?.getCharacteristic(DATA)
+            if (characteristic == null) {
+                fail(g)
+                return
+            }
+            val enabled = runCatching { g.setCharacteristicNotification(characteristic, true) }
+                .getOrDefault(false)
+            val descriptor = characteristic.getDescriptor(CCCD)
+            if (!enabled || descriptor == null) {
+                fail(g)
+                return
+            }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
@@ -157,58 +197,109 @@ class BleBoardLink(
                     @Suppress("DEPRECATION")
                     g.writeDescriptor(descriptor)
                 }
-            }.onFailure { CrashLog.recordQuiet(context, "ble-board-subscribe", it) }
+            }.onFailure {
+                CrashLog.recordQuiet(context, "ble-board-subscribe", it)
+                fail(g)
+            }
         }
 
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (status != BluetoothGatt.GATT_SUCCESS) fail(g)
+        }
+
+        @Deprecated("Used on Android 12 and older")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (!running) return
             @Suppress("DEPRECATION")
             val bytes = characteristic.value ?: return
-            if (bytes.isEmpty()) return
-            append(String(bytes, Charsets.UTF_8))
+            handleValue(g, characteristic, bytes)
+        }
+
+        override fun onCharacteristicChanged(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            if (!running) return
+            handleValue(g, characteristic, value)
         }
     }
 
-    private fun append(chunk: String) {
-        if (text.length + chunk.length > MAX_TEXT) {
-            // A stream that never reached END is out of step: the next dump will
-            // start a fresh one rather than glue two halves together.
-            text.setLength(0)
-            lines.clear()
-        }
-        text.append(chunk)
-
-        var newline = text.indexOf("\n")
-        while (newline >= 0) {
-            val line = text.substring(0, newline).trimEnd('\r')
-            text.delete(0, newline + 1)
-            if (line == "END") {
-                flush()
-            } else {
-                lines.add(line)
-            }
-            newline = text.indexOf("\n")
-        }
+    private fun handleValue(
+        g: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        bytes: ByteArray,
+    ) {
+        if (g != gatt || characteristic.uuid != DATA || bytes.isEmpty()) return
+        val dump = synchronized(assembler) { assembler.feed(bytes) } ?: return
+        if (dump.isNotBlank()) onDump(key, dump)
     }
 
-    private fun flush() {
-        if (lines.isEmpty()) return
-        val dump = lines.joinToString("\n")
-        lines.clear()
-        // The address is the board's identity until it says otherwise: two tools
-        // on the same walk must not overwrite each other's readings.
-        onDump(key, dump)
+    /** A link that cannot get notifications is dropped and found again on the next scan. */
+    private fun fail(g: BluetoothGatt) {
+        if (gatt !== g && gatt != null) return
+        drop(g)
+        retry()
     }
 
     private fun retry() {
         if (!running) return
         main.removeCallbacksAndMessages(null)
-        main.postDelayed({ if (running) scan() }, RETRY_MS)
+        main.postDelayed({ if (running && gatt == null) scan() }, RETRY_MS)
     }
 
-    private fun drop() {
-        val g = gatt
-        gatt = null
-        if (g != null) runCatching { g.disconnect() }
-        if (g != null) runCatching { g.close() }
+    private fun drop(g: BluetoothGatt? = gatt) {
+        if (g != null && gatt === g) gatt = null
+        if (g != null) {
+            runCatching { g.disconnect() }
+            runCatching { g.close() }
+        }
+        synchronized(assembler) { assembler.reset() }
+    }
+}
+
+/**
+ * Joins BLE notification chunks into whole lines and returns one transcript at `END`.
+ *
+ * The firmware cuts text at 20 bytes with no regard for line or UTF-8 boundaries, so bytes are
+ * buffered and decoded only once a complete line exists. Keeping this free of Android types lets
+ * the chunking edge cases be tested on the JVM.
+ */
+internal class BleTranscriptAssembler(private val maxBytes: Int = 64 * 1024) {
+    private val current = ByteArrayOutputStream()
+    private val lines = ArrayList<String>()
+    private var total = 0
+
+    fun feed(bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        if (total + bytes.size > maxBytes) reset()
+        total += bytes.size
+        var dump: String? = null
+        for (b in bytes) {
+            if (b == '\n'.code.toByte()) {
+                val line = String(current.toByteArray(), Charsets.UTF_8).trimEnd('\r')
+                current.reset()
+                if (line == "END") {
+                    if (lines.isNotEmpty()) dump = lines.joinToString("\n")
+                    lines.clear()
+                    total = 0
+                } else {
+                    lines.add(line)
+                }
+            } else {
+                current.write(b.toInt())
+            }
+        }
+        return dump
+    }
+
+    fun reset() {
+        current.reset()
+        lines.clear()
+        total = 0
     }
 }

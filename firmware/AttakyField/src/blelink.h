@@ -15,12 +15,23 @@ namespace blelink {
 constexpr const char* SERVICE_UUID = "7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70";
 constexpr const char* DATA_UUID = "7a1f5e21-3c6b-4a2e-9f1d-5b8c2d4e6f70";
 
-/** Creates the GATT server and starts advertising. Call once, after radio::begin. */
+/**
+ * Creates the GATT server and starts advertising. Safe to call after every
+ * radio::begin(): an existing server is kept, and advertising is restored
+ * when no spam or HID feature is using the advertiser.
+ */
 void begin();
 
 /**
+ * Clears the saved server/characteristic pointers before BLEDevice::deinit.
+ * Call this just before deinit so begin() rebuilds the service afterwards.
+ */
+void onBleDeinit();
+
+/**
  * Sends one fresh dump when a phone is subscribed and a sweep has finished
- * since the last one. Cheap when nobody is listening.
+ * since the last one. Cheap when nobody is listening. Also restores the
+ * advertisement after BLE spam or a HID session releases the advertiser.
  */
 void tick();
 

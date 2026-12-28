@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
@@ -1755,6 +1756,10 @@ void radioTask(void* arg) {
                     refreshFilter();
                     g_dirty = true;
                 }
+
+                // Wireless console: one dump per finished sweep to a subscribed phone
+                // or the desk. Runs under the state lock with the radio tables.
+                blelink::tick();
 
                 const bool hostActive = console::hostSeen() && (now - g_lastHost < 25000UL);
                 if (g_view.screen != UI_PACKETMON && g_pmWant) g_pmWant = false;

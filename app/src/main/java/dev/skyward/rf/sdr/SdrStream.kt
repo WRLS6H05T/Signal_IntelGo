@@ -127,6 +127,10 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
         val esp: Boolean = false,
         /** ESP-SDR chip code: S3, C5, C6, ESP32... */
         val family: String = "",
+        /** True when the CAPS reply names the ESPsoup firmware fork (protocol-compatible). */
+        val espSoup: Boolean = false,
+        /** CAPS tokens the board advertised, kept for the SDR tab readout. */
+        val caps: List<String> = emptyList(),
     )
 
     private val _state = MutableStateFlow(Status())
@@ -533,19 +537,22 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
 
             claimedIds.add(device.deviceId)
             ruledOutIds.remove(device.deviceId)
-            _state.value = Status(
-                attached = true,
-                name = "${chip.deviceName} ESP-SDR",
-                detail = "ESP-SDR · ${chip.mode}",
-                centerMhz = _state.value.centerMhz,
-                esp = true,
-                family = chip.code,
-            )
-
             val caps = runCatching {
                 port.writeLine("CAPS")
                 port.readLine(2000)
             }.getOrNull()?.let { EspSdr.parseCaps(it) }.orEmpty()
+            val espSoup = EspSdr.isEspSoupCaps(caps)
+            val boardLabel = if (espSoup) "ESPsoup" else "ESP-SDR"
+            _state.value = Status(
+                attached = true,
+                name = "${chip.deviceName} $boardLabel",
+                detail = "$boardLabel · ${chip.mode}",
+                centerMhz = _state.value.centerMhz,
+                esp = true,
+                family = chip.code,
+                espSoup = espSoup,
+                caps = caps.sorted(),
+            )
 
             val defaultTransport = if (device.vendorId == VID_ESPRESSIF) "USB" else "UART"
             val transport = if ("UARTBAUD" in caps) {
@@ -598,14 +605,21 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
                 return
             }
             val baseRate = specProfile?.rateHz ?: burstRate ?: 16_000_000
-            _state.value = _state.value.copy(sampleRate = baseRate, detail = "ESP-SDR · ${chip.deviceName}")
+            _state.value = _state.value.copy(
+                sampleRate = baseRate,
+                detail = "$boardLabel · ${chip.deviceName}",
+                espSoup = espSoup,
+                caps = caps.sorted(),
+            )
 
             val hasSpecN = "SPECN" in caps
             var tunedFreq = -1
             while (active.get()) {
                 val want = EspSdr.nearestFrequency(chip.code, requestedMhz, extended, range)
                 if (want != tunedFreq) {
-                    port.writeLine("FREQ $want")
+                    // ESPsoup adds 1 kHz steps (FREQK). Upstream ESP-SDR stays on 1 MHz FREQ.
+                    if (espSoup && "FREQK" in caps) port.writeLine("FREQK ${want * 1000}")
+                    else port.writeLine("FREQ $want")
                     val reply = port.readLine(2500)
                     if (reply == null || reply.startsWith("ERR")) {
                         _state.value = _state.value.copy(
@@ -667,7 +681,7 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
             streaming = true,
             sampleRate = start.sampleRateHz,
             centerMhz = start.centerMhz.toDouble(),
-            detail = "ESP-SDR spectrum",
+            detail = if (_state.value.espSoup) "ESPsoup spectrum" else "ESP-SDR spectrum",
         )
         while (active.get()) {
             val want = EspSdr.nearestFrequency(chip.code, requestedMhz, extended, range)
@@ -695,7 +709,7 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
                             frames = ++frames,
                             sampleRate = start.sampleRateHz,
                             centerMhz = start.centerMhz.toDouble(),
-                            detail = "ESP-SDR spectrum",
+                            detail = if (_state.value.espSoup) "ESPsoup spectrum" else "ESP-SDR spectrum",
                         )
                         lastData = SystemClock.elapsedRealtime()
                     }
@@ -784,7 +798,8 @@ class SdrStream(private val context: Context, private val library: SdrLibrary) {
                 frames = ++frames,
                 sampleRate = rateHz,
                 centerMhz = tunedFreq.toDouble(),
-                detail = "ESP-SDR burst I/Q · %.1f MHz".format(Locale.US, span),
+                detail = (if (_state.value.espSoup) "ESPsoup" else "ESP-SDR") +
+                    " burst I/Q · %.1f MHz".format(Locale.US, span),
             )
             if (!active.get()) return false
         }

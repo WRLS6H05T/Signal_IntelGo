@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
@@ -1847,6 +1848,9 @@ void loop() {
         refreshFilter();
         g_dirty = true;
     }
+
+    // Wireless console: one dump per finished sweep to a subscribed phone or the desk.
+    blelink::tick();
 
     if (g_lastBatt == 0 || now - g_lastBatt >= 2000UL) {
         g_lastBatt = now ? now : 1;

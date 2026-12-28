@@ -142,6 +142,11 @@ object Esp32Console {
         // banner and board line; `status` reports its touch panel and battery too.
         BoardFamily.ATTAKY ->
             listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
+        // The Watch firmware on the Waveshare AMOLED board answers the same console transcript
+        // as the CYD and Attaky builds, so it is polled with the same verbs; its BLE dump is
+        // streamed with the same lines and reaches the drive through the wireless board path.
+        BoardFamily.WATCH ->
+            listOf("status\r\n", "gps\r\n", "scanap\r\n", "blescan\r\n")
         // An unidentified board is not a board without a console: it is usually one that was
         // mid-sweep for the whole probe window. It is asked who it is - `status` is answered with
         // the banner that names the firmware - and given a fix request, which is all a headless

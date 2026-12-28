@@ -90,7 +90,16 @@ fun SdrPanel(c: Container, modifier: Modifier = Modifier, onSaved: (SdrCapture) 
         ) {
             Dot(if (status.streaming) Sky.sdr else Sky.textDim, 6)
             Spacer(Modifier.width(6.dp))
-            Text(if (status.esp) "ESP-SDR" else "SDR", style = SkywardThemeLabel(), color = Sky.text, fontSize = 9.sp)
+            Text(
+                when {
+                    status.espSoup -> "ESPsoup"
+                    status.esp -> "ESP-SDR"
+                    else -> "SDR"
+                },
+                style = SkywardThemeLabel(),
+                color = Sky.text,
+                fontSize = 9.sp,
+            )
             Spacer(Modifier.width(6.dp))
             Text(
                 if (status.recording) {
@@ -110,7 +119,7 @@ fun SdrPanel(c: Container, modifier: Modifier = Modifier, onSaved: (SdrCapture) 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SdrBody(
+fun SdrBody(
     c: Container,
     status: dev.skyward.rf.sdr.SdrStream.Status,
     bins: FloatArray,
@@ -233,6 +242,24 @@ private fun SdrBody(
             color = if (status.streaming) Sky.textDim else Sky.warn,
             fontSize = 9.sp,
         )
+        if (status.espSoup && status.caps.isNotEmpty()) {
+            Spacer(Modifier.height(3.dp))
+            val fork = status.caps.filter {
+                it in setOf(
+                    "SPECDB", "SWEEP", "DDC", "CAPT", "BIGCAP", "FREQK", "TUNEM", "VFM",
+                    "GFSK", "GFSKPKT", "STREAM8", "STREAM16", "CSPEC", "CPKT", "CGRID",
+                    "PARLIO", "DCCAL", "DCAUTO",
+                )
+            }
+            if (fork.isNotEmpty()) {
+                Text(
+                    "ESPsoup: ${fork.joinToString(" ")}",
+                    color = Sky.textDim,
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
     }
 }
 

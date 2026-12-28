@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "identity.h"
@@ -623,6 +624,9 @@ void begin() {
     // window misses sparse phone adverts while Wi-Fi shares the radio.
     g_scan->setInterval(100);
     g_scan->setWindow(100);
+    // Rebuild the wireless console link after every BLE init so a tablet can
+    // fetch the sweep transcript over BLE as well as USB.
+    blelink::begin();
 
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
@@ -646,6 +650,7 @@ void suspendForSdr() {
     g_wifiActive = false;
     g_bleActive = false;
     esp_wifi_set_promiscuous(false);
+    blelink::onBleDeinit();
     blephantom::onBleDeinit();
     BLEDevice::deinit(false);
     delay(50);

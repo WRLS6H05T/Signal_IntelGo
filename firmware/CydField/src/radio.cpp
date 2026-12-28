@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "identity.h"
@@ -896,6 +897,7 @@ void pauseBle() {
     if (g_scan != nullptr && g_scan->isScanning()) g_scan->stop();
     g_scan = nullptr;
     g_bleActive = false;
+    blelink::onBleDeinit();
     blephantom::onBleDeinit();
     BLEDevice::deinit(false);
     delay(30);
@@ -922,6 +924,8 @@ bool ensureBle() {
             g_scan->setWindow(100);
         }
     }
+    // Keep the wireless console link available whenever the BLE stack is up.
+    blelink::begin();
     return g_scan != nullptr;
 }
 
@@ -1497,6 +1501,7 @@ void suspendForSdr() {
     g_wifiActive = false;
     g_bleActive = false;
     esp_wifi_set_promiscuous(false);
+    blelink::onBleDeinit();
     blephantom::onBleDeinit();
     BLEDevice::deinit(false);
     delay(50);

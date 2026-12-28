@@ -13,6 +13,55 @@ import kotlin.math.sin
 class EspSdrTest {
 
     @Test
+    fun `espsoup firmware is recognised by its fork-only caps tokens`() {
+        val soupCaps = EspSdr.parseCaps(
+            "CAPS SPEC SPECN SPECCAPS UARTBAUD RXLIMITS BIGCAP FREQK TUNEM GFSKPKT STREAM8 PARLIO",
+        )
+        assertTrue(EspSdr.isEspSoupCaps(soupCaps))
+        assertTrue("FREQK" in EspSdr.espSoupCaps(soupCaps))
+        assertTrue("BIGCAP" in EspSdr.espSoupCaps(soupCaps))
+
+        val attakyCaps = EspSdr.parseCaps("CAPS UARTBAUD RXLIMITS TUNEEXT RX16 IQ8")
+        assertTrue(!EspSdr.isEspSoupCaps(attakyCaps))
+        assertTrue(EspSdr.espSoupCaps(attakyCaps).isEmpty())
+        assertTrue(EspSdr.parseCaps("NOPE").isEmpty())
+    }
+
+    @Test
+    fun `espsoup temperature and fwopt replies are parsed safely`() {
+        assertEquals(31.25f, EspSdr.parseTemp("TEMP 31.25")!!, 0.001f)
+        assertNull(EspSdr.parseTemp("ERR TEMP?"))
+        assertEquals("2.1.0", EspSdr.parseFwOpt("FWOPT 2.1.0"))
+        assertNull(EspSdr.parseFwOpt("OK"))
+        assertEquals(2437000, EspSdr.parseFreqK("FREQK 2437000"))
+        assertNull(EspSdr.parseFreqK("FREQ 2437"))
+    }
+
+    @Test
+    fun `espsoup specdb block decodes 0_01 db bins after a valid crc`() {
+        val nfft = 64
+        val payload = ByteArray(nfft * 2)
+        for (i in 0 until nfft) {
+            val valDb = -(i * 10)
+            val raw = (valDb * 100)
+            payload[i * 2] = (raw and 0xFF).toByte()
+            payload[i * 2 + 1] = ((raw ushr 8) and 0xFF).toByte()
+        }
+        val crc = EspSdr.crc32(payload)
+        val header = "SPEC $nfft %08x 1000 0\n".format(crc)
+        val block = header.toByteArray(Charsets.US_ASCII) + payload
+        val decoded = EspSdr.decodeSpecDb(block)
+        assertNotNull(decoded)
+        assertEquals(nfft, decoded!!.size)
+        assertEquals(0f, decoded[0], 0.001f)
+        assertEquals(-10f, decoded[1], 0.001f)
+        assertNull(EspSdr.decodeSpecDb(block.copyOf(block.size - 1)))
+        val bad = block.copyOf()
+        bad[bad.size - 1] = (bad[bad.size - 1].toInt() xor 0x01).toByte()
+        assertNull(EspSdr.decodeSpecDb(bad))
+    }
+
+    @Test
     fun `the attaky esp-sdr banner names the chip and capture length`() {
         val id = EspSdr.parseInfo("S3SDR 6 burst 16380")
         assertNotNull(id)

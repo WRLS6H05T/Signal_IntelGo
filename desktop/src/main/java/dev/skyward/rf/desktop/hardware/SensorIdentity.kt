@@ -29,6 +29,7 @@ data class SensorIdentity(
             BoardFamily.SIGNALSENSOR -> "SignalSensor"
             BoardFamily.CYD -> "CYD"
             BoardFamily.ATTAKY -> "Attaky"
+            BoardFamily.WATCH -> "Watch"
             BoardFamily.GHOSTESP -> "GhostESP"
             BoardFamily.MARAUDER -> "Marauder"
             BoardFamily.BISCUIT -> "Biscuit"
@@ -55,6 +56,7 @@ data class SensorIdentity(
                 ?: return null
             val family = when {
                 FAMILY_ATTAKY.containsMatchIn(text) -> BoardFamily.ATTAKY
+                FAMILY_WATCH.containsMatchIn(text) -> BoardFamily.WATCH
                 FAMILY_CYD.containsMatchIn(text) -> BoardFamily.CYD
                 FAMILY_SENSOR.containsMatchIn(text) -> BoardFamily.SIGNALSENSOR
                 FAMILY_GHOST.containsMatchIn(text) -> BoardFamily.GHOSTESP
@@ -69,7 +71,7 @@ data class SensorIdentity(
             return SensorIdentity(family, chip, firmware, line.take(160))
         }
 
-        private val FAMILY_WORDS = Regex("""(?i)\b(?:ghostesp|marauder|biscuit|cyd|attaky)\b""")
+        private val FAMILY_WORDS = Regex("""(?i)\b(?:ghostesp|marauder|biscuit|cyd|attaky|watch|waveshare)\b""")
 
         /** The project's own firmware prints this on every boot and every `status`. */
         private val FAMILY_SENSOR = Regex("""(?i)\bsignal\s*intelgo\s*sensor\b""")
@@ -79,6 +81,9 @@ data class SensorIdentity(
 
         /** The Attaky field firmware names its board `Attaky Cyber Deck Plus, ESP32-S3`. */
         private val FAMILY_ATTAKY = Regex("""(?i)\battaky\b""")
+
+        /** The Watch firmware prints `Watch: Wi-Fi 2.4 GHz + BLE ...` and a Waveshare board line. */
+        private val FAMILY_WATCH = Regex("""(?i)\b(?:watch|waveshare)\b""")
 
         private val FAMILY_GHOST = Regex("""(?i)\bghostesp\b""")
 

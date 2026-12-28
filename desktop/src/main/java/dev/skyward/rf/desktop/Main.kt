@@ -1,5 +1,6 @@
 package dev.skyward.rf.desktop
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,8 +56,18 @@ fun main() = application {
 
     LaunchedEffect(Unit) { sky.start() }
 
+    // Signal IntelGo boards (Watch, CYD, Attaky) stream their console transcript over BLE.
+    // Scanning starts with the window and the links close when it goes away.
+    DisposableEffect(Unit) {
+        host.startBle()
+        onDispose { host.stopBle() }
+    }
+
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            host.stopBle()
+            exitApplication()
+        },
         title = "Signal IntelGo · Command Center",
         // A command centre opens maximised: the globe wants every pixel, and a fixed size put
         // the session bar below the screen edge on a 864-pixel-tall display.
