@@ -1331,8 +1331,13 @@ void handleButtons() {
         return;
     }
     if (scan) {
+        if (g_view.screen == UI_GALAXY) {
+            ui::galaxyFire();
+            g_dirty = true;
+            return;
+        }
         if (g_view.screen == UI_SDR) toggleSdrHold();
-        else if (g_view.screen != UI_GHOSTMAZE && g_view.screen != UI_GALAXY) toggleScan();
+        else if (g_view.screen != UI_GHOSTMAZE) toggleScan();
         return;
     }
     if (back) {
@@ -1422,8 +1427,8 @@ void handleButtons() {
         case UI_GALAXY:
             if (left) ui::galaxyInput(-1, 0);
             else if (right) ui::galaxyInput(1, 0);
-            else if (ok || act) ui::galaxyTap(0, 0);
-            else if (up) ui::galaxyTap(0, 0);
+            else if (ok || act) ui::galaxyFire();
+            else if (up) ui::galaxyFire();
             g_dirty = true;
             break;
         case UI_TOOLS:
@@ -1611,9 +1616,9 @@ void handleTouch(const hw::Touch& t) {
     }
     if (g_view.screen == UI_GALAXY) {
         const int adx = t.dx < 0 ? -t.dx : t.dx;
-        const int ady = t.dy < 0 ? -t.dy : t.dy;
+        // Touch starts a run or retries; playing is tilt + PWR. A drag is a fallback.
         if (t.swiped || adx >= 10) {
-            if (adx >= ady) ui::galaxyInput(t.dx < 0 ? -1 : 1, 0);
+            ui::galaxyInput(t.dx < 0 ? -1 : 1, 0);
         } else {
             ui::galaxyTap(t.x, t.y);
         }
@@ -2131,18 +2136,9 @@ void loop() {
                 if (dir != 0) g_dirty = true;
             }
         } else if (g_view.screen == UI_GALAXY) {
-            // Live drag steering: hold left/right of the start point to move.
-            static uint32_t lastGalaxyMove = 0;
-            int16_t hdx = 0, hdy = 0;
-            int dir = 0;
-            if (hw::touchHeld(hdx, hdy)) {
-                const int adx = hdx < 0 ? -hdx : hdx;
-                const int ady = hdy < 0 ? -hdy : hdy;
-                if (adx >= 12 && adx > ady) dir = hdx < 0 ? -1 : 1;
-            }
-            if (dir != 0 && now - lastGalaxyMove >= 70UL) {
-                lastGalaxyMove = now;
-                ui::galaxyInput(dir, 0);
+            // PWR fires packets; holding it repeats at the shot cooldown rate.
+            if (hw::pwrPressed()) {
+                ui::galaxyFire();
                 g_dirty = true;
             }
         }

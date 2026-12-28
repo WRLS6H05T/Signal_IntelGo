@@ -73,6 +73,11 @@ int batteryPercent();
 /** True when a keyboard module answered at boot (ignored, for status only). */
 bool keyboardPresent();
 
+/** True when the QMI8658 accelerometer/gyro answered and is enabled. */
+bool imuReady();
+/** Reads the QMI8658 accelerometer X/Y/Z counts (little-endian). */
+bool imuAccel(int16_t& ax, int16_t& ay, int16_t& az);
+
 /** Reads the watch clock from the PCF85063 RTC. False when it is not valid. */
 bool watchTime(int& hour, int& minute, int& second, int& day, int& month, int& year);
 

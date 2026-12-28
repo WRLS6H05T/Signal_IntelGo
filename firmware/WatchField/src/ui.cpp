@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include "gfx_compat.h"
+#include "hw.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4476,6 +4477,8 @@ int g_glScore = 0;
 int g_glLives = 3;
 int g_glWave = 1;
 int g_glPlayerX = 120;
+int g_glTiltZero = 0;
+bool g_glTiltZeroOk = false;
 int g_glDescent = 0;
 uint32_t g_glDescendAt = 0;
 uint32_t g_glNextEnemyShot = 0;
@@ -4490,7 +4493,7 @@ GlShot g_glShots[GL_BULLETS];
 GlShot g_glEShots[GL_EBULLETS];
 
 int glPlayerY() { return screenH() - 38; }
-int glFormationTop() { return 52; }
+int glFormationTop() { return 64; }
 int glColGap() {
     const int g = (screenW() - 48) / (GL_COLS - 1);
     return g < 20 ? 20 : g;
@@ -4536,6 +4539,9 @@ void glStartRun(uint32_t now) {
     for (int i = 0; i < GL_ENEMIES; i++) g_glAlive[i] = true;
     g_glDescent = 0;
     glClearShots();
+    int16_t ax = 0, ay = 0, az = 0;
+    g_glTiltZeroOk = hw::imuAccel(ax, ay, az);
+    if (g_glTiltZeroOk) g_glTiltZero = ax;
     g_glDescendAt = now + 900;
     g_glNextEnemyShot = now + 1400;
     g_glCooldownUntil = 0;
@@ -4550,7 +4556,11 @@ void glMovePlayer(int dx) {
     if (g_glPlayerX > hi) g_glPlayerX = hi;
 }
 void glFire(uint32_t now) {
-    if (!g_glOn || g_glOver) return;
+    if (g_glBrief || g_glOver) {
+        glStartRun(now);
+        return;
+    }
+    if (!g_glOn) return;
     if ((int32_t)(now - g_glCooldownUntil) < 0) return;
     g_glCooldownUntil = now + 240;
     for (int i = 0; i < GL_BULLETS; i++) {
@@ -4612,6 +4622,23 @@ bool glStep(uint32_t now) {
     if (dt > 70) dt = 70;
 
     const int py = glPlayerY();
+    // Tilt control: read the accelerometer X axis (left/right roll).
+    if (g_glTiltZeroOk) {
+        int16_t ax = 0, ay = 0, az = 0;
+        if (hw::imuAccel(ax, ay, az)) {
+            int tilt = (int)ax - g_glTiltZero;
+            const int dead = 600;
+            if (tilt > dead) tilt -= dead;
+            else if (tilt < -dead) tilt += dead;
+            else tilt = 0;
+            // Tilt right side down reads negative X: subtract so the ship follows the tilt.
+            int dx = -(int)((int32_t)tilt * dt / 45000);
+            g_glPlayerX += dx;
+            const int lo = 14, hi = screenW() - 14;
+            if (g_glPlayerX < lo) g_glPlayerX = lo;
+            if (g_glPlayerX > hi) g_glPlayerX = hi;
+        }
+    }
     // Descent toward the player.
     if ((int32_t)(now - g_glDescendAt) >= 0) {
         g_glDescent++;
@@ -4723,10 +4750,13 @@ void drawGalaxyGame() {
     tft.drawRoundRect(1, 1, w - 2, h - 2, bezel, EDGE);
 
     char buf[48];
+    // HUD sits inside the rounded watch bezel corner curve.
+    const int hudY = h > w ? 32 : 24;
+    const int hudX = h > w ? 16 : 22;
     snprintf(buf, sizeof buf, "SCORE %d", g_glScore);
-    text(2, 8, 7, FG, 0x0000, buf);
+    text(2, hudX, hudY, FG, 0x0000, buf);
     snprintf(buf, sizeof buf, "WAVE %d", g_glWave);
-    textRight(2, w - 8, 7, ACCENT, 0x0000, buf);
+    textRight(2, w - hudX, hudY, ACCENT, 0x0000, buf);
 
     if (g_glBrief) {
         const int bx = 14, bw = w - 28;
@@ -4738,8 +4768,8 @@ void drawGalaxyGame() {
         textCenter(1, w / 2, by + 52, DIM, PANEL, "HACKER SPACE SHOOTER");
         textCenter(1, w / 2, by + 78, FG, PANEL, "YOU: ROOT SHIP");
         textCenter(1, w / 2, by + 94, FG, PANEL, "THEM: ICE DRONE SWARM");
-        textCenter(1, w / 2, by + 120, DIM, PANEL, "DRAG / < >  MOVE SHIP");
-        textCenter(1, w / 2, by + 136, DIM, PANEL, "TAP / OK  FIRE PACKETS");
+        textCenter(1, w / 2, by + 120, DIM, PANEL, "TILT LEFT/RIGHT: MOVE SHIP");
+        textCenter(1, w / 2, by + 136, DIM, PANEL, "PWR BUTTON: FIRE PACKETS");
         textCenter(1, w / 2, by + 152, DIM, PANEL, "CLEAR EACH WAVE TO SCORE");
         textCenter(2, w / 2, by + 174, AMBER, PANEL, "TAP TO START");
         return;
@@ -5077,8 +5107,10 @@ void galaxyTap(int x, int y) {
     (void)y;
     if (g_glBrief || g_glOver) {
         glStartRun(millis());
-        return;
     }
+}
+
+void galaxyFire() {
     glFire(millis());
 }
 

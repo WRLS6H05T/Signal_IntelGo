@@ -718,6 +718,7 @@ bool gameSpotted();
 void galaxyStart();
 void galaxyInput(int dx, int dy);
 void galaxyTap(int x, int y);
+void galaxyFire();
 bool galaxyTick(uint32_t now);
 
 /** Simple calculator: current display text. */

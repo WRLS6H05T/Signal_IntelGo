@@ -29,6 +29,7 @@ bool g_pmu = false;
 uint32_t g_battMs = 0;
 int g_battPct = -1;
 int g_battMv = 0;
+uint8_t g_imuAddr = 0;
 XPowersPMU g_power;
 
 bool probe(uint8_t addr) {
@@ -192,13 +193,47 @@ void begin() {
     }
     refreshBattery();
 
-    Serial.printf("[HW] touch=%s pmu=%s boot=%s pwr=%s\n", g_touch ? "ok" : "absent",
-                  g_pmu ? "ok" : "absent", "GPIO0", "GPIO10");
+    // QMI8658 6-axis IMU (accelerometer for tilt control). Probe both I2C
+    // address straps, check WHO_AM_I 0x05, then enable accel-only at 4 g.
+    static const uint8_t kImuAddrs[2] = {0x6B, 0x6A};
+    for (uint8_t a : kImuAddrs) {
+        uint8_t id = 0;
+        if (probe(a) && readRegs(a, 0x00, &id, 1) && id == 0x05) {
+            g_imuAddr = a;
+            break;
+        }
+    }
+    if (g_imuAddr != 0) {
+        writeReg(g_imuAddr, 0x60, 0xB0);  // soft reset
+        delay(25);
+        writeReg(g_imuAddr, 0x02, 0x40);  // CTRL1: auto-increment, little-endian
+        writeReg(g_imuAddr, 0x03, 0x15);  // CTRL2: ±4 g, 250 Hz
+        writeReg(g_imuAddr, 0x04, 0x00);  // CTRL3: gyro off
+        writeReg(g_imuAddr, 0x08, 0x01);  // CTRL7: accelerometer on
+        delay(15);
+    }
+
+    Serial.printf("[HW] touch=%s pmu=%s imu=%s boot=%s pwr=%s\n", g_touch ? "ok" : "absent",
+                  g_pmu ? "ok" : "absent",
+                  g_imuAddr == 0x6B ? "ok@6B" : (g_imuAddr == 0x6A ? "ok@6A" : "absent"),
+                  "GPIO0", "GPIO10");
 }
 
 bool bootPressed() { return digitalRead(PIN_BOOT) == LOW; }
 
 bool pwrPressed() { return digitalRead(PIN_PWR) == HIGH; }
+
+bool imuReady() { return g_imuAddr != 0; }
+
+bool imuAccel(int16_t& ax, int16_t& ay, int16_t& az) {
+    if (g_imuAddr == 0) return false;
+    uint8_t b[6];
+    if (!readRegs(g_imuAddr, 0x35, b, sizeof b)) return false;
+    ax = (int16_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
+    ay = (int16_t)((uint16_t)b[2] | ((uint16_t)b[3] << 8));
+    az = (int16_t)((uint16_t)b[4] | ((uint16_t)b[5] << 8));
+    return true;
+}
 
 Buttons buttons() {
     Buttons b;
