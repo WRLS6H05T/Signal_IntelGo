@@ -2033,9 +2033,10 @@ void loop() {
     const bool idleScreen = g_view.screen == UI_LIST || g_view.screen == UI_STATUS ||
                             g_view.screen == UI_SETTINGS || g_view.screen == UI_DETAIL ||
                             g_view.screen == UI_CLOCKSET;
-    // No low-power watch face while a scan runs or a sweep is active. After a
-    // scan stops, the full idle time must pass with no input first.
-    if (!g_view.scanOn && idleScreen && g_scanPhase == SCAN_IDLE && !hostActive &&
+    // After 90 s with no input, enter the low-power watch face from the idle
+    // pages even if a scan is on: enterLowPower stops the scan and the radio.
+    // Wait for the current sweep to finish so the radio shuts down cleanly.
+    if (idleScreen && g_scanPhase == SCAN_IDLE && !hostActive &&
         !Serial.available() && now - g_lastActivity >= LOW_POWER_IDLE_MS) {
         enterLowPower();
         return;
