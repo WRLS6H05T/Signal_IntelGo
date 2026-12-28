@@ -35,7 +35,8 @@ enum UiScreen : uint8_t {
     UI_CALC = 25,
     UI_GHOSTMAZE = 26,
     UI_PREFS = 27,
-    UI_GAMES = 28
+    UI_GAMES = 28,
+    UI_GALAXY = 29
 };
 
 namespace ui {
@@ -330,17 +331,25 @@ inline int footerAt(int x, int y) {
 // Tools list has no title: its panel fills the space under the header.
 constexpr int TOOLS_PANEL_Y = BODY_Y;
 inline int toolsPanelH() { return footY() - TOOLS_PANEL_Y; }
-inline int toolsRowY0() { return TOOLS_PANEL_Y + 2; }
+inline int toolsRowY0() { return TOOLS_PANEL_Y + 4; }
+inline int toolsRowPitch() { return rowH() + 4; }
 inline int toolsVisibleRows() {
-    int n = (toolsPanelH() - 4) / rowH();
+    int n = (toolsPanelH() - 6) / toolsRowPitch();
     if (n < 1) n = 1;
     return n;
 }
 /** Touch hit zone of a drawn tools row: returns the visible row, or -1. */
 inline int toolsRowAt(int x, int y) {
     if (x < ROW_X || x >= ROW_X + rowW()) return -1;
-    if (y < toolsRowY0() || y >= toolsRowY0() + toolsVisibleRows() * rowH()) return -1;
-    return (y - toolsRowY0()) / rowH();
+    const int y0 = toolsRowY0();
+    const int n = toolsVisibleRows();
+    const int pitch = toolsRowPitch();
+    if (y < y0 || y >= y0 + n * pitch) return -1;
+    const int row = (y - y0) / pitch;
+    if (row < 0 || row >= n) return -1;
+    const int ry = y0 + row * pitch;
+    if (y >= ry + rowH()) return -1;
+    return row;
 }
 
 /** Touch hit zone of Phantom editable fields: 1 SSID, 2 BSSID, 3 title, or -1. */
@@ -463,11 +472,12 @@ inline int sdrPanelH() { return footY() - sdrPanelY(); }
 inline int sdrSpecX() { return PANEL_X + 4; }
 inline int sdrSpecW() { return panelW() - 8; }
 // Header text sits near the top, then spectrum, then the waterfall fills the rest.
+// The header has two lines: frequency and battery on top, status below.
 inline int sdrInfoY() { return sdrPanelY() + 6; }
-inline int sdrSpecY() { return sdrPanelY() + 26; }
+inline int sdrSpecY() { return sdrPanelY() + 40; }
 inline int sdrSpecH() { return g_portrait ? 76 : 38; }
 inline int sdrWaterY() { return sdrSpecY() + sdrSpecH() + 16; }
-/** SDR bottom row is the footer only: MAIN (gold) and Z 16M. PWR toggles HOLD. */
+/** SDR bottom row is the footer only: MAIN (gold) and Z 16M. BOOT toggles HOLD. */
 inline int sdrWaterH() { return sdrPanelY() + sdrPanelH() - 4 - sdrWaterY(); }
 /** 0 = no tuning zone, 1 = spectrum, 2 = waterfall. */
 inline int sdrTapZone(int x, int y) {
@@ -583,6 +593,13 @@ void gameTap(int x, int y);
 bool gameTick(uint32_t now);
 /** True while the GHOAZE scanner has spotted the player. */
 bool gameSpotted();
+
+/** NEON RAID (hacker/space Galaga-style shooter): start, move, tap, fire, tick. */
+void galaxyStart();
+void galaxyInput(int dx, int dy);
+void galaxyTap(int x, int y);
+void galaxyFire();
+bool galaxyTick(uint32_t now);
 
 /** Simple calculator: current display text. */
 const char* calcDisplay();

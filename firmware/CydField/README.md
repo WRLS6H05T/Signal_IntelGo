@@ -22,6 +22,8 @@ The display pins, setup values and touch calibration come from Freenove's
 
 - Tap a filter chip: ALL / AP / BLE. The AP chip shows access points and clients.
 - Tap a list row: open its detail page.
+- While a sweep runs, the signal list holds its rows. It refreshes when the
+  sweep ends or when the screen changes.
 - Footer on list: `STOP`/`SCAN`, `PREV`, `NEXT`, `SETUP`.
 - Footer on status: `STOP`/`SCAN`, `SETUP`, `TOOLS`, `LIST`.
 - The scan button is an on/off toggle. `STOP` means scanning is on: tap it to
@@ -78,7 +80,8 @@ The display pins, setup values and touch calibration come from Freenove's
 - RGB LED: smooth blue-to-green fade while a sweep runs. On the list, the AP
   chip sets steady green and the BLE chip sets steady blue. Fox hunt strength
   keeps priority.
-- BOOT button (GPIO 0): start a new sweep.
+- BOOT button (GPIO 0): start or stop scanning on the normal screens. On the
+  SDR page it toggles `HOLD`/`LIVE`. In a game it returns to Tools.
 - Footer buttons match the top filter chips: both use the same height, corner
   radius, text size and gap. The header loading bar fills the full header width
   while a sweep runs.
@@ -132,6 +135,32 @@ Tools notes:
   (https://github.com/GhostESP-Revival/GhostESP), which ports the Flipper Zero
   ble_spam app formats by @Willy-JL, @ECTO-1A and @Spooks4576. Credit to
   Ghost ESP and those authors.
+
+## Games
+
+Tools row **GAMES** opens two games: **GHOAZE** and **NEON RAID**. Tap a game
+row to select and start it. Footer `PLAY` starts the selected game and `BACK`
+returns to Tools.
+
+- **GHOAZE** is the cyber maze. Swipe or tap a direction to steer.
+- **NEON RAID** is a hacker space shooter. Drag left or right to move the ship.
+  Tap the screen to fire packets. BOOT returns to Tools.
+
+Both games stop the radio while they run and draw full screen with the header
+and footer hidden.
+
+## ESP-SDR receiver
+
+Tools row **ESP-SDR** is the first row. It stops every scan and monitor and
+shows a full-screen receive-only 2.4 GHz spectrum and waterfall.
+
+- Tap the spectrum or waterfall to tune to that frequency.
+- Swipe left or right to tune 1 MHz per swipe.
+- Footer `MAIN` returns to the list. The `Z` button changes the span
+  (16, 8, 4 or 2 MHz).
+- BOOT toggles `HOLD` and `LIVE`.
+- The header shows the frequency and the battery icon with percent on the top
+  row. `LIVE` or `HOLD` and the span sit on the second row.
 
 ## Build and flash
 
