@@ -31,8 +31,11 @@ struct Buttons {
 /** Starts I2C, touch, keys, Gamepad, RGB LED and battery. Call before ui::begin(). */
 void begin();
 
-/** True while the BOOT button (GPIO 38) is held. */
+/** True while the BOOT button (GPIO0) is held. */
 bool bootPressed();
+
+/** True while the PWR button (GPIO10) is held. */
+bool pwrPressed();
 
 /** Returns the combined Core keys, Gamepad and BOOT state. */
 Buttons buttons();

@@ -51,6 +51,12 @@ void setFit(bool fullPanel);
 /** Fills the whole panel, including the area outside the scaled UI rectangle. */
 void fillPanel(uint16_t color);
 
+/** Turns the AMOLED panel off (sleep in) or back on. */
+void displayPower(bool on);
+
+/** Re-sends the whole virtual canvas to the panel. */
+void refreshPanel();
+
 /** Copies the whole virtual canvas to dst (RGB565, current canvas size). */
 bool saveCanvas(uint16_t* dst);
 /** Copies dst back into the virtual canvas and marks the whole panel dirty. */

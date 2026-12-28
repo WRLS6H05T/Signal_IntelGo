@@ -198,6 +198,8 @@ void begin() {
 
 bool bootPressed() { return digitalRead(PIN_BOOT) == LOW; }
 
+bool pwrPressed() { return digitalRead(PIN_PWR) == HIGH; }
+
 Buttons buttons() {
     Buttons b;
     // The watch has BOOT (sleep/wake) and PWR only. PWR toggles SDR audio on

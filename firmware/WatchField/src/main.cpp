@@ -6,7 +6,9 @@
 // the input loop, with progress in the header.
 
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <esp_attr.h>
+#include <esp_sleep.h>
 #include <esp_system.h>
 #include <math.h>
 #include <stdio.h>
@@ -410,7 +412,8 @@ void stopRadioUsers() {
 
 // Low-power watch face: stop the radio, dim the AMOLED and show the clock.
 // The PCF85063 RTC supplies date/time when it has valid data; otherwise the
-// face shows time since boot with no date line.
+// face shows time since boot with no date line. After the same idle time the
+// display turns off and the CPU sleeps (black deep sleep).
 constexpr uint32_t LOW_POWER_IDLE_MS = 90000UL;
 
 void updateWatchClock() {
@@ -466,9 +469,7 @@ void enterSettings() {
     g_dirty = true;
 }
 
-void enterLowPower() {
-    if (g_view.screen == UI_WATCHFACE) return;
-    g_lowPowerReturn = g_view.screen;
+void powerDownForSleep() {
     g_view.scanOn = false;
     stopRadioUsers();
     sdr::stopMonitor();
@@ -479,6 +480,12 @@ void enterLowPower() {
     hw::vibrate(false);      // stop the motor and its rail before sleep
     g_vibUntil = 0;
     hw::touchPower(false);  // touch stays off while the watch face sleeps
+}
+
+void enterLowPower() {
+    if (g_view.screen == UI_WATCHFACE) return;
+    g_lowPowerReturn = g_view.screen;
+    powerDownForSleep();
     g_lowPower = true;
     g_lastActivity = millis();
     g_view.screen = UI_WATCHFACE;
@@ -486,6 +493,51 @@ void enterLowPower() {
     g_lastClock = millis();
     g_dirty = true;
     Serial.println("[PWR] low power watch face");
+    Serial.flush();
+}
+
+// Black deep sleep: the AMOLED panel is off and the CPU sleeps. BOOT (GPIO0)
+// or PWR wakes it. True deep sleep with a GPIO0 wake enters ROM download mode
+// at reset, so light sleep is used: the app state stays and no reset occurs.
+void enterBlackSleep() {
+    if (!g_lowPower) {
+        g_lowPowerReturn = g_view.screen;
+        powerDownForSleep();
+    }
+    ui::panelPower(false);
+    g_lastActivity = millis();
+    Serial.println("[PWR] deep sleep screen off");
+    Serial.flush();
+
+    gpio_wakeup_enable((gpio_num_t)PIN_BOOT, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable((gpio_num_t)PIN_PWR, GPIO_INTR_HIGH_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    esp_sleep_enable_timer_wakeup(1000000ULL);
+    for (;;) {
+        esp_light_sleep_start();
+        if (Serial.available() > 0) break;
+        if (hw::bootPressed() || hw::pwrPressed()) break;
+    }
+    gpio_wakeup_disable((gpio_num_t)PIN_BOOT);
+    gpio_wakeup_disable((gpio_num_t)PIN_PWR);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+
+    // Wait for the key release so the wake press is not the next action.
+    uint32_t t0 = millis();
+    while ((hw::bootPressed() || hw::pwrPressed()) && millis() - t0 < 2000UL) delay(5);
+    (void)hw::buttons();  // clear any latched PWR edge
+    if (!g_lowPower) {
+        radio::begin();
+        hw::touchPower(true);
+        refreshFilter();
+        g_lastSweep = millis();
+        hw::led(1);
+    }
+    ui::panelPower(true);
+    g_lastActivity = millis();
+    g_lastClock = millis();
+    g_dirty = true;
+    Serial.println("[PWR] wake from deep sleep");
     Serial.flush();
 }
 
@@ -1861,6 +1913,13 @@ void loop() {
         if (Serial.available() > 0) {
             exitLowPower();
         } else {
+            if (now - g_lastActivity >= LOW_POWER_IDLE_MS) {
+                enterBlackSleep();
+                updateWatchClock();
+                g_lastClock = millis();
+                g_dirty = true;
+                return;
+            }
             if (now - g_lastClock >= 1000UL) {
                 g_lastClock = now;
                 updateWatchClock();
@@ -2033,12 +2092,12 @@ void loop() {
     const bool idleScreen = g_view.screen == UI_LIST || g_view.screen == UI_STATUS ||
                             g_view.screen == UI_SETTINGS || g_view.screen == UI_DETAIL ||
                             g_view.screen == UI_CLOCKSET;
-    // After 90 s with no input, enter the low-power watch face from the idle
-    // pages even if a scan is on: enterLowPower stops the scan and the radio.
+    // After 90 s with no input, turn the display black and sleep from the idle
+    // pages even if a scan is on: enterBlackSleep stops the scan and the radio.
     // Wait for the current sweep to finish so the radio shuts down cleanly.
     if (idleScreen && g_scanPhase == SCAN_IDLE && !hostActive &&
         !Serial.available() && now - g_lastActivity >= LOW_POWER_IDLE_MS) {
-        enterLowPower();
+        enterBlackSleep();
         return;
     }
     if (g_view.screen != UI_PACKETMON && g_pmWant) g_pmWant = false;

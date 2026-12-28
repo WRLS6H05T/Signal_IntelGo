@@ -650,6 +650,8 @@ void setUiBright(int pct);
 
 /** Watch/sleep face backlight percent (5..100, 5% steps). */
 uint8_t sleepBright();
+/** Turns the AMOLED panel off (false) for deep sleep, or back on (true). */
+void panelPower(bool on);
 /** Applies and saves the watch/sleep face brightness. */
 void setSleepBright(int pct);
 

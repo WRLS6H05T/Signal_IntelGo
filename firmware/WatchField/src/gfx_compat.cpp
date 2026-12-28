@@ -638,6 +638,18 @@ void fillPanel(uint16_t color) {
     g_dy1 = -1;
 }
 
+void displayPower(bool on) {
+    if (!g_ready || g_panel == nullptr) return;
+    if (on) g_panel->displayOn();
+    else g_panel->displayOff();
+}
+
+void refreshPanel() {
+    if (!g_ready || g_canvas == nullptr || g_gfx == nullptr) return;
+    markDirty(0, 0, g_vw - 1, g_vh - 1);
+    flushDirty();
+}
+
 bool saveCanvas(uint16_t* dst) {
     if (g_canvas == nullptr || dst == nullptr) return false;
     const size_t bytes = (size_t)g_vw * (size_t)g_vh * sizeof(uint16_t);

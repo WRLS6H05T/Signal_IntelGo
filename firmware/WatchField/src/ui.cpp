@@ -4549,6 +4549,16 @@ void setUiBright(int pct) {
 
 uint8_t sleepBright() { return g_sleepBrt; }
 
+void panelPower(bool on) {
+    if (on) {
+        watchgfx::displayPower(true);
+        tft.setBacklight(g_prev.screen == UI_WATCHFACE ? g_sleepBrt : g_uiBrt);
+        watchgfx::refreshPanel();
+    } else {
+        watchgfx::displayPower(false);
+    }
+}
+
 void setSleepBright(int pct) {
     if (pct < 5) pct = 5;
     if (pct > 100) pct = 100;
