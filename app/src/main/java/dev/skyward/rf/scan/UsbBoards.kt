@@ -482,14 +482,15 @@ class UsbBoards(private val context: Context) {
         publish()
     }
 
-    /** True while the BLE board link is looking for or connected to a field tool. */
+    /** True while the BLE board link is looking for or connected to an ESP32 board. */
     fun isBleLinkRunning(): Boolean = bleLink.isRunning()
 
     /**
      * Turns the drive's BLE board link on or off without touching the USB watcher.
      *
-     * The Watch, CYD and Attaky advertise the same console service; while this is on the
-     * phone listens for them and any sweep that arrives is logged in the drive.
+     * CYD, Attaky and other ESP32 boards advertise the console service; while this is on
+     * the phone listens for them and any sweep that arrives is logged in the drive. The Watch
+     * uses its own HUD service instead, so it is not picked up as a board here.
      */
     @Synchronized
     fun setBleLink(on: Boolean) {
@@ -1234,6 +1235,9 @@ class UsbBoards(private val context: Context) {
         // bare SignalSensor.
         val hit = UsbBoardMatch.classify(text, dualPort = false)
         val family = hit?.family ?: prev?.family ?: BoardFamily.SIGNALSENSOR
+        // The Watch is a HUD for the phone now, not a board peer. Ignore a console dump
+        // from an older Watch firmware so it never appears in the ESP32 card or BLE list.
+        if (family == BoardFamily.WATCH) return
         val version = hit?.version?.takeIf { it.isNotBlank() }
             ?: prev?.version?.takeIf { it.isNotBlank() }
             ?: Regex("""field\s+v?(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty()

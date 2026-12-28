@@ -1,9 +1,6 @@
-// The wireless carrier: a BLE service the app pairs with instead of a cable.
-//
-// It is the same transcript as the console, over a different wire: the phone
-// subscribes to one notify characteristic and receives `AP ...` and `BLE ...`
-// lines in chunks, exactly as a serial poll would have printed them. The
-// parser is shared, so neither side needs a second format.
+// The Watch HUD link: the phone finds the Watch over BLE and writes the live
+// Wi-Fi, BLE and cellular counters to one writable characteristic. The Watch
+// only displays them; it does not stream its own console over BLE.
 
 #pragma once
 
@@ -11,9 +8,9 @@
 
 namespace blelink {
 
-/** Service and characteristic the app scans for. */
-constexpr const char* SERVICE_UUID = "7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70";
-constexpr const char* DATA_UUID = "7a1f5e21-3c6b-4a2e-9f1d-5b8c2d4e6f70";
+/** HUD service and write characteristic the phone scans for. */
+constexpr const char* SERVICE_UUID = "7a1f5e30-3c6b-4a2e-9f1d-5b8c2d4e6f70";
+constexpr const char* DATA_UUID = "7a1f5e31-3c6b-4a2e-9f1d-5b8c2d4e6f70";
 
 /**
  * Creates the GATT server and starts advertising. Safe to call after every
@@ -25,10 +22,10 @@ void begin();
 /** Loads the saved BLE link switch (default on). Call before radio::begin(). */
 void loadSetting();
 
-/** True when the BLE console link is allowed to advertise. */
+/** True when the HUD link is allowed to advertise. */
 bool enabled();
 
-/** Turns the BLE console link on or off, saves the choice and starts or stops advertising. */
+/** Turns the HUD link on or off, saves the choice and starts or stops advertising. */
 void setEnabled(bool on);
 
 /**
@@ -37,13 +34,18 @@ void setEnabled(bool on);
  */
 void onBleDeinit();
 
-/**
- * Sends one fresh dump when a phone is subscribed and a sweep has finished
- * since the last one. Cheap when nobody is listening. Also restores the
- * advertisement after BLE spam or a HID session releases the advertiser.
- */
+/** Restores the advertisement after BLE spam or a HID session releases it. */
 void tick();
 
+/** True while the phone is connected for HUD updates. */
+bool connected();
+
+/** Latest counters written by the phone; zero until the first update. */
+int hudWifi();
+int hudBle();
+int hudCell();
+
+/** Kept for callers that ask whether the link is live. */
 bool subscribed();
 
 }  // namespace blelink

@@ -20,6 +20,7 @@ import dev.skyward.rf.peer.BlePeer
 import dev.skyward.rf.peer.PeerIntel
 import dev.skyward.rf.peer.PeerOffer
 import dev.skyward.rf.peer.PeerProtocol
+import dev.skyward.rf.scan.BleWatchHud
 import dev.skyward.rf.scan.CellScanner
 import dev.skyward.rf.scan.RfScanner
 import dev.skyward.rf.scan.UsbBoards
@@ -205,6 +206,9 @@ class Container(context: Context) {
     val cyberSource = dev.skyward.rf.sky.CyberThreatSource()
     val esp32Usb = UsbBoards(appContext)
     val esp32 = Esp32Source({ settingsStore.current }, esp32Usb)
+
+    /** Phone-to-Watch HUD link: writes live Wi-Fi, BLE and cellular counters to the Watch. */
+    val watchHud = BleWatchHud(appContext)
 
     /** The board's console, with a keyboard: same port, human on the other end. */
     val espTerminal = EspTerminal(esp32Usb)
@@ -638,6 +642,7 @@ class Container(context: Context) {
             settingsStore.state.collect { cfg ->
                 if (!running) return@collect
                 esp32Usb.setBleLink(cfg.driveBleLinkEnabled)
+                watchHud.setEnabled(cfg.watchHudEnabled)
                 esp32Usb.subGhzCommand = cfg.subGhzCommand.trim()
                     .takeIf { cfg.subGhzEnabled && it.isNotBlank() }
                 if (cfg.sdrEnabled) {
@@ -647,6 +652,19 @@ class Container(context: Context) {
                 } else {
                     sdr.stop()
                 }
+            }
+        }
+
+        // HUD counters: the phone's own radios plus any ESP32 board on USB or BLE feed the
+        // same RF tables, and the cellular scan keeps its towers in the sky state. Send the
+        // latest totals to the Watch every couple of seconds while the link is enabled.
+        scope.launch {
+            while (true) {
+                if (running && settingsStore.current.watchHudEnabled) {
+                    val t = rf.totals()
+                    watchHud.update(t.wifi, t.ble, airspace.state.value.cells.size)
+                }
+                delay(2_000L)
             }
         }
 
@@ -837,6 +855,7 @@ class Container(context: Context) {
         esp32Usb.subGhzCommand = settingsStore.current.subGhzCommand.trim()
             .takeIf { settingsStore.current.subGhzEnabled && it.isNotBlank() }
         esp32Usb.setBleLink(settingsStore.current.driveBleLinkEnabled)
+        watchHud.setEnabled(settingsStore.current.watchHudEnabled)
         esp32.start()
         sdr.fixProvider = { _observer.value }
         if (settingsStore.current.sdrEnabled) {
@@ -986,6 +1005,7 @@ class Container(context: Context) {
         airspace.stop()
         mesh.stop()
         esp32Usb.setBleLink(false)
+        watchHud.stop()
         esp32.stop()
         sdr.stop()
         peer.stop()

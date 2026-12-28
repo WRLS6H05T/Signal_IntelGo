@@ -245,11 +245,11 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
             }
         }
 
-        // ---- Watch BLE link: sweeps from the field tools join this drive ----
+        // ---- ESP32 boards over BLE: their sweeps join this drive ----
         item {
             val bleBoards = usbBoards.filter { it.transport == UsbBoards.Transport.BLE }
             SectionCard(
-                title = "BLE link",
+                title = "BLE boards",
                 trailing = when {
                     !settings.driveBleLinkEnabled -> "off"
                     bleBoards.isNotEmpty() -> "linked"
@@ -259,9 +259,9 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Watch BLE link", color = Sky.text, fontSize = 13.sp)
+                        Text("ESP32 boards over BLE", color = Sky.text, fontSize = 13.sp)
                         Text(
-                            "Link the Watch over Bluetooth and log its Wi-Fi and BLE sweeps in this drive.",
+                            "Connect CYD, Attaky and other ESP32 boards over Bluetooth and log their Wi-Fi and BLE sweeps in this drive.",
                             color = Sky.textDim,
                             fontSize = 10.sp,
                         )
@@ -278,14 +278,14 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                 Spacer(Modifier.height(8.dp))
                 if (!settings.driveBleLinkEnabled) {
                     Text(
-                        "Off. Turn on to receive Watch sweeps over BLE.",
+                        "Off. Turn on to connect ESP32 boards over BLE.",
                         color = Sky.textDim,
                         fontSize = 11.sp,
                     )
                 } else {
                     if (bleBoards.isEmpty()) {
                         Text(
-                            "Searching. Turn on BLE LINK on the Watch (SETUP > BLE LINK).",
+                            "Searching for ESP32 boards. Turn on Bluetooth and the board's BLE console.",
                             color = Sky.textDim,
                             fontSize = 11.sp,
                         )

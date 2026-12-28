@@ -24,7 +24,8 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /**
- * The field tools without a cable: CYD, Watch and Attaky all advertise the same BLE service.
+ * ESP32 field boards without a cable: CYD, Attaky and other ESP32 boards advertise this service.
+ * The Watch is not a board peer: it uses a separate HUD service and only displays counters.
  *
  * The firmware advertises one service and streams the same transcript its USB console prints -
  * `AP <mac> RSSI <dbm> CH <n> SSID=<name>` and `BLE <addr> RSSI <dbm> NAME=<name>` - split into
@@ -42,7 +43,7 @@ class BleBoardLink(
 ) {
 
     companion object {
-        /** Advertised by `firmware/AttakyField`, `firmware/CydField` and `firmware/WatchField`. */
+        /** Advertised by `firmware/AttakyField`, `firmware/CydField` and other ESP32 boards. */
         val SERVICE: UUID = UUID.fromString("7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70")
 
         /** Notifications carrying the transcript, chunked. */

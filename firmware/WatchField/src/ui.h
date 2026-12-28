@@ -38,7 +38,8 @@ enum UiScreen : uint8_t {
     UI_GHOSTMAZE = 26,
     UI_PREFS = 27,
     UI_GAMES = 28,
-    UI_GALAXY = 29
+    UI_GALAXY = 29,
+    UI_HUD = 30
 };
 
 namespace ui {
@@ -180,6 +181,9 @@ inline int alertRows() {
 }
 inline int alertBtnY() { return LIST_Y + alertRows() * rowH() + 4; }
 inline int termBtnY() { return LIST_PANEL_Y + listPanelH() - 26; }
+
+constexpr int HUD_PANEL_Y = 44;
+inline int hudPanelH() { return footY() - 8 - HUD_PANEL_Y; }
 
 constexpr int STATUS_PANEL_Y = 66;
 constexpr int STATUS_ROWS = 8;
@@ -603,6 +607,10 @@ struct UiView {
     bool scanning = false;
     bool scanOn = true;    // scan toggle: ON runs sweeps, OFF stops them
     int scanProgress = 0;  // 0..100 while scanning
+    int hudWifi = 0;
+    int hudBle = 0;
+    int hudCell = 0;
+    bool hudLinked = false;
     bool touchOk = false;
     bool hostSeen = false;
     int batteryPct = -1;  // -1 = no battery detected

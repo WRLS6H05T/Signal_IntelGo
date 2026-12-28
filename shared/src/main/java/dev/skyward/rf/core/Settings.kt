@@ -116,13 +116,20 @@ data class Settings(
     /** GhostESP, ESP32 Marauder, Biscuit and anything else ESP32 plugged into the USB port. */
     val esp32UsbEnabled: Boolean = false,
     /**
-     * Link the Watch and other field tools over BLE while wardriving.
+     * Connect ESP32 field boards over BLE while wardriving.
      *
-     * On, the phone subscribes to the tool's BLE console and its Wi-Fi and BLE sweeps are
+     * On, the phone subscribes to each board's BLE console and its Wi-Fi and BLE sweeps are
      * logged in the drive that is recording. Off, the link is left alone and no BLE sweep
      * joins the drive. Independent of the ESP32 sensors and USB switches.
      */
     val driveBleLinkEnabled: Boolean = false,
+    /**
+     * Send live Wi-Fi, BLE and cellular counters to the Watch HUD over BLE.
+     *
+     * The Watch is a display only: it does not scan or act as a field board. Tap the watch
+     * icon on the map to turn the link on again and retry the connection.
+     */
+    val watchHudEnabled: Boolean = true,
     val esp32MqttEnabled: Boolean = false,
     val esp32Broker: String = "tcp://broker.hivemq.com:1883",
     val esp32Topic: String = "skyward/esp32/#",

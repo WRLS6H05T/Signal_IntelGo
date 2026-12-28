@@ -76,7 +76,9 @@ fun AppRoot(c: Container) {
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { }
+    ) {
+        if (c.settingsStore.current.watchHudEnabled) c.watchHud.retryNow()
+    }
 
     val request: () -> Unit = {
         runCatching { launcher.launch(requiredPermissions().toTypedArray()) }
@@ -137,7 +139,7 @@ fun AppRoot(c: Container) {
                 .padding(inner),
         ) {
             when (tab) {
-                0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 }, camera = mapCamera)
+                0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 }, onFixPermissions = request, camera = mapCamera)
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
                 3 -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)

@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -233,6 +234,8 @@ private fun buildHardware(
 ): List<HwEntry> {
     val out = ArrayList<HwEntry>(boards.size + mesh.size)
     for (b in boards) {
+        // The Watch is a HUD display, not an ESP32 board card or peer.
+        if (b.family == dev.skyward.rf.scan.BoardFamily.WATCH) continue
         val n = nodes.firstOrNull { it.id == b.key }
         // A wired board is sounded for identity, not polled for counts, so AP/BLE/GNSS
         // read as unknown instead of as a confident zero.
@@ -1053,6 +1056,7 @@ fun MapScreen(
     c: Container,
     modifier: Modifier = Modifier,
     onOpenDrive: () -> Unit,
+    onFixPermissions: () -> Unit = {},
     // Hoisted so switching tabs and coming back keeps the same view of the map.
     camera: MapCameraState = remember { MapCameraState(startZoom = 11.0) },
 ) {
@@ -1264,19 +1268,22 @@ fun MapScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // The dongle's panel is anchored top centre, between the status column and the clock:
-        // it is a readout of one attached thing, not a layer, so it takes the free edge.
-        SdrPanel(
-            c,
+        // The dongle's panel is anchored top left, so the clock and right edge stay free.
+        // Its measured height pushes the status stack down, so the watch status stays visible.
+        var sdrPanelHeight by remember { mutableStateOf(0.dp) }
+        val density = LocalDensity.current
+        Box(
             Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
-                // Above the status column it overlaps: those cards are drawn after this one,
-                // and a drop-down that slid underneath them would be unreadable.
-                .zIndex(1f),
-        )
+                .align(Alignment.TopStart)
+                .padding(start = 10.dp, top = 8.dp)
+                .zIndex(1f)
+                .onSizeChanged { sdrPanelHeight = with(density) { it.height.toDp() } },
+        ) {
+            SdrPanel(c)
+        }
 
         val peer by c.peer.state.collectAsState()
+        val watchHud by c.watchHud.state.collectAsState()
         val usbBoards by c.esp32Usb.state.collectAsState()
         val espNodes by c.esp32.state.collectAsState()
         val hardware = remember(usbBoards, espNodes, sky.mesh) {
@@ -1313,9 +1320,24 @@ fun MapScreen(
                 // Above the INTEL table and map cards, so the ESP32 card stays on top on a
                 // short screen; below the dongle panel (zIndex 1) whose menu must stay readable.
                 .zIndex(0.5f)
-                .padding(10.dp),
+                .padding(
+                    start = 10.dp,
+                    top = 8.dp + sdrPanelHeight + if (sdrPanelHeight > 0.dp) 8.dp else 2.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // The Watch is only a small status icon here, never a peer card or board tab.
+            WatchHudIcon(
+                state = watchHud,
+                onClick = {
+                    if (watchHud.phase == dev.skyward.rf.scan.BleWatchHud.Phase.NO_PERMISSION) {
+                        onFixPermissions()
+                    } else {
+                        c.settingsStore.update { it.copy(watchHudEnabled = true) }
+                        c.watchHud.retryNow()
+                    }
+                },
+            )
             // Attached hardware: ESP32 boards on a cable and Meshtastic radios heard over BLE.
             if (hardware.isNotEmpty()) {
                 StatusCard(

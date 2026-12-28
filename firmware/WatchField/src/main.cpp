@@ -65,7 +65,7 @@ int g_gameDragDir = 0;  // live drag direction while steering GHOAZE
 uint32_t g_lastActivity = 0;
 uint32_t g_lastClock = 0;
 bool g_lowPower = false;
-int g_lowPowerReturn = UI_LIST;
+int g_lowPowerReturn = UI_HUD;
 bool g_sdrUiActive = false;
 
 enum ScanPhase : uint8_t { SCAN_IDLE, SCAN_WIFI, SCAN_CLIENTS, SCAN_BLE };
@@ -123,6 +123,22 @@ void refreshFilter() {
         }
     }
     clampSelection();
+    g_dirty = true;
+}
+
+// Copies the counters the phone wrote over BLE into the view. The Watch only
+// displays this data; its own radio sweeps are separate tools.
+void syncHudView() {
+    const int w = blelink::hudWifi();
+    const int b = blelink::hudBle();
+    const int c = blelink::hudCell();
+    const bool linked = blelink::connected();
+    if (g_view.hudWifi == w && g_view.hudBle == b && g_view.hudCell == c &&
+        g_view.hudLinked == linked) return;
+    g_view.hudWifi = w;
+    g_view.hudBle = b;
+    g_view.hudCell = c;
+    g_view.hudLinked = linked;
     g_dirty = true;
 }
 
@@ -541,7 +557,7 @@ void exitLowPower() {
     radio::begin();
     hw::touchPower(true);
     g_view.screen = g_lowPowerReturn;
-    if (g_view.screen == UI_WATCHFACE) g_view.screen = UI_LIST;
+    if (g_view.screen == UI_WATCHFACE) g_view.screen = UI_HUD;
     refreshFilter();
     g_lastSweep = millis();
     g_lastActivity = millis();
@@ -902,6 +918,17 @@ void tapFooter(int slot) {
         return;
     }
 
+    if (g_view.screen == UI_HUD) {
+        if (slot == 0) {
+            g_view.notice[0] = '\0';
+            g_toolsReturn = UI_HUD;
+            openToolScreen(UI_TOOLS);
+        } else {
+            enterSettings();
+        }
+        return;
+    }
+
     if (g_view.screen == UI_STATUS) {
         if (slot == 0) {
             enterSettings();
@@ -1223,6 +1250,9 @@ void activateTool(int idx) {
 
 void pressBack() {
     switch (g_view.screen) {
+        case UI_HUD:
+            enterSettings();
+            break;
         case UI_LIST:
             enterSettings();
             break;
@@ -1235,8 +1265,8 @@ void pressBack() {
             refreshFilter();
             break;
         case UI_SETTINGS:
-            g_view.screen = UI_LIST;
-            refreshFilter();
+            g_view.screen = UI_HUD;
+            g_dirty = true;
             break;
         case UI_PREFS:
             g_view.screen = UI_SETTINGS;
@@ -1347,6 +1377,14 @@ void handleButtons() {
     }
 
     switch (g_view.screen) {
+        case UI_HUD:
+            if (ok) {
+                g_toolsReturn = UI_HUD;
+                openToolScreen(UI_TOOLS);
+            } else if (act) {
+                enterSettings();
+            }
+            break;
         case UI_LIST:
             if (up) moveSelection(-1);
             else if (down) moveSelection(+1);
@@ -1954,7 +1992,7 @@ void setup() {
     g_view.batteryPct = hw::batteryPercent();
 
     refreshFilter();
-    g_view.screen = UI_LIST;
+    g_view.screen = UI_HUD;
     updateWatchClock();
     g_lastActivity = millis();
     g_lastClock = millis();
@@ -2010,8 +2048,7 @@ void loop() {
                 g_dirty = false;
                 ui::render(g_view);
             }
-            // Cheap when BLE is off or nobody is subscribed; keeps a connected
-            // tablet served without leaving the watch face.
+            syncHudView();
             blelink::tick();
             delay(20);
             return;
@@ -2107,7 +2144,8 @@ void loop() {
         g_dirty = true;
     }
 
-    // Wireless console: one dump per finished sweep to a subscribed tablet.
+    // Phone HUD updates: counters written over BLE refresh the main screen.
+    syncHudView();
     blelink::tick();
 
     if (g_lastBatt == 0 || now - g_lastBatt >= 2000UL) {

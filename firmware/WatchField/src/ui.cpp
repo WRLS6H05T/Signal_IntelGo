@@ -269,6 +269,7 @@ int headerState(const UiView& v) {
     hashU32(h, (uint32_t)v.clockM);
     hashU32(h, phantom::active() ? 1u : 0u);
     hashU32(h, phantom::hits());
+    hashU32(h, v.hudLinked ? 1u : 0u);
     return (int)(hashDone(h) & 0x7FFFFFFFu);
 }
 
@@ -310,7 +311,9 @@ void drawHeader(const UiView& v) {
         textRight(1, iconX - 4, HEAD_Y + 6, AMBER, HEAD, hits);
     }
 
-    if (v.hostSeen && !phantom::active()) {
+    if (v.hudLinked && !phantom::active()) {
+        textRight(1, iconX - 4, HEAD_Y + 6, GREEN, HEAD, "LINK");
+    } else if (v.hostSeen && !phantom::active()) {
         textRight(1, iconX - 4, HEAD_Y + 6, GREEN, HEAD, "USB");
     }
     tft.drawRoundRect(hx, HEAD_Y, headW(), HEAD_H, 10, EDGE);
@@ -532,6 +535,11 @@ FooterButton footerSpec(const UiView& v, int slot) {
     if (v.screen == UI_PREFS || v.screen == UI_CLOCKSET) {
         if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
         return FooterButton("LIST", BTN_NORMAL);
+    }
+
+    if (v.screen == UI_HUD) {
+        if (slot == 0) return FooterButton("TOOLS", BTN_NORMAL);
+        return FooterButton("SETUP", BTN_PRIMARY);
     }
 
     if (v.screen == UI_LIST) {
@@ -1044,6 +1052,7 @@ struct Prev {
     uint32_t detailHash;
     uint32_t huntHash;
     uint32_t statusHash[STATUS_ROWS];
+    uint32_t hudHash;
     int scanBar;
     uint32_t enumHash;
     uint32_t auxHash;
@@ -1052,8 +1061,8 @@ struct Prev {
     uint32_t settingsState;
     FooterButton foot[FOOT_MAX];
 
-    Prev() : screen(-1), headerState(-1), detailHash(0), huntHash(0), scanBar(-2), enumHash(0),
-             auxHash(0), footCount(0), emptyState(-1), settingsState(0) {
+    Prev() : screen(-1), headerState(-1), detailHash(0), huntHash(0), hudHash(0), scanBar(-2),
+             enumHash(0), auxHash(0), footCount(0), emptyState(-1), settingsState(0) {
         // settingsState is a uint32 hash; 0 means nothing drawn yet.
         for (int i = 0; i < CHIP_COUNT; i++) chipState[i] = -1;
         for (int i = 0; i < MAX_ROWS; i++) rowHash[i] = 0;
@@ -1071,6 +1080,7 @@ void resetBodyPrev() {
     for (int i = 0; i < MAX_ROWS; i++) g_prev.rowHash[i] = 0;
     g_prev.detailHash = 0;
     g_prev.huntHash = 0;
+    g_prev.hudHash = 0;
     g_prev.enumHash = 0;
     g_prev.auxHash = 0;
     for (int i = 0; i < STATUS_ROWS; i++) g_prev.statusHash[i] = 0;
@@ -1132,6 +1142,49 @@ void renderDetail(const UiView& v) {
         drawDetail(v);
         g_prev.detailHash = h;
     }
+}
+
+uint32_t hudHash(const UiView& v) {
+    uint32_t h = HASH_SEED;
+    hashU32(h, (uint32_t)v.hudWifi);
+    hashU32(h, (uint32_t)v.hudBle);
+    hashU32(h, (uint32_t)v.hudCell);
+    hashU32(h, v.hudLinked ? 1u : 0u);
+    return hashDone(h);
+}
+
+void drawHud(const UiView& v) {
+    const int x = PANEL_X + 10;
+    const int w = panelW() - 20;
+    const int top = HUD_PANEL_Y + 9;
+    const int statusH = 15;
+    const int rowTop = top + statusH;
+    const int rowBottom = HUD_PANEL_Y + hudPanelH() - 8;
+    const int rowH = (rowBottom - rowTop) / 3;
+    tft.fillRect(PANEL_X + 2, HUD_PANEL_Y + 2, panelW() - 4, hudPanelH() - 4, PANEL);
+
+    text(1, x, top, v.hudLinked ? GREEN : DIM, PANEL,
+         v.hudLinked ? "PHONE LINK" : "WAITING FOR PHONE");
+
+    const char* labels[3] = {"WIFI", "BLE", "CELL"};
+    const int values[3] = {v.hudWifi, v.hudBle, v.hudCell};
+    const uint16_t colors[3] = {GREEN, ACCENT, AMBER};
+    for (int i = 0; i < 3; i++) {
+        const int ry = rowTop + i * rowH;
+        if (i > 0) tft.fillRect(x, ry, w, 1, EDGE);
+        text(2, x, ry + (rowH - 16) / 2, colors[i], PANEL, labels[i]);
+        char num[12];
+        if (v.hudLinked) snprintf(num, sizeof num, "%d", values[i]);
+        else snprintf(num, sizeof num, "--");
+        textRight(4, x + w, ry + (rowH - 26) / 2, v.hudLinked ? FG : DIM, PANEL, num);
+    }
+}
+
+void renderHud(const UiView& v) {
+    const uint32_t h = hudHash(v);
+    if (h == g_prev.hudHash) return;
+    drawHud(v);
+    g_prev.hudHash = h;
 }
 
 void renderStatus(const UiView& v) {
@@ -1233,7 +1286,7 @@ void drawSettings(const UiView& v) {
                "THEME  ORIENT  FLIP  SOUND  BRIGHT");
     tft.drawRoundRect(sx, sy, sw, sh, 12, ACCENT);
 
-    // BLE link toggle: the phone subscribes to the Watch console while wardriving.
+    // HUD link toggle: the phone writes its live signal counters to the Watch.
     const int blx = setupBleX();
     const int bly = setupBleY();
     const int blw = setupBleW();
@@ -1242,7 +1295,7 @@ void drawSettings(const UiView& v) {
     const uint16_t blfill = linkOn ? ACCENT : HEAD;
     tft.fillRoundRect(blx, bly, blw, blh, 10, blfill);
     textCenter(2, blx + blw / 2, bly + blh / 2, linkOn ? ACCENT_FG : HEAD_FG, blfill,
-               linkOn ? "BLE LINK: ON" : "BLE LINK: OFF");
+               linkOn ? "HUD LINK: ON" : "HUD LINK: OFF");
     tft.drawRoundRect(blx, bly, blw, blh, 10, linkOn ? ACCENT : EDGE);
 
     const int cw = setupCellW();
@@ -5263,6 +5316,8 @@ void render(const UiView& v) {
             drawPanel(DETAIL_PANEL_Y, detailPanelH());
         } else if (v.screen == UI_LIST) {
             drawPanel(LIST_PANEL_Y, listPanelH());
+        } else if (v.screen == UI_HUD) {
+            drawPanel(HUD_PANEL_Y, hudPanelH());
         } else if (v.screen == UI_STATUS) {
             drawPanel(STATUS_PANEL_Y, statusPanelH());
         } else if (v.screen == UI_HUNT) {
@@ -5295,6 +5350,8 @@ void render(const UiView& v) {
         renderPrefs(v);
     } else if (v.screen == UI_CLOCKSET) {
         renderClockSettings(v);
+    } else if (v.screen == UI_HUD) {
+        renderHud(v);
     } else if (v.screen == UI_CALC) {
         renderCalc(v);
     } else if (v.screen == UI_HUNT) {
@@ -5328,6 +5385,7 @@ void render(const UiView& v) {
     if (v.screen == UI_DETAIL) maskPanelCorners(DETAIL_PANEL_Y, detailPanelH());
     else if (v.screen == UI_LIST) maskPanelCorners(LIST_PANEL_Y, listPanelH());
     else if (v.screen == UI_STATUS) maskPanelCorners(STATUS_PANEL_Y, statusPanelH());
+    else if (v.screen == UI_HUD) maskPanelCorners(HUD_PANEL_Y, hudPanelH());
     else if (v.screen == UI_HUNT) maskPanelCorners(HUNT_PANEL_Y, huntPanelH());
     else if (v.screen == UI_ENUM) maskPanelCorners(ENUM_PANEL_Y, enumPanelH());
     else if (v.screen == UI_TOOLS) maskPanelCorners(TOOLS_PANEL_Y, toolsPanelH());

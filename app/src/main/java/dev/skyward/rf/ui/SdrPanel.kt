@@ -58,7 +58,7 @@ private val SdrPresets = listOf(100.0, 145.0, 315.0, 433.92, 868.0, 915.0)
 private val EspSdrPresets = listOf(2400.0, 2412.0, 2437.0, 2462.0, 2484.0)
 
 /**
- * The RTL-SDR drop-down, top centre of the map.
+ * The RTL-SDR drop-down, top left of the map.
  *
  * Nothing is drawn unless the SDR switch is on and a dongle is actually attached: a panel for
  * hardware that is not there would be a permanent invitation to tap something that cannot work.
