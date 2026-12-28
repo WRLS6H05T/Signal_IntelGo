@@ -3190,10 +3190,10 @@ void watchDisc(int cx, int cy, int r, uint16_t col) {
 }
 
 void buildPcbPattern(PcbTrace* traces, int& traceCount, PcbIc* ics, int& icCount) {
-    constexpr int grid = 16;
-    // Chip layout follows the Waveshare board PCB in portrait: the large
-    // ESP32-S3 chip above centre, two memory chips side by side below it, and
-    // the small sensor chip near the bottom.
+    // Chip layout follows the Waveshare ESP32-S3-Touch-AMOLED-2.06 board in
+    // the user's photo, in portrait: the large ESP32-S3 chip above centre,
+    // the two memory chips side by side below it and the small sensor chip
+    // near the bottom.
     static const PcbIc kDefs[PCB_ICS] = {
         {84, 92, 72, 72, 5},   // main ESP32-S3 chip
         {68, 182, 44, 52, 3},  // small memory chip (left)
@@ -3202,34 +3202,49 @@ void buildPcbPattern(PcbTrace* traces, int& traceCount, PcbIc* ics, int& icCount
     };
     icCount = PCB_ICS;
     for (int i = 0; i < PCB_ICS; i++) ics[i] = kDefs[i];
-
     traceCount = 0;
-    uint32_t s = 0x9E3779B9u;
 
-    // One trace: a random walk on the 16 px grid, with 8 possible directions.
-    auto addTrace = [&](int x, int y, int dir) {
-        if (traceCount >= PCB_TRACES) return;
+    // Every trace starts at the outer end of a chip pin (the exact end of the
+    // pin stub that drawWatchBg draws), leaves the chip straight outwards and
+    // then bends on 45/90 degree corners to a via pad. No trace floats free
+    // off a pin. Coordinates are in the 240x320 virtual canvas.
+    struct PcbRoute {
+        PcbPt pt[8];
+        uint8_t n;
+    };
+    static const PcbRoute kRoutes[] = {
+        // Main ESP32-S3 chip, top pins (y = 88).
+        {{{96, 88}, {96, 64}, {72, 40}, {48, 40}}, 4},
+        {{{108, 88}, {108, 32}}, 2},
+        {{{120, 88}, {120, 56}, {140, 36}, {168, 36}}, 4},
+        {{{144, 88}, {144, 70}, {182, 32}, {216, 32}}, 4},
+        // Main chip, bottom pins (y = 168).
+        {{{96, 168}, {96, 172}, {74, 172}}, 3},
+        {{{120, 168}, {120, 240}}, 2},
+        // Left memory chip, left pins (x = 64).
+        {{{64, 195}, {44, 195}, {28, 179}}, 3},
+        {{{64, 208}, {44, 208}, {24, 228}, {24, 246}}, 4},
+        {{{64, 221}, {48, 221}, {36, 233}, {36, 264}}, 4},
+        // Left memory chip, right pins (x = 116) join the centre bus.
+        {{{116, 195}, {120, 195}}, 2},
+        {{{116, 221}, {120, 221}}, 2},
+        // Right memory chip, top pins (y = 172).
+        {{{170, 172}, {170, 162}, {166, 158}, {166, 104}, {184, 86}, {214, 86}}, 6},
+        {{{183, 172}, {183, 140}, {216, 107}}, 3},
+        // Right memory chip, bottom pins (y = 244).
+        {{{157, 244}, {157, 260}, {169, 272}, {190, 272}}, 4},
+        {{{183, 244}, {183, 260}, {199, 276}, {214, 276}}, 4},
+        // Small sensor chip, bottom pins (y = 280).
+        {{{110, 280}, {110, 286}, {94, 286}, {76, 268}}, 4},
+        {{{121, 280}, {121, 287}, {149, 287}, {163, 287}}, 4},
+    };
+    for (const PcbRoute& r : kRoutes) {
+        if (traceCount >= PCB_TRACES || r.n < 2) continue;
         PcbTrace& tr = traces[traceCount];
-        tr.n = 0;
+        tr.n = r.n;
         tr.total = 0.0f;
-        tr.pts[tr.n++] = {(int16_t)x, (int16_t)y};
-        static const int kDx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-        static const int kDy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-        int cur = dir & 7;
-        for (int step = 0; step < 14 && tr.n < 24; step++) {
-            if (pcbRnd(s) < 0.30f) cur = (cur + (pcbRnd(s) < 0.5f ? 1 : 7)) & 7;
-            const int nx = x + kDx[cur] * grid;
-            const int ny = y + kDy[cur] * grid;
-            if (nx < 16 || nx > 224 || ny < 32 || ny > 288) {
-                if (pcbRnd(s) < 0.5f) break;
-                cur = (cur + 4) & 7;
-                continue;
-            }
-            x = nx;
-            y = ny;
-            tr.pts[tr.n++] = {(int16_t)x, (int16_t)y};
-        }
-        tr.total = 0.0f;
+        tr.lens[0] = 0.0f;
+        for (int p = 0; p < r.n; p++) tr.pts[p] = r.pt[p];
         for (int p = 1; p < tr.n; p++) {
             const float ddx = (float)(tr.pts[p].x - tr.pts[p - 1].x);
             const float ddy = (float)(tr.pts[p].y - tr.pts[p - 1].y);
@@ -3237,52 +3252,12 @@ void buildPcbPattern(PcbTrace* traces, int& traceCount, PcbIc* ics, int& icCount
             tr.lens[p] = tr.total;
         }
         traceCount++;
-    };
-
-    // Traces seeded from the main component pins: the large ESP32-S3 chip
-    // above centre, the memory chips below it and the small sensor chip.
-    // Main chip: top pins at x = 84 + 72*p/6 = 96, 108, 120, 132, 144, y = 88.
-    addTrace(96, 88, 6);
-    addTrace(120, 88, 6);
-    addTrace(144, 88, 6);
-    // Left memory chip: left pins at x = 64, y = 182 + 52*p/4 = 195, 208, 221.
-    addTrace(64, 195, 4);
-    addTrace(64, 208, 4);
-    addTrace(64, 221, 4);
-    // Right memory chip: top pin (170, 172), bottom pins (157, 244), (183, 244).
-    addTrace(170, 172, 6);
-    addTrace(157, 244, 2);
-    addTrace(183, 244, 2);
-    // Small sensor chip: top pin (110, 248), bottom pin (121, 280).
-    addTrace(110, 248, 6);
-    addTrace(121, 280, 2);
-
-    // Remaining traces: start at a chip pin and walk away.
-    for (int i = 0; i < icCount && traceCount < PCB_TRACES; i++) {
-        const PcbIc& ic = ics[i];
-        const bool wide = ic.w >= ic.h;
-        const int span = wide ? ic.w : ic.h;
-        for (int p = 1; p <= ic.pins && traceCount < PCB_TRACES; p++) {
-            const int pos = span * p / (ic.pins + 1);
-            int ix, iy;
-            if (wide) {
-                ix = (ic.x + pos) / grid;
-                iy = (ic.y + ic.h + 4) / grid;
-                if (iy * grid > 288) iy = (ic.y - 4) / grid;
-            } else {
-                ix = (ic.x + ic.w + 4) / grid;
-                iy = (ic.y + pos) / grid;
-                if (ix * grid > 224) ix = (ic.x - 4) / grid;
-            }
-            const int dir = (int)(pcbRnd(s) * 8);
-            addTrace(ix * grid, iy * grid, dir);
-        }
     }
 }
 // Low-power watch face: always drawn in portrait (240x320 virtual canvas)
-// and mapped over the whole 410x502 panel. Background matches the
-// wirelessghost.freebuff.site page: #060a0c base, blue top glow, grid,
-// and the blue PCB trace canvas with pads, chips and moving glow pulses.
+// and mapped over the whole 410x502 panel. The background is pure black
+// (AMOLED pixels off); only the chip outlines, pin stubs, PCB traces that
+// come off the chip pins, pads and glow heads light up.
 void drawWatchBg() {
     // Pure black base: AMOLED black pixels stay off, so the sleep face uses
     // less power. Only the traces, chips, pads and glow heads light up.
