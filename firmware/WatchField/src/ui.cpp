@@ -3256,11 +3256,11 @@ void buildPcbPattern(PcbTrace* traces, int& traceCount, PcbIc* ics, int& icCount
 }
 // Low-power watch face: always drawn in portrait (240x320 virtual canvas)
 // and mapped over the whole 410x502 panel. The background is pure black
-// (AMOLED pixels off); only the chip outlines, pin stubs, PCB traces that
-// come off the chip pins, pads and glow heads light up.
+// (AMOLED pixels off); only the chip outlines, pin stubs and PCB traces that
+// come off the chip pins light up.
 void drawWatchBg() {
     // Pure black base: AMOLED black pixels stay off, so the sleep face uses
-    // less power. Only the traces, chips, pads and glow heads light up.
+    // less power. Only the traces, chips and pin stubs light up.
     tft.fillScreen(0x0000);
 
     if (g_pcbTraceCount < 0) buildPcbPattern(g_pcbTraces, g_pcbTraceCount, g_pcbIcs, g_pcbIcCount);
@@ -3286,25 +3286,11 @@ void drawWatchBg() {
     }
 
     const uint16_t traceCol = rgb565(26, 84, 150);
-    const uint16_t padCol = rgb565(36, 112, 200);
     for (int i = 0; i < g_pcbTraceCount; i++) {
         const PcbTrace& tr = g_pcbTraces[i];
         for (int p = 1; p < tr.n; p++) {
             watchLine(tr.pts[p - 1].x, tr.pts[p - 1].y, tr.pts[p].x, tr.pts[p].y, traceCol);
         }
-        watchDisc(tr.pts[0].x, tr.pts[0].y, 2, padCol);
-        watchDisc(tr.pts[tr.n - 1].x, tr.pts[tr.n - 1].y, 2, padCol);
-    }
-    // Static glow heads baked into the background cache. The sleep face redraws
-    // once per second for battery, so moving pulses looked choppy and cost CPU.
-    // These six heads stay still and cost nothing after the first draw.
-    static const float kGlowAt[6] = {0.28f, 0.55f, 0.72f, 0.44f, 0.35f, 0.65f};
-    for (int i = 0; i < 6 && i * 3 < g_pcbTraceCount; i++) {
-        const PcbTrace& tr = g_pcbTraces[i * 3];
-        float hx, hy;
-        watchPcbPoint(tr, tr.total * kGlowAt[i], hx, hy);
-        watchAddGlow(hx, hy);
-        watchAddDisc(hx, hy, 2.0f, 120, 200, 255, 1.0f);
     }
 }
 
@@ -3612,7 +3598,6 @@ void drawWatchFace(const UiView& v) {
         snprintf(buf, sizeof buf, ":%02d", v.clockS);
         textCenter(2, 120, 194, ACCENT, bg, buf);
     }
-    textCenter(1, 120, 242, DIM, bg, "BOOT TO WAKE");
     // Small battery label at the bottom, no border.
     const uint16_t battCol = pct < 0 ? DIM : (pct <= 5 ? RED : (pct < 18 ? 0xFFE0 : FG));
     if (pct >= 0) snprintf(buf, sizeof buf, "BATTERY %d%%", pct);

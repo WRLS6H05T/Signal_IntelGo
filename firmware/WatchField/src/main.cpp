@@ -411,7 +411,7 @@ void stopRadioUsers() {
 // Low-power watch face: stop the radio, dim the AMOLED and show the clock.
 // The PCF85063 RTC supplies date/time when it has valid data; otherwise the
 // face shows time since boot with no date line.
-constexpr uint32_t LOW_POWER_IDLE_MS = 30000UL;
+constexpr uint32_t LOW_POWER_IDLE_MS = 90000UL;
 
 void updateWatchClock() {
     int h = 0, m = 0, s = 0, d = 1, mo = 1, y = 2026;
