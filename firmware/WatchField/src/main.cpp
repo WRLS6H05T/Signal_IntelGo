@@ -6,9 +6,7 @@
 // the input loop, with progress in the header.
 
 #include <Arduino.h>
-#include <driver/gpio.h>
 #include <esp_attr.h>
-#include <esp_sleep.h>
 #include <esp_system.h>
 #include <math.h>
 #include <stdio.h>
@@ -496,9 +494,11 @@ void enterLowPower() {
     Serial.flush();
 }
 
-// Black deep sleep: the AMOLED panel is off and the CPU sleeps. BOOT (GPIO0)
-// or PWR wakes it. True deep sleep with a GPIO0 wake enters ROM download mode
-// at reset, so light sleep is used: the app state stays and no reset occurs.
+// Black sleep screen: the AMOLED panel is off and the radio, touch, audio and
+// SD card are off. The CPU stays in a short delay loop so the native USB
+// serial block stays alive: esptool can reset and flash at any time without
+// holding BOOT or replugging USB, serial data wakes the screen, and BOOT or
+// PWR also wake it. (Light sleep stopped USB serial from answering.)
 void enterBlackSleep() {
     if (!g_lowPower) {
         g_lowPowerReturn = g_view.screen;
@@ -509,20 +509,11 @@ void enterBlackSleep() {
     Serial.println("[PWR] deep sleep screen off");
     Serial.flush();
 
-    gpio_wakeup_enable((gpio_num_t)PIN_BOOT, GPIO_INTR_LOW_LEVEL);
-    gpio_wakeup_enable((gpio_num_t)PIN_PWR, GPIO_INTR_HIGH_LEVEL);
-    esp_sleep_enable_gpio_wakeup();
-    // A short wake tick checks the keys even if the GPIO level wake misses a
-    // very short BOOT tap.
-    esp_sleep_enable_timer_wakeup(100000ULL);
     for (;;) {
-        esp_light_sleep_start();
         if (Serial.available() > 0) break;
         if (hw::bootPressed() || hw::pwrPressed()) break;
+        delay(20);
     }
-    gpio_wakeup_disable((gpio_num_t)PIN_BOOT);
-    gpio_wakeup_disable((gpio_num_t)PIN_PWR);
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 
     // Wait for the key release so the wake press is not the next action.
     uint32_t t0 = millis();
