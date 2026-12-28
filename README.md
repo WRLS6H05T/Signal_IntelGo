@@ -591,11 +591,11 @@ labels it `CYD` on the board card, and reads its `board:` and `touch:` status li
 **Attaky** field firmware (the Signal IntelGo field tool for the Attaky Cyber Deck Plus)
 prints `Signal IntelGo sensor field vX.Y.Z (Attaky Cyber Deck Plus, ESP32-S3)` and a `board:
 Attaky Cyber Deck Plus (ESP32-S3, 16MB)` status line; both the app and the desktop list it as
-**Attaky** with its version and ESP32-S3 chip. Both field firmwares also stream the same
-status and sweep transcript over their BLE service (`7a1f5e20-...`), which the Android app
-reads as a BLE board with the same annotations and sweep data. A board whose console stays
-quiet is still listed, as an ESP32 on the bridge that was detected. Wired boards never age
-out; they leave the roster when unplugged.
+**Attaky** with its version and ESP32-S3 chip. Both field firmwares send the status and sweep
+transcript over the USB console only. The Watch is the only BLE peer: it sends live signal
+counters to the app for its HUD. A board whose console stays quiet is still listed, as an
+ESP32 on the bridge that was detected. Wired boards never age out; they leave the roster when
+unplugged.
 
 Recognition is not the end of it: a wired board is polled, not just identified. Every few seconds the
 port is reopened, `gps`, `scanap` and the family's BLE verb (`bledetect` on GhostESP, `blescan` on

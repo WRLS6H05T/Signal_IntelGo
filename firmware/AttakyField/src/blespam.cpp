@@ -12,7 +12,6 @@
 // Arduino BLE (NimBLE on ESP32-S3) raw advertising API.
 
 #include "blespam.h"
-#include "blelink.h"
 
 #include <Arduino.h>
 #include <BLEAdvertising.h>
@@ -374,8 +373,6 @@ void stop() {
     g_mode = OFF;
     g_pktMode = OFF;
     g_phase = 0;
-    // Give the advertiser back to the wireless console link.
-    blelink::begin();
 }
 
 bool isRunning() { return g_running; }

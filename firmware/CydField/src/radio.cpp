@@ -16,7 +16,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "identity.h"
@@ -899,7 +898,6 @@ void pauseBle() {
     if (g_scan != nullptr && g_scan->isScanning()) g_scan->stop();
     g_scan = nullptr;
     g_bleActive = false;
-    blelink::onBleDeinit();
     blephantom::onBleDeinit();
     BLEDevice::deinit(false);
     delay(30);
@@ -926,8 +924,6 @@ bool ensureBle() {
             g_scan->setWindow(100);
         }
     }
-    // Keep the wireless console link available whenever the BLE stack is up.
-    blelink::begin();
     return g_scan != nullptr;
 }
 
@@ -970,9 +966,7 @@ bool wifiScanStart() {
     // Wi-Fi events need heap for the Arduino event queue. With BLE alive the
     // classic ESP32 has under 8 KiB left and the event allocation aborts.
     // Pause BLE for the sweep; ensureBle() restarts it for the next BLE use.
-    // Keep the BLE console link up while it is enabled, or the phone gets only
-    // short advertising gaps between sweeps and never connects.
-    if (ESP.getFreeHeap() < 45000UL && !blelink::enabled()) pauseBle();
+    if (ESP.getFreeHeap() < 45000UL) pauseBle();
     // 120 ms per channel keeps a 13-channel sweep near a second.
     const int16_t r = WiFi.scanNetworks(true, true, false, 120);
     if (r == WIFI_SCAN_RUNNING) {
@@ -1041,8 +1035,6 @@ bool bleScanPoll() {
     g_bleActive = false;
     removeUnheard(SIG_BLE, g_stamp);
     g_done++;
-    // Active BLE scanning can hold the radio; restore the console advert right away.
-    blelink::begin();
     return true;
 }
 
@@ -1100,9 +1092,7 @@ bool clientScanStart() {
     if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
     // Promiscuous capture also needs heap buffers; free BLE when it is low.
-    // Keep the BLE console link up while it is enabled, or the phone gets only
-    // short advertising gaps between sweeps and never connects.
-    if (ESP.getFreeHeap() < 45000UL && !blelink::enabled()) pauseBle();
+    if (ESP.getFreeHeap() < 45000UL) pauseBle();
     const uint32_t now = millis();
     g_stamp++;
     prune(now);
@@ -1509,7 +1499,6 @@ void suspendForSdr() {
     g_wifiActive = false;
     g_bleActive = false;
     esp_wifi_set_promiscuous(false);
-    blelink::onBleDeinit();
     blephantom::onBleDeinit();
     BLEDevice::deinit(false);
     delay(50);

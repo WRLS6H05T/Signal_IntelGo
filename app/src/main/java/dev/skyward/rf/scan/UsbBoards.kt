@@ -209,8 +209,6 @@ class UsbBoards(private val context: Context) {
     }
 
     enum class Transport(val label: String) {
-        /** No cable: the field tool's BLE service, streamed as the same transcript. */
-        BLE("BLE"),
         NATIVE_USB("native USB"),
         CP210X("CP210x"),
         CH34X("CH34x"),
@@ -330,18 +328,6 @@ class UsbBoards(private val context: Context) {
 
     private val _state = MutableStateFlow<List<Board>>(emptyList())
     val state: StateFlow<List<Board>> = _state
-
-    /**
-     * Boards that answer over the air rather than on a cable.
-     *
-     * Kept apart from [devices] because that map is the USB watcher's: it is cleared when the
-     * cable comes out, and wiping the wireless boards with it would make a tool on the other side
-     * of the room disappear every time a dongle was unplugged.
-     */
-    private val wireless = ConcurrentHashMap<Int, Board>()
-
-    /** The BLE side of the roster: one central, retried on its own. */
-    private val bleLink = BleBoardLink(context, onDump = ::ingestWireless, onGone = ::forgetWireless)
 
     /** Called whenever the roster changes; [dev.skyward.rf.sky.Esp32Source] mirrors it. */
     @Volatile
@@ -487,29 +473,6 @@ class UsbBoards(private val context: Context) {
         devices.clear()
         attached.clear()
         publish()
-    }
-
-    /** True while the BLE board link is looking for or connected to an ESP32 board. */
-    fun isBleLinkRunning(): Boolean = bleLink.isRunning()
-
-    /**
-     * Turns the drive's BLE board link on or off without touching the USB watcher.
-     *
-     * CYD, Attaky and other ESP32 boards advertise the console service; while this is on
-     * the phone listens for them and any sweep that arrives is logged in the drive. The Watch
-     * uses its own HUD service instead, so it is not picked up as a board here.
-     */
-    @Synchronized
-    fun setBleLink(on: Boolean) {
-        if (on) {
-            bleLink.start()
-            return
-        }
-        bleLink.stop()
-        if (wireless.isNotEmpty()) {
-            wireless.clear()
-            publish()
-        }
     }
 
     fun rescan() {
@@ -1218,77 +1181,11 @@ class UsbBoards(private val context: Context) {
     }
 
     private fun publish() {
-        val list = (devices.values + wireless.values).sortedBy { it.attachedAt }
+        val list = devices.values.sortedBy { it.attachedAt }
         _state.value = list
         onChange?.invoke(list)
     }
 
-    /** Stable id for a wireless board: negative, so it can never collide with a USB device id. */
-    private fun wirelessId(key: String): Int =
-        -(((key.hashCode().toLong() and 0x7FFFFFFF) % 100_000L).toInt() + 1)
-
-    /**
-     * Folds one dump into the roster. Called by [BleBoardLink] with the text between the first
-     * line and `END` - the same lines a cable poll would have printed.
-     */
-    fun ingestWireless(key: String, text: String) {
-        if (key.isBlank() || text.isBlank()) return
-        val id = wirelessId(key)
-        val prev = wireless[id]
-        val reading = Esp32Console.parse(text)
-        val sweep = Esp32Console.parseScan(text)
-        // The BLE dump carries the same status block as a cable poll, so the same classifier
-        // names CYD, Attaky and Watch boards here instead of filing every wireless dump as a
-        // bare SignalSensor.
-        val hit = UsbBoardMatch.classify(text, dualPort = false)
-        val family = hit?.family ?: prev?.family ?: BoardFamily.SIGNALSENSOR
-        // The Watch is a HUD for the phone now, not a board peer. Ignore a console dump
-        // from an older Watch firmware so it never appears in the ESP32 card or BLE list.
-        if (family == BoardFamily.WATCH) return
-        val version = hit?.version?.takeIf { it.isNotBlank() }
-            ?: prev?.version?.takeIf { it.isNotBlank() }
-            ?: Regex("""field\s+v?(\d+\.\d+\.\d+)""").find(text)?.groupValues?.get(1).orEmpty()
-        val chip = chipOf(text).ifBlank { prev?.chip.orEmpty() }
-        val label = labelOf(family, version, chip) + " (BLE)"
-        val board = Board(
-            deviceId = id,
-            vendorId = 0,
-            productId = 0,
-            label = label,
-            family = family,
-            version = version,
-            transport = Transport.BLE,
-            chip = chip,
-            raw = text.replace('\n', ' ').trim().take(160),
-            // The banner only has to be captured once: a dump repeats it, but a later
-            // transcript without one must not erase what named the silicon.
-            banner = prev?.banner?.takeIf { it.isNotBlank() }
-                ?: text.lineSequence().firstOrNull { it.contains("Signal IntelGo") }.orEmpty(),
-            reading = reading,
-            sweep = sweep,
-            active = true,
-            attachedAt = prev?.attachedAt ?: System.currentTimeMillis(),
-        )
-        wireless[id] = board
-        publish()
-        if (!sweep.isEmpty) onSweep?.invoke(board.key, sweep)
-    }
-
-    /** The chip named by a console transcript, for a board that arrives without USB descriptors. */
-    private fun chipOf(text: String): String = when {
-        Regex("(?i)esp32[- _]?s3\\b").containsMatchIn(text) -> "ESP32-S3"
-        Regex("(?i)esp32[- _]?c5\\b|\\bc5[- _]?mini\\b").containsMatchIn(text) -> "ESP32-C5"
-        Regex("(?i)esp32[- _]?c6\\b").containsMatchIn(text) -> "ESP32-C6"
-        Regex("(?i)esp32[- _]?c3\\b").containsMatchIn(text) -> "ESP32-C3"
-        Regex("(?i)\\besp32\\b").containsMatchIn(text) -> "ESP32"
-        else -> ""
-    }
-
-    /** The tool stopped answering; its card goes rather than showing a stale sweep. */
-    fun forgetWireless(key: String) {
-        if (key.isBlank()) return
-        if (wireless.remove(wirelessId(key)) != null) publish()
-    }
 }
 
 private fun Intent.device(): UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

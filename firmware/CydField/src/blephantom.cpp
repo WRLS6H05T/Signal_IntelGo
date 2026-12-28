@@ -12,7 +12,6 @@
 // /badble on microSD. Without a card, a small built-in demo script runs.
 
 #include "blephantom.h"
-#include "blelink.h"
 
 #include <Arduino.h>
 #include <BLEDevice.h>
@@ -666,9 +665,6 @@ void stop() {
 #else
     if (g_server != nullptr) esp_ble_gap_set_device_name(BLE_DEVICE_NAME);
 #endif
-    // Give the advertiser back to the wireless console link (not during a
-    // BLE stack deinit, when no server may be created).
-    if (!g_bleDeinit) blelink::begin();
 }
 
 bool isRunning() { return g_active; }

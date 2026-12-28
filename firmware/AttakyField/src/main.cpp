@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include "board.h"
-#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
@@ -1625,11 +1624,6 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
-        if (ui::setupBleAt(t.x, t.y)) {
-            blelink::setEnabled(!blelink::enabled());
-            g_dirty = true;
-            return;
-        }
         if (ui::setupOpenAt(t.x, t.y)) {
             g_view.screen = UI_PREFS;
             g_dirty = true;
@@ -1762,10 +1756,6 @@ void radioTask(void* arg) {
                     g_dirty = true;
                 }
 
-                // Wireless console: one dump per finished sweep to a subscribed phone
-                // or the desk. Runs under the state lock with the radio tables.
-                blelink::tick();
-
                 const bool hostActive = console::hostSeen() && (now - g_lastHost < 25000UL);
                 if (g_view.screen != UI_PACKETMON && g_pmWant) g_pmWant = false;
                 if (g_view.screen == UI_PACKETMON && g_pmWant && g_scanPhase == SCAN_IDLE) {
@@ -1808,7 +1798,6 @@ void setup() {
     // Probe the microSD before the radio starts, then release it for the radio.
     storage::begin();
     Serial.printf("[SD] card %s\r\n", storage::sdReady() ? storage::sdLabel() : "not found");
-    blelink::loadSetting();
     radio::begin();
     phantom::begin();
     ui::begin();

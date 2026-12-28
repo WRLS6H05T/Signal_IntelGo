@@ -234,23 +234,10 @@ inline int setupOpenH() {
     return h;
 }
 inline bool setupOpenAt(int x, int y);
-// Setup row between SETTINGS and the grid: BLE LINK ON/OFF.
-inline int setupBleH() {
-    int h = settingsAvailH() * 13 / 100;
-    if (h < 22) h = 22;
-    return h;
-}
-inline int setupBleX() { return settingsCtlX(); }
-inline int setupBleY() { return setupOpenY() + setupOpenH() + 6; }
-inline int setupBleW() { return settingsCtlW(); }
-inline bool setupBleAt(int x, int y) {
-    return x >= setupBleX() && x < setupBleX() + setupBleW() &&
-           y >= setupBleY() && y < setupBleY() + setupBleH();
-}
 // Setup grid under SETTINGS: TOOLS / STATUS, GAMES (two large rows).
 inline int setupCellW() { return (settingsCtlW() - 6) / 2; }
 inline int setupGridX(int col) { return settingsCtlX() + col * (setupCellW() + 6); }
-inline int setupGridY0() { return setupBleY() + setupBleH() + 6; }
+inline int setupGridY0() { return setupOpenY() + setupOpenH() + 6; }
 inline int setupGridH() {
     const int bottom = footY() - 8 - 4;
     const int h = (bottom - setupGridY0() - 6) / 2;

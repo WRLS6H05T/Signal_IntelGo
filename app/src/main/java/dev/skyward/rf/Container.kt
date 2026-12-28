@@ -641,7 +641,6 @@ class Container(context: Context) {
         scope.launch {
             settingsStore.state.collect { cfg ->
                 if (!running) return@collect
-                esp32Usb.setBleLink(cfg.driveBleLinkEnabled)
                 watchHud.setEnabled(cfg.watchHudEnabled)
                 esp32Usb.subGhzCommand = cfg.subGhzCommand.trim()
                     .takeIf { cfg.subGhzEnabled && it.isNotBlank() }
@@ -854,7 +853,6 @@ class Container(context: Context) {
         // Same reason: the poller reads this every cycle, so it is set before the board is idled.
         esp32Usb.subGhzCommand = settingsStore.current.subGhzCommand.trim()
             .takeIf { settingsStore.current.subGhzEnabled && it.isNotBlank() }
-        esp32Usb.setBleLink(settingsStore.current.driveBleLinkEnabled)
         watchHud.setEnabled(settingsStore.current.watchHudEnabled)
         esp32.start()
         sdr.fixProvider = { _observer.value }
@@ -1004,7 +1002,6 @@ class Container(context: Context) {
         signalLog.save()
         airspace.stop()
         mesh.stop()
-        esp32Usb.setBleLink(false)
         watchHud.stop()
         esp32.stop()
         sdr.stop()

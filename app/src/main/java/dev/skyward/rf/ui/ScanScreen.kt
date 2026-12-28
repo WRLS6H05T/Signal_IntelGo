@@ -67,9 +67,6 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
     val rf by c.airspace.rfSnapshot.collectAsState()
     val counts by c.airspace.loggedCounts.collectAsState()
     val sky by c.airspace.state.collectAsState()
-    val settings by c.settingsStore.state.collectAsState()
-    val usbBoards by c.esp32Usb.state.collectAsState()
-
     val wifiOk = c.rf.hasWifiPermission()
     val bleOk = c.rf.hasBlePermission()
     val locOk = c.location.hasPermission()
@@ -242,75 +239,6 @@ fun ScanScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: ()
                 }
                 Spacer(Modifier.height(12.dp))
                 LiveGpsRow(c, counts)
-            }
-        }
-
-        // ---- ESP32 boards over BLE: their sweeps join this drive ----
-        item {
-            val bleBoards = usbBoards.filter { it.transport == UsbBoards.Transport.BLE }
-            SectionCard(
-                title = "BLE boards",
-                trailing = when {
-                    !settings.driveBleLinkEnabled -> "off"
-                    bleBoards.isNotEmpty() -> "linked"
-                    !bleOk -> "permission"
-                    else -> "searching"
-                },
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("ESP32 boards over BLE", color = Sky.text, fontSize = 13.sp)
-                        Text(
-                            "Connect CYD, Attaky and other ESP32 boards over Bluetooth and log their Wi-Fi and BLE sweeps in this drive.",
-                            color = Sky.textDim,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    Switch(
-                        checked = settings.driveBleLinkEnabled,
-                        onCheckedChange = { on ->
-                            c.settingsStore.update { it.copy(driveBleLinkEnabled = on) }
-                            c.esp32Usb.setBleLink(on)
-                            if (on && !bleOk) onFixPermissions()
-                        },
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                if (!settings.driveBleLinkEnabled) {
-                    Text(
-                        "Off. Turn on to connect ESP32 boards over BLE.",
-                        color = Sky.textDim,
-                        fontSize = 11.sp,
-                    )
-                } else {
-                    if (bleBoards.isEmpty()) {
-                        Text(
-                            "Searching for ESP32 boards. Turn on Bluetooth and the board's BLE console.",
-                            color = Sky.textDim,
-                            fontSize = 11.sp,
-                        )
-                    } else {
-                        bleBoards.forEach { b ->
-                            KeyValueRow("Board", b.label)
-                            KeyValueRow(
-                                "Last sweep",
-                                "${b.sweep.aps.size} Wi-Fi \u00b7 ${b.sweep.devices.size} BLE",
-                            )
-                        }
-                    }
-                    KeyValueRow(
-                        "Logged in this drive",
-                        "${wd.wifiCount} Wi-Fi \u00b7 ${wd.bleCount} BLE",
-                        Sky.warn,
-                    )
-                    if (!wd.active) {
-                        Text(
-                            "Start the drive to log these signals.",
-                            color = Sky.textDim,
-                            fontSize = 10.sp,
-                        )
-                    }
-                }
             }
         }
 

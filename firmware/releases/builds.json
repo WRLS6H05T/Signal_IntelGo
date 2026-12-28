@@ -3,13 +3,13 @@
     "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.5.0.bin",
     "device": "Attaky CyberDeck Plus",
     "offset": "0x10000",
-    "size": 2246464
+    "size": 2243440
   },
   {
     "name": "SignalIntelGo-CYD-1.5.0.bin",
     "device": "Freenove CYD 2.8 (ESP32)",
     "offset": "0x10000",
-    "size": 2730768
+    "size": 2727248
   },
   {
     "name": "SignalIntelGo-Watch-1.5.0.bin",
