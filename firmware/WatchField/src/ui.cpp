@@ -4541,7 +4541,8 @@ void glStartRun(uint32_t now) {
     glClearShots();
     int16_t ax = 0, ay = 0, az = 0;
     g_glTiltZeroOk = hw::imuAccel(ax, ay, az);
-    if (g_glTiltZeroOk) g_glTiltZero = ax;
+    // IMU is rotated 90 degrees clockwise on this board: screen left/right is Y.
+    if (g_glTiltZeroOk) g_glTiltZero = ay;
     g_glDescendAt = now + 900;
     g_glNextEnemyShot = now + 1400;
     g_glCooldownUntil = 0;
@@ -4626,7 +4627,7 @@ bool glStep(uint32_t now) {
     if (g_glTiltZeroOk) {
         int16_t ax = 0, ay = 0, az = 0;
         if (hw::imuAccel(ax, ay, az)) {
-            int tilt = (int)ax - g_glTiltZero;
+            int tilt = (int)ay - g_glTiltZero;
             const int dead = 600;
             if (tilt > dead) tilt -= dead;
             else if (tilt < -dead) tilt += dead;
