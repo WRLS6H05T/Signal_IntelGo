@@ -12,7 +12,7 @@
 
 // --- Board identity ---
 constexpr const char* BOARD_NAME = "Freenove CYD 2.8 FNK0103, ESP32";
-constexpr const char* FW_VERSION = "1.3.2";
+constexpr const char* FW_VERSION = "1.3.3";
 constexpr const char* BLE_DEVICE_NAME = "IntelGo-CYD";
 
 // --- Display ---
