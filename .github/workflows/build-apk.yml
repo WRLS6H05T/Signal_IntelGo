@@ -626,7 +626,7 @@ jobs:
             ADD="$ADD
 
           **Watch firmware** - Waveshare ESP32-S3-Touch-AMOLED-2.06 Watch merged bin.
-          Flash it at offset 0x0. See `firmware/WatchField/README.md` for the board notes.
+          Flash it at offset 0x0. See \`firmware/WatchField/README.md\` for the board notes.
 
           $LIST"
           fi
