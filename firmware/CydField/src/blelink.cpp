@@ -6,6 +6,7 @@
 #include <BLECharacteristic.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
+#include <Preferences.h>
 
 #include "blephantom.h"
 #include "blespam.h"
@@ -14,6 +15,7 @@
 
 namespace {
 
+bool g_enabled = true;
 bool g_subscribed = false;
 bool g_force = false;
 uint32_t g_lastSent = 0;
@@ -21,6 +23,7 @@ BLEServer* g_server = nullptr;
 BLECharacteristic* g_char = nullptr;
 
 void configureAdvertising() {
+    if (!g_enabled) return;
     BLEAdvertising* adv = BLEDevice::getAdvertising();
     if (adv == nullptr) return;
     adv->stop();
@@ -90,7 +93,7 @@ class ServerCb : public BLEServerCallbacks {
         g_subscribed = false;
         // Advertising has to be restarted by hand, or the tool disappears from
         // the phone until it is power-cycled.
-        if (!blephantom::isRunning() && !blespam::isRunning()) configureAdvertising();
+        if (g_enabled && !blephantom::isRunning() && !blespam::isRunning()) configureAdvertising();
     }
 };
 
@@ -125,8 +128,40 @@ DataCb g_dataCb;
 
 namespace blelink {
 
-void begin() {
+void loadSetting() {
+    Preferences prefs;
+    if (prefs.begin("sigfield", true)) {
+        g_enabled = prefs.getUChar("bleLink", 1) != 0;
+        prefs.end();
+    }
+}
+
+bool enabled() { return g_enabled; }
+
+void setEnabled(bool on) {
+    if (g_enabled == on) return;
+    g_enabled = on;
+    Preferences prefs;
+    if (prefs.begin("sigfield", false)) {
+        prefs.putUChar("bleLink", on ? 1 : 0);
+        prefs.end();
+    }
+    if (on) {
+        g_force = true;
+        begin();
+        return;
+    }
+    g_subscribed = false;
+    g_force = false;
     if (!BLEDevice::getInitialized()) return;
+    if (BLEAdvertising* adv = BLEDevice::getAdvertising()) adv->stop();
+    if (g_server != nullptr && g_server->getConnectedCount() > 0) {
+        g_server->disconnect(g_server->getConnId());
+    }
+}
+
+void begin() {
+    if (!g_enabled || !BLEDevice::getInitialized()) return;
 
     if (g_server == nullptr) {
         g_server = BLEDevice::createServer();
@@ -164,7 +199,7 @@ void onBleDeinit() {
 }
 
 void tick() {
-    if (!BLEDevice::getInitialized()) return;
+    if (!g_enabled || !BLEDevice::getInitialized()) return;
 
     if (!g_subscribed) return;
 

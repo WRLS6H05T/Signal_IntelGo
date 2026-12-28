@@ -11,6 +11,7 @@
 #include <math.h>
 
 #include "board.h"
+#include "blelink.h"
 #include "blephantom.h"
 #include "blespam.h"
 #include "oui.h"
@@ -1248,6 +1249,18 @@ void drawSettings(const UiView& v) {
     textCenter(1, sx + sw / 2, sy + sh / 2 + 8, ACCENT_FG, ACCENT,
                "THEME  ORIENT  FLIP  BRIGHT");
     tft.drawRoundRect(sx, sy, sw, sh, 12, ACCENT);
+
+    // BLE console link switch: the phone or desk subscribes for sweeps.
+    const int blx = setupBleX();
+    const int bly = setupBleY();
+    const int blw = setupBleW();
+    const int blh = setupBleH();
+    const bool linkOn = blelink::enabled();
+    const uint16_t blFill = linkOn ? ACCENT : HEAD;
+    tft.fillRoundRect(blx, bly, blw, blh, 12, blFill);
+    textCenter(2, blx + blw / 2, bly + blh / 2, linkOn ? ACCENT_FG : HEAD_FG, blFill,
+               linkOn ? "BLE LINK: ON" : "BLE LINK: OFF");
+    tft.drawRoundRect(blx, bly, blw, blh, 12, linkOn ? ACCENT : EDGE);
 
     const int cw = setupCellW();
     const int ch = setupGridH();

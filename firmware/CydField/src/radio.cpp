@@ -970,7 +970,9 @@ bool wifiScanStart() {
     // Wi-Fi events need heap for the Arduino event queue. With BLE alive the
     // classic ESP32 has under 8 KiB left and the event allocation aborts.
     // Pause BLE for the sweep; ensureBle() restarts it for the next BLE use.
-    if (ESP.getFreeHeap() < 45000UL) pauseBle();
+    // Keep the BLE console link up while it is enabled, or the phone gets only
+    // short advertising gaps between sweeps and never connects.
+    if (ESP.getFreeHeap() < 45000UL && !blelink::enabled()) pauseBle();
     // 120 ms per channel keeps a 13-channel sweep near a second.
     const int16_t r = WiFi.scanNetworks(true, true, false, 120);
     if (r == WIFI_SCAN_RUNNING) {
@@ -1039,6 +1041,8 @@ bool bleScanPoll() {
     g_bleActive = false;
     removeUnheard(SIG_BLE, g_stamp);
     g_done++;
+    // Active BLE scanning can hold the radio; restore the console advert right away.
+    blelink::begin();
     return true;
 }
 
@@ -1096,7 +1100,9 @@ bool clientScanStart() {
     if (blespam::isRunning()) blespam::stop();
     if (g_streamMode != 0) stopStreamInternal();
     // Promiscuous capture also needs heap buffers; free BLE when it is low.
-    if (ESP.getFreeHeap() < 45000UL) pauseBle();
+    // Keep the BLE console link up while it is enabled, or the phone gets only
+    // short advertising gaps between sweeps and never connects.
+    if (ESP.getFreeHeap() < 45000UL && !blelink::enabled()) pauseBle();
     const uint32_t now = millis();
     g_stamp++;
     prune(now);

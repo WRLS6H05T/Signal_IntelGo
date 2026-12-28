@@ -171,9 +171,10 @@ struct ToolRow {
     const char* title;
     const char* sub;
 };
-constexpr int TOOL_COUNT = 19;
+constexpr int TOOL_COUNT = 20;
 constexpr int AUX_SORT_MAX = 48;
 const ToolRow kTools[TOOL_COUNT] = {
+    {"HUD", "signal counters: Wi-Fi, BLE and cellular from the phone"},
     {"ESP-SDR", "waterfall, 2300-2600 MHz tuning, zoom + NFM listen"},
     {"HONEYPOT AP", "open bait SSID, portal, hits and clients"},
     {"CALCULATOR", "simple calculator: add, take, times and divide"},
@@ -2103,15 +2104,15 @@ void drawTools(const UiView& v) {
         char num[4];
         snprintf(num, sizeof num, "%d", idx + 1);
         char sub[64];
-        if (idx == 1) {
+        if (idx == 2) {
             snprintf(sub, sizeof sub, "test AP + portal: %s", phantom::active() ? "ON" : "OFF");
-        } else if (idx == 9) {
+        } else if (idx == 10) {
             const uint8_t mode = radio::streamMode();
             snprintf(sub, sizeof sub, "USB capture: %s", mode == 1 ? "PCAP ON" : (mode == 2 ? "HEX ON" : "OFF"));
-        } else if (idx == 11) {
+        } else if (idx == 12) {
             snprintf(sub, sizeof sub, "test adverts: %s",
                      blespam::isRunning() ? blespam::modeName(blespam::mode()) : "OFF");
-        } else if (idx == 17) {
+        } else if (idx == 18) {
             snprintf(sub, sizeof sub, "Ghost ESP BadBLE: %s",
                      blephantom::isRunning() ? blephantom::stateLabel() : "OFF");
         } else {

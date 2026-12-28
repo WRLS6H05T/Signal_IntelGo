@@ -662,7 +662,7 @@ bool twinAp(const FieldSignal* s) {
 }
 
 int auxItemCount(int screen) {
-    if (screen == UI_TOOLS) return 19;
+    if (screen == UI_TOOLS) return 20;
     if (screen == UI_ALERTS) return radio::alertCount();
     int n = 0;
     for (int i = 0; i < radio::tableCount(); i++) {
@@ -965,8 +965,8 @@ void tapFooter(int slot) {
     if (g_view.screen == UI_GHOSTMAZE || g_view.screen == UI_GALAXY) {
         if (slot == 0) {
             g_view.screen = UI_TOOLS;
-            g_view.toolSel = 18;
-            g_view.toolTop = 19;
+            g_view.toolSel = 19;
+            g_view.toolTop = 20;
             clampToolTop();
             g_dirty = true;
         } else {
@@ -1189,19 +1189,25 @@ void startSelectedGame() {
 
 void activateTool(int idx) {
     switch (idx) {
-        case 0: enterSdrTool(); break;
-        case 1: openToolScreen(UI_PHANTOM); break;
-        case 2: openToolScreen(UI_CALC); break;
-        case 3: openToolScreen(UI_CHANNELS); break;
-        case 4: openToolScreen(UI_PROBES); break;
-        case 5: openToolScreen(UI_WPS); break;
-        case 6: openToolScreen(UI_SECURITY); break;
-        case 7: openToolScreen(UI_ALERTS); break;
-        case 8:
+        case 0:
+            // HUD mode: return to the signal counter display.
+            g_view.screen = UI_HUD;
+            g_view.toolTop = 0;
+            g_dirty = true;
+            break;
+        case 1: enterSdrTool(); break;
+        case 2: openToolScreen(UI_PHANTOM); break;
+        case 3: openToolScreen(UI_CALC); break;
+        case 4: openToolScreen(UI_CHANNELS); break;
+        case 5: openToolScreen(UI_PROBES); break;
+        case 6: openToolScreen(UI_WPS); break;
+        case 7: openToolScreen(UI_SECURITY); break;
+        case 8: openToolScreen(UI_ALERTS); break;
+        case 9:
             storage::saveAllCsv(g_view.notice, sizeof g_view.notice);
             g_dirty = true;
             break;
-        case 9:
+        case 10:
             if (radio::streamMode() == 0) {
                 if (phantom::active()) phantom::stop();
                 radio::streamSet(1);
@@ -1212,36 +1218,36 @@ void activateTool(int idx) {
             }
             g_dirty = true;
             break;
-        case 10:
+        case 11:
             g_pmFiltered = false;
             g_pmReturn = UI_TOOLS;
             openToolScreen(UI_PACKETMON);
             startPacketMon();
             break;
-        case 11:
+        case 12:
             openToolScreen(UI_SPAM);
             break;
-        case 12:
+        case 13:
             openToolScreen(UI_BLEWATCH);
             break;
-        case 13:
+        case 14:
             openToolScreen(UI_HIDDEN);
             break;
-        case 14:
+        case 15:
             openToolScreen(UI_CLIENTS);
             startClientScan();
             break;
-        case 15:
+        case 16:
             openToolScreen(UI_OPENAPS);
             break;
-        case 16:
+        case 17:
             openToolScreen(UI_TWINS);
             break;
-        case 17:
+        case 18:
             openToolScreen(UI_BLEPHANTOM);
             startBlePhantom();
             break;
-        case 18:
+        case 19:
             openToolScreen(UI_GAMES);
             break;
         default: break;
@@ -1282,8 +1288,8 @@ void pressBack() {
             break;
         case UI_GALAXY:
             g_view.screen = UI_TOOLS;
-            g_view.toolSel = 18;
-            g_view.toolTop = 19;
+            g_view.toolSel = 19;
+            g_view.toolTop = 20;
             clampToolTop();
             g_dirty = true;
             break;
@@ -1352,8 +1358,8 @@ void handleButtons() {
         if (g_view.screen == UI_GHOSTMAZE || g_view.screen == UI_GALAXY) {
             // BOOT leaves the game to the tools list; it does not sleep.
             g_view.screen = UI_TOOLS;
-            g_view.toolSel = 18;
-            g_view.toolTop = 19;
+            g_view.toolSel = 19;
+            g_view.toolTop = 20;
             clampToolTop();
             g_dirty = true;
             return;

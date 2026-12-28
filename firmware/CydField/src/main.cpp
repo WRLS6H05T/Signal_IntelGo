@@ -1641,6 +1641,11 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (g_view.screen == UI_SETTINGS) {
+        if (ui::setupBleAt(t.x, t.y)) {
+            blelink::setEnabled(!blelink::enabled());
+            g_dirty = true;
+            return;
+        }
         if (ui::setupOpenAt(t.x, t.y)) {
             g_view.screen = UI_PREFS;
             g_dirty = true;
@@ -1764,6 +1769,7 @@ void setup() {
     // Probe the microSD before the radio starts, then release it for the radio.
     storage::begin();
     Serial.printf("[SD] card %s\r\n", storage::sdReady() ? storage::sdLabel() : "not found");
+    blelink::loadSetting();
     radio::begin();
     phantom::begin();
     ui::begin();

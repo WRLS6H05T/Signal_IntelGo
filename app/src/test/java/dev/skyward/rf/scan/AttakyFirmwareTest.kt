@@ -86,6 +86,23 @@ class AttakyFirmwareTest {
     }
 
     @Test
+    fun `an attaky dump that names a smartwatch stays Attaky`() {
+        val dump = """
+            Signal IntelGo sensor field v1.5.0 (Attaky Cyber Deck Plus, ESP32-S3)
+            APs found: 1
+            AP AA:BB:CC:11:22:33 RSSI -61 CH 6 SSID=HomeNet
+            BLE devices: 1
+            BLE F0:18:98:AA:BB:CC RSSI -55 NAME=Galaxy Watch
+            END
+        """.trimIndent()
+        val hit = UsbBoardMatch.classify(dump, dualPort = false)
+        assertEquals(BoardFamily.ATTAKY, hit?.family)
+        val s = Esp32Console.parseScan(dump)
+        assertEquals(1, s.aps.size)
+        assertEquals(1, s.devices.size)
+    }
+
+    @Test
     fun `the attaky board is labelled Attaky with ESP32-S3`() {
         val board = UsbBoards.Board(
             deviceId = 1,

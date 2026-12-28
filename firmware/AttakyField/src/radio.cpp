@@ -742,6 +742,8 @@ bool bleScanPoll() {
     g_bleActive = false;
     removeUnheard(SIG_BLE, g_stamp);
     g_done++;
+    // Active BLE scanning can hold the radio; restore the console advert right away.
+    blelink::begin();
     return true;
 }
 

@@ -89,12 +89,19 @@ object UsbBoardMatch {
         // build that predates this family still finds two GhostESP words and polls it.
         if (lower.contains("signal intelgo sensor") || lower.contains("sig-sensor")) {
             // The field firmwares share the sensor banner and console, and add their board
-            // name to the first two lines. Attaky is checked first because its banner has no
-            // CYD word, while CYD's banner names its own board.
+            // name to the first two lines. Only the banner lines name the board: a sweep
+            // listing can carry a BLE device called "Galaxy Watch", which must not turn a
+            // CYD or Attaky into a Watch and drop its AP and BLE rows.
+            val head = t.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(3)
+                .joinToString(" ")
+                .lowercase()
             val family = when {
-                WATCH_WORD.containsMatchIn(lower) -> BoardFamily.WATCH
-                ATTAKY_WORD.containsMatchIn(lower) -> BoardFamily.ATTAKY
-                CYD_WORD.containsMatchIn(lower) -> BoardFamily.CYD
+                ATTAKY_WORD.containsMatchIn(head) -> BoardFamily.ATTAKY
+                CYD_WORD.containsMatchIn(head) -> BoardFamily.CYD
+                WATCH_WORD.containsMatchIn(head) -> BoardFamily.WATCH
                 else -> BoardFamily.SIGNALSENSOR
             }
             return Hit(family, versionOf(t))
