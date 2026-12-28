@@ -19,7 +19,7 @@
 
 // --- Board identity ---
 constexpr const char* BOARD_NAME = "Attaky Cyber Deck Plus, ESP32-S3";
-constexpr const char* FW_VERSION = "1.4.17";
+constexpr const char* FW_VERSION = "1.4.18";
 constexpr const char* BLE_DEVICE_NAME = "IntelGo-Attaky";
 
 // --- Display ---

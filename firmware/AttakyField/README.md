@@ -125,8 +125,9 @@ Tools row **GAMES** opens two games: **GHOAZE** and **NEON RAID**. Up/down
 selects a game; PLAY, SELECT or A starts it; R1 or B goes back.
 
 - **GHOAZE** is the cyber maze. Swipe or tap a direction to steer.
-- **NEON RAID** is a hacker space shooter. Drag left/right or press left/right
-to move the ship. Tap the screen or press SELECT, A or POWER to fire packets.
+- **NEON RAID** is a hacker space shooter. Drag left/right or hold left/right
+to move the ship (the keys repeat while held). Tap the screen or press SELECT,
+A or POWER to fire packets.
 Clear each wave to score. R1 or B goes back to Tools.
 
 Both games stop the radio while they run.

@@ -1164,6 +1164,17 @@ void handleButtons() {
     const bool scan = b.scan && !prev.scan;
     const bool prevB = b.prev && !prev.prev;
     const bool nextB = b.next && !prev.next;
+    // NEON RAID: left/right repeat while the key is held.
+    if (g_view.screen == UI_GALAXY && (b.left || b.right)) {
+        static uint32_t lastPad = 0;
+        const bool fresh = left || right;
+        const uint32_t nowMs = millis();
+        if (fresh || nowMs - lastPad >= 70UL) {
+            lastPad = nowMs;
+            ui::galaxyInput(b.left ? -1 : 1, 0);
+            g_dirty = true;
+        }
+    }
     prev = b;
     const bool any = up || down || left || right || ok || back || act || scan || prevB || nextB;
     if (!any) return;
@@ -1266,9 +1277,7 @@ void handleButtons() {
             g_dirty = true;
             break;
         case UI_GALAXY:
-            if (left) ui::galaxyInput(-1, 0);
-            else if (right) ui::galaxyInput(1, 0);
-            else if (ok || up || act) ui::galaxyFire();
+            if (ok || up || act) ui::galaxyFire();
             g_dirty = true;
             break;
         case UI_TOOLS:
