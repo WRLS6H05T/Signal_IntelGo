@@ -344,6 +344,71 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "build-${{ github.run_number }}" "${{ steps.attaky.outputs.name }}" --clobber
 
+  # The Watch is the HUD for the phone, so it rides on the same release as the APK. The bin is
+  # the merged image (bootloader, partition table and app) written to offset 0x0.
+  watch:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('firmware/WatchField/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+
+      - name: Build the Watch firmware
+        working-directory: firmware/WatchField
+        run: |
+          set -o pipefail
+          build() { pio run -e waveshare_s3_amoled_2_06; }
+          build 2>&1 | tee "$RUNNER_TEMP/watch.log" || {
+            echo "first attempt failed - retrying once in 30s" | tee -a "$RUNNER_TEMP/watch.log"
+            sleep 30
+            build 2>&1 | tee -a "$RUNNER_TEMP/watch.log"
+          }
+
+      - name: Name the Watch bin
+        id: watch
+        run: |
+          BUILD=$(git rev-list --count HEAD)
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
+          SRC=$(ls firmware/WatchField/.pio/build/waveshare_s3_amoled_2_06/*-merged.bin | head -1)
+          NAME="Signal_IntelGo-Watch-$VERSION.bin"
+          cp "$SRC" "$NAME"
+          test -s "$NAME"
+          ls -l "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.watch.outputs.name }}
+          path: ${{ steps.watch.outputs.name }}
+          if-no-files-found: error
+
+      - name: Attach it to this build's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "build-${{ github.run_number }}" "${{ steps.watch.outputs.name }}" --clobber
+
   # The desk is the other end of the same project, and it had no download at all: the releases
   # page carried the phone's APK and nothing to put on the machine the boards are plugged into.
   #
@@ -503,11 +568,11 @@ jobs:
   # named in it here, from the assets that are actually on the release - a run whose desk build
   # failed says nothing about a file that is not there.
   desk-notes:
-    needs: [ apk, desk-windows, desk-linux, cyd, attaky ]
+    needs: [ apk, desk-windows, desk-linux, cyd, attaky, watch ]
     if: always() && needs.apk.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Name the desk, CYD and Attaky downloads on the release
+      - name: Name the desk, CYD, Attaky and Watch downloads on the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -516,8 +581,9 @@ jobs:
           DESK=$(printf '%s\n' "$ALL" | grep -i 'desktop' || true)
           CYD=$(printf '%s\n' "$ALL" | grep -i 'cyd' || true)
           ATTAKY=$(printf '%s\n' "$ALL" | grep -i 'attaky' || true)
-          if [ -z "$DESK" ] && [ -z "$CYD" ] && [ -z "$ATTAKY" ]; then
-            echo "no desk, CYD or Attaky asset on $TAG - nothing to add"
+          WATCH=$(printf '%s\n' "$ALL" | grep -i 'watch' || true)
+          if [ -z "$DESK" ] && [ -z "$CYD" ] && [ -z "$ATTAKY" ] && [ -z "$WATCH" ]; then
+            echo "no desk, CYD, Attaky or Watch asset on $TAG - nothing to add"
             exit 0
           fi
           BODY=$(gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json body --jq .body)
@@ -547,6 +613,15 @@ jobs:
           **Attaky firmware** - Attaky Cyber Deck Plus field firmware: one app-only bin
           for the Attaky launcher. Copy it to the microSD card and install it from the
           launcher. See \`firmware/AttakyField/README.md\` for the hardware and controls.
+
+          $LIST"
+          fi
+          if [ -n "$WATCH" ]; then
+            LIST=$(printf '%s\n' "$WATCH" | sed 's/^/- `/; s/$/`/')
+            ADD="$ADD
+
+          **Watch firmware** - Waveshare ESP32-S3-Touch-AMOLED-2.06 Watch merged bin.
+          Flash it at offset 0x0. See `firmware/WatchField/README.md` for the board notes.
 
           $LIST"
           fi
