@@ -69,6 +69,9 @@ Screen behaviour:
 - **List:** up/down selects; SELECT/A opens the detail page (or starts a
   sweep when the list is empty); L1/X cycles the filter; R1/B opens settings.
   Gamepad L1/L2/FN_L1 and R1/R2/FN_L2 page the list.
+- While a sweep is running, the List page holds its rows until the sweep
+  finishes, so signals do not jump while you read the list. The Status page
+  still updates during a sweep.
 - **Detail:** up/down or left/right moves to the next/previous signal;
   SELECT/A opens HUNT; L1/X opens MON for Wi-Fi or ENUM for BLE; R1/B
   returns to the list. On an AP detail page, tap `SCAN CLIENTS` at the top to
@@ -116,6 +119,18 @@ Screen behaviour:
 The footer buttons match the touch targets, so every action on screen also has
 a button path.
 
+## Games
+
+Tools row **GAMES** opens two games: **GHOAZE** and **NEON RAID**. Up/down
+selects a game; PLAY, SELECT or A starts it; R1 or B goes back.
+
+- **GHOAZE** is the cyber maze. Swipe or tap a direction to steer.
+- **NEON RAID** is a hacker space shooter. Drag left/right or press left/right
+to move the ship. Tap the screen or press SELECT, A or POWER to fire packets.
+Clear each wave to score. R1 or B goes back to Tools.
+
+Both games stop the radio while they run.
+
 ## Build
 
 ```sh
@@ -131,7 +146,7 @@ TFT_eSPI 2.5.43 and the ST7789 pin map above.
 ### Install with the Attaky launcher
 
 1. Copy `firmware.bin` to the microSD card root. It can be renamed, for example
-   `SignalIntelGo-Field-1.4.5.bin`.
+   `SignalIntelGo-Field-1.4.17.bin`.
 2. Eject the card safely, insert it into the Cyber Deck Plus and open the
    Attaky launcher.
 3. Choose the bin from the launcher's SD file list and install it. The launcher
@@ -145,7 +160,7 @@ then install this bin from the launcher.
 ## The phone app
 
 Plug the Core into the phone with a USB-C data cable and open the app's sensor
-panel. The banner says `Signal IntelGo sensor field v1.4.5 (Attaky Cyber Deck
+panel. The banner says `Signal IntelGo sensor field v1.4.17 (Attaky Cyber Deck
 Plus, ESP32-S3)`, so the app treats it as a Signal IntelGo sensor and polls the
 same verbs it sends a bare C3/C5 sensor:
 
@@ -205,14 +220,15 @@ on each update and the SDR keeps enough free heap for capture.
 Local controls:
 
   - **Tune:** tap the spectrum or waterfall to retune to the nearest whole MHz
-    (2300..2600 MHz). Footer **FREQ-** and **FREQ+** step by 1 MHz. The local SDR
-    window now shows the actual tuned frequency instead of Wi-Fi channel numbers.
-- **Zoom:** footer **Z 16M** cycles the displayed span through 16, 8, 4 and
-  2 MHz and crops/zooms the same live spectrum and waterfall around the tuned
-  frequency. The RF capture span stays 16 MS/s.
-- **Tune:** tap the spectrum or waterfall, tap footer **FREQ-** or **FREQ+**,
-  or press Core/Gamepad up/down or left/right to step by 1 MHz. Up and right
-  add 1 MHz; down and left subtract 1 MHz.
+    (2300..2600 MHz), or swipe left/right to step 1 MHz per swipe. Core or
+    Gamepad up/down and left/right also step by 1 MHz. Up and right add 1 MHz;
+    down and left subtract 1 MHz.
+- **Zoom:** only the footer **Z 16M** button cycles the displayed span through
+  16, 8, 4 and 2 MHz and crops/zooms the same live spectrum and waterfall around
+  the tuned frequency. The RF capture span stays 16 MS/s.
+- **Battery:** the SDR header shows a battery icon and percent on the top right,
+  next to the tuned frequency. The status line (`LIVE`/`HOLD`/`AUDIO`) sits
+  under it.
 - **HOLD/RUN:** there are no control buttons above the SDR chart now. Press
   the Core **SELECT/ENTER** button (P02) to pause or resume the waterfall.
 - **Sound:** the shared speaker sound setting is in Settings. Tap the **SND**
@@ -232,8 +248,8 @@ Local controls:
   `SOUND OFF`, or `NO I2S` if the I2S driver cannot start.
 - **MAIN UI:** returns to Signal IntelGo and restores scanning and BLE.
 
-Gamepad/Core keys on this page: left/right tune, previous/next zoom, SELECT /
-ENTER or L1/X HOLD/RUN, Y/POWER scan, B/R1 goes to MAIN UI. Alert hits
+Gamepad/Core keys on this page: up/down and left/right tune, SELECT / ENTER or
+L1/X HOLD/RUN, Y/POWER scan, B/R1 goes to MAIN UI. Zoom is the footer button. Alert hits
 also make a short two-tone speaker beep when the sound setting is not OFF.
 Scanning and BLE return when MAIN UI is pressed. The normal sensor console is
 115200 8N1; when

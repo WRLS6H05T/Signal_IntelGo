@@ -721,6 +721,8 @@ void toggleBlePhantom() {
 }
 
 void startGhostMaze();
+void startGalaxy();
+void startSelectedGame();
 
 void tapFooter(int slot) {
     if (slot < 0 || slot >= ui::footerCount()) return;
@@ -806,9 +808,10 @@ void tapFooter(int slot) {
         return;
     }
 
-    if (g_view.screen == UI_GHOSTMAZE) {
+    if (g_view.screen == UI_GHOSTMAZE || g_view.screen == UI_GALAXY) {
         if (slot == 0) {
             g_view.screen = UI_TOOLS;
+            g_view.toolSel = 18;
             g_view.toolTop = 19;
             clampToolTop();
             g_dirty = true;
@@ -949,9 +952,11 @@ void tapFooter(int slot) {
 
     if (g_view.screen == UI_GAMES) {
         if (slot == 0) {
-            startGhostMaze();
+            startSelectedGame();
         } else {
             g_view.screen = UI_TOOLS;
+            g_view.toolSel = 18;
+            clampToolTop();
             g_dirty = true;
         }
         return;
@@ -995,12 +1000,27 @@ void pageToolSelection(int direction) {
 }
 
 void startGhostMaze() {
-    // Free the radio so the maze runs with low power use.
+    // Free the radio so the game runs with low power use.
     stopRadioUsers();
     g_view.scanOn = false;
     openToolScreen(UI_GHOSTMAZE);
     ui::gameStart();
+    g_gameDragDir = 0;
     g_dirty = true;
+}
+
+void startGalaxy() {
+    stopRadioUsers();
+    g_view.scanOn = false;
+    openToolScreen(UI_GALAXY);
+    ui::galaxyStart();
+    g_gameDragDir = 0;
+    g_dirty = true;
+}
+
+void startSelectedGame() {
+    if (g_view.toolSel == 1) startGalaxy();
+    else startGhostMaze();
 }
 
 void activateTool(int idx) {
@@ -1089,6 +1109,13 @@ void pressBack() {
             g_view.screen = UI_TOOLS;
             g_dirty = true;
             break;
+        case UI_GALAXY:
+            g_view.screen = UI_TOOLS;
+            g_view.toolSel = 18;
+            g_view.toolTop = 19;
+            clampToolTop();
+            g_dirty = true;
+            break;
         case UI_CALC:
             g_view.screen = UI_TOOLS;
             g_dirty = true;
@@ -1142,8 +1169,14 @@ void handleButtons() {
     if (!any) return;
     if (g_view.enumBusy) return;
     if (scan) {
+        if (g_view.screen == UI_GALAXY) {
+            ui::galaxyFire();
+            g_dirty = true;
+            return;
+        }
         if (g_view.screen == UI_GHOSTMAZE) {
             g_view.screen = UI_TOOLS;
+            g_view.toolSel = 18;
             g_view.toolTop = 19;
             clampToolTop();
             g_dirty = true;
@@ -1206,7 +1239,15 @@ void handleButtons() {
             }
             break;
         case UI_GAMES:
-            if (ok || act) startGhostMaze();
+            if (up) {
+                g_view.toolSel = 0;
+                g_dirty = true;
+            } else if (down) {
+                g_view.toolSel = 1;
+                g_dirty = true;
+            } else if (ok || act) {
+                startSelectedGame();
+            }
             break;
         case UI_CALC:
             if (ok) {
@@ -1222,6 +1263,12 @@ void handleButtons() {
             else if (down) ui::gameInput(0, 1);
             else if (left) ui::gameInput(-1, 0);
             else if (right) ui::gameInput(1, 0);
+            g_dirty = true;
+            break;
+        case UI_GALAXY:
+            if (left) ui::galaxyInput(-1, 0);
+            else if (right) ui::galaxyInput(1, 0);
+            else if (ok || up || act) ui::galaxyFire();
             g_dirty = true;
             break;
         case UI_TOOLS:
@@ -1293,7 +1340,6 @@ void handleButtons() {
             else if (down) setSdrFreqDelta(-1);
             else if (left) setSdrFreqDelta(-1);
             else if (right) setSdrFreqDelta(+1);
-            else if (prevB || nextB) cycleSdrZoom();
             else if (act) toggleSdrHold();
             break;
         case UI_ENUM: {
@@ -1403,6 +1449,17 @@ void handleTouch(const hw::Touch& t) {
         g_dirty = true;
         return;
     }
+    if (g_view.screen == UI_GALAXY) {
+        const int adx = t.dx < 0 ? -t.dx : t.dx;
+        const int ady = t.dy < 0 ? -t.dy : t.dy;
+        if (t.swiped || adx >= 10) {
+            if (adx >= ady) ui::galaxyInput(t.dx < 0 ? -1 : 1, 0);
+        } else {
+            ui::galaxyTap(t.x, t.y);
+        }
+        g_dirty = true;
+        return;
+    }
     if (g_view.screen == UI_PREFS && t.swiped && ui::themeBoxAt(t.startX, t.startY)) {
         const int delta = t.dx < 0 ? 1 : -1;
         ui::setTheme((ui::theme() + delta + ui::THEME_COUNT) % ui::THEME_COUNT);
@@ -1410,16 +1467,11 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (t.swiped && g_view.screen == UI_SDR) {
-        // Swipe up/down tunes 1 MHz; swipe left/right changes the MHz span.
+        // Swipe left/right tunes 1 MHz per swipe; zoom is only the footer button.
         const int adx = t.dx < 0 ? -t.dx : t.dx;
         const int ady = t.dy < 0 ? -t.dy : t.dy;
-        if (ady >= adx) {
-            setSdrFreqDelta(t.dy < 0 ? +1 : -1);
-        } else if (t.dx < 0) {
-            cycleSdrZoom();
-        } else {
-            g_view.sdrZoom = (uint8_t)((g_view.sdrZoom + ui::SDR_ZOOM_COUNT - 1) % ui::SDR_ZOOM_COUNT);
-            g_dirty = true;
+        if (adx >= ady && adx > 0) {
+            setSdrFreqDelta(t.dx > 0 ? +1 : -1);
         }
         return;
     }
@@ -1657,7 +1709,13 @@ void handleTouch(const hw::Touch& t) {
     }
     if (g_view.screen == UI_GAMES) {
         const int row = ui::toolsRowAt(t.x, t.y);
-        if (row == 0) startGhostMaze();
+        if (row == 0) {
+            g_view.toolSel = 0;
+            startGhostMaze();
+        } else if (row == 1) {
+            g_view.toolSel = 1;
+            startGalaxy();
+        }
     }
 }
 
@@ -1835,8 +1893,9 @@ void loop() {
         g_lastSdrRefresh = now;
         g_dirty = true;
     }
-    // GHOST MAZE: move the player and phantoms, redraw only on a step.
+    // Games: move and redraw only on a step.
     if (g_view.screen == UI_GHOSTMAZE && ui::gameTick(now)) g_dirty = true;
+    if (g_view.screen == UI_GALAXY && ui::galaxyTick(now)) g_dirty = true;
 
     if (g_view.screen != UI_SDR && g_enumPending && g_scanPhase == SCAN_IDLE) doEnum();
 
@@ -1873,11 +1932,27 @@ void loop() {
                 else if (dir == 2) ui::gameInput(0, 1);
                 if (dir != 0) g_dirty = true;
             }
+        } else if (g_view.screen == UI_GALAXY) {
+            // Live drag steering: hold left/right of the start point to move.
+            static uint32_t lastGalaxyMove = 0;
+            int16_t hdx = 0, hdy = 0;
+            int dir = 0;
+            if (hw::touchHeld(hdx, hdy)) {
+                const int adx = hdx < 0 ? -hdx : hdx;
+                const int ady = hdy < 0 ? -hdy : hdy;
+                if (adx >= 12 && adx > ady) dir = hdx < 0 ? -1 : 1;
+            }
+            if (dir != 0 && now - lastGalaxyMove >= 70UL) {
+                lastGalaxyMove = now;
+                ui::galaxyInput(dir, 0);
+                g_dirty = true;
+            }
         }
         handleButtons();
     }
 
-    if (g_dirty && now - g_lastDraw >= 50) {
+    const uint32_t drawGap = (g_view.screen == UI_GALAXY) ? 33UL : 50UL;
+    if (g_dirty && now - g_lastDraw >= drawGap) {
         g_lastDraw = now;
         g_dirty = false;
         g_view.uptimeS = (now - g_boot) / 1000UL;
