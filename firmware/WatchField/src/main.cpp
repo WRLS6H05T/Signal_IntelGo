@@ -1631,7 +1631,7 @@ void handleTouch(const hw::Touch& t) {
         const int adx = t.dx < 0 ? -t.dx : t.dx;
         const int ady = t.dy < 0 ? -t.dy : t.dy;
         if (adx >= ady && adx > 0) {
-            setSdrFreqDelta(t.dx > 0 ? +1 : -1);
+            setSdrFreqDelta(t.dx > 0 ? -1 : +1);
         }
         return;
     }
