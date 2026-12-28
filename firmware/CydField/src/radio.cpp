@@ -841,10 +841,8 @@ class AdvSink : public BLEAdvertisedDeviceCallbacks {
             const char* v = oui::vendor(mac);
             if (v != nullptr && v[0] != '\0') copyInto(s->vendor, sizeof s->vendor, v);
         }
-        // No advertised name: show the maker instead, so the row is not blank.
-        if (s->name[0] == '\0' && s->vendor[0] != '\0') {
-            copyInto(s->name, sizeof s->name, s->vendor);
-        }
+        // Keep the advertised name only. The maker goes in the vendor field;
+        // copying it into the name made nameless devices all read "apple" etc.
 
         g_bleAdv++;
         g_bleAdvTotal++;

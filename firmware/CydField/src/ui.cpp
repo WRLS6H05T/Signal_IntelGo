@@ -568,6 +568,18 @@ const char* wifiMaker(const FieldSignal* s) {
     return macMaker(s->mac);
 }
 
+/** Name shown in the list and detail page: hostname, DHCP kind, or advertised name. */
+const char* signalName(const FieldSignal* s, const ClientInfo* ci) {
+    if (s->type == SIG_WIFI_CLIENT) {
+        if (ci != nullptr && ci->hostname[0] != '\0') return ci->hostname;
+        if (ci != nullptr && ci->dhcpSeen && ci->dhcpType != CLIENT_DHCP_UNKNOWN)
+            return radio::clientTypeName(ci->dhcpType);
+        if (s->name[0] != '\0') return s->name;
+        return "(no name)";
+    }
+    return s->name[0] != '\0' ? s->name : "(no name)";
+}
+
 uint32_t rowHash(const FieldSignal* s, bool selected) {
     uint32_t h = HASH_SEED;
     hashU32(h, selected ? 1u : 0u);
@@ -578,7 +590,14 @@ uint32_t rowHash(const FieldSignal* s, bool selected) {
     hashU32(h, (uint32_t)s->seen);
     hashU32(h, (uint32_t)s->addrType);
     hashU32(h, (uint32_t)s->connectable);
-    hashStr(h, s->name[0] != '\0' ? s->name : "(no name)");
+    const ClientInfo* ci = radio::clientInfo(s);
+    if (ci != nullptr) {
+        hashU32(h, ci->dhcpSeen ? 1u : 0u);
+        hashU32(h, ci->dhcpType);
+        hashStr(h, ci->hostname);
+    }
+    hashStr(h, signalName(s, ci));
+    hashStr(h, s->name);
     hashStr(h, s->vendor);
     hashStr(h, s->kind);
     hashBytes(h, s->mac, sizeof s->mac);
@@ -611,7 +630,8 @@ void drawRow(int row, const FieldSignal* s, bool selected) {
     const bool isClient = s->type == SIG_WIFI_CLIENT;
     const int indent = isClient ? 12 : 0;
     const int x0 = ROW_X + indent;
-    const char* shown = s->name[0] != '\0' ? s->name : "(no name)";
+    const ClientInfo* ci = radio::clientInfo(s);
+    const char* shown = signalName(s, ci);
 
     char nameLine[48];
     int maxName = (rowW() - indent - 76) / 8;
@@ -627,8 +647,9 @@ void drawRow(int row, const FieldSignal* s, bool selected) {
         snprintf(sub, sizeof sub, "ch %u  %s  %s  %ux", (unsigned)s->channel,
                  radio::authLabel(s->auth), wifiMaker(s), (unsigned)s->seen);
     } else if (isClient) {
-        snprintf(sub, sizeof sub, "ch %u  %s  %ux", (unsigned)s->channel,
-                 wifiMaker(s), (unsigned)s->seen);
+        const char* kind = (ci != nullptr && ci->dhcpSeen) ? radio::clientTypeName(ci->dhcpType)
+                                                          : wifiMaker(s);
+        snprintf(sub, sizeof sub, "ch %u  %s  %ux", (unsigned)s->channel, kind, (unsigned)s->seen);
     } else if (s->vendor[0] != '\0' || s->kind[0] != '\0') {
         snprintf(sub, sizeof sub, "%s%s%s  %s  %ux", s->vendor,
                  (s->vendor[0] && s->kind[0]) ? " / " : "", s->kind,
@@ -734,7 +755,14 @@ uint32_t detailHash(const UiView& v) {
     hashU32(h, (uint32_t)s->probes);
     hashU32(h, (uint32_t)s->frames);
     hashU32(h, (uint32_t)s->seen);
-    hashStr(h, s->name[0] != '\0' ? s->name : "(no name)");
+    const ClientInfo* ci = radio::clientInfo(s);
+    if (ci != nullptr) {
+        hashU32(h, ci->dhcpSeen ? 1u : 0u);
+        hashU32(h, ci->dhcpType);
+        hashStr(h, ci->hostname);
+    }
+    hashStr(h, signalName(s, ci));
+    hashStr(h, s->name);
     hashStr(h, s->vendor);
     hashStr(h, s->kind);
     hashBytes(h, s->raw, s->rawLen);
@@ -785,7 +813,8 @@ void drawDetail(const UiView& v) {
     const bool wifiFam = (s->type == SIG_WIFI || s->type == SIG_WIFI_CLIENT);
     const char* typeLabel = s->type == SIG_WIFI ? "AP"
                                                 : (s->type == SIG_WIFI_CLIENT ? "AP CLIENT" : "BLE");
-    const char* shown = s->name[0] != '\0' ? s->name : "(no name)";
+    const ClientInfo* ci = radio::clientInfo(s);
+    const char* shown = signalName(s, ci);
     const int page = (v.detailPage == 1) ? 1 : 0;
     char pg[8];
     snprintf(pg, sizeof pg, "%d/2", page + 1);
