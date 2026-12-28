@@ -37,7 +37,8 @@ enum UiScreen : uint8_t {
     UI_CALC = 25,
     UI_GHOSTMAZE = 26,
     UI_PREFS = 27,
-    UI_GAMES = 28
+    UI_GAMES = 28,
+    UI_GALAXY = 29
 };
 
 namespace ui {
@@ -63,7 +64,7 @@ constexpr int HEAD_H = 20;
 inline int headW() { return g_portrait ? 176 : 248; }
 inline int headX() { return (screenW() - headW()) / 2; }
 
-constexpr int BODY_Y = 34;
+constexpr int BODY_Y = 38;
 constexpr int CHIP_COUNT = 3;
 constexpr int CHIP_X0 = 2;
 constexpr int CHIP_Y = 40;
@@ -219,15 +220,28 @@ inline int setupOpenX() { return settingsCtlX(); }
 inline int setupOpenY() { return settingsTop() + 2; }
 inline int setupOpenW() { return settingsCtlW(); }
 inline int setupOpenH() {
-    int h = settingsAvailH() * 40 / 100;
+    int h = settingsAvailH() * 34 / 100;
     if (h < 44) h = 44;
     return h;
 }
 inline bool setupOpenAt(int x, int y);
+// Touch toggle row between SETTINGS and the grid: FULL SLEEP ON/OFF.
+inline int setupSleepX() { return settingsCtlX(); }
+inline int setupSleepH() {
+    int h = settingsAvailH() * 13 / 100;
+    if (h < 22) h = 22;
+    return h;
+}
+inline int setupSleepY() { return setupOpenY() + setupOpenH() + 6; }
+inline int setupSleepW() { return settingsCtlW(); }
+inline bool setupSleepAt(int x, int y) {
+    return x >= setupSleepX() && x < setupSleepX() + setupSleepW() &&
+           y >= setupSleepY() && y < setupSleepY() + setupSleepH();
+}
 // Setup grid under SETTINGS: CLOCK, TOOLS / STATUS, GAMES (two large rows).
 inline int setupCellW() { return (settingsCtlW() - 6) / 2; }
 inline int setupGridX(int col) { return settingsCtlX() + col * (setupCellW() + 6); }
-inline int setupGridY0() { return setupOpenY() + setupOpenH() + 6; }
+inline int setupGridY0() { return setupSleepY() + setupSleepH() + 6; }
 inline int setupGridH() {
     const int bottom = footY() - 8 - 4;
     const int h = (bottom - setupGridY0() - 6) / 2;
@@ -285,9 +299,9 @@ inline int settingToolsW() { return settingRow3W(); }
 inline int settingStatusX() { return settingRow3X(2); }
 inline int settingStatusY() { return settingRow3Y(); }
 inline int settingStatusW() { return settingRow3W(); }
-// Clock page rows: WAKE FACE, TIME, SLEEP BRT (3 rows fill the panel).
+// Clock page rows: WAKE FACE, TIME, SLEEP BRT, FULL SLEEP (4 rows).
 inline int clockRowPitch() {
-    const int p = settingsAvailH() / 3;
+    const int p = settingsAvailH() / 4;
     return p < 22 ? 22 : p;
 }
 inline int clockBtnH() {
@@ -304,6 +318,9 @@ inline int settingWatchW() { return setBtnW(); }
 inline int settingFaceX(int i) { return settingsCtlX() + i * (setBtnW() + 4); }
 inline int settingFaceY() { return clockRowY(0); }
 inline int settingTimeY() { return clockRowY(1); }
+inline int settingFullSleepX(int i) { return settingsCtlX() + i * (setBtnW() + 4); }
+inline int settingFullSleepY() { return clockRowY(3); }
+inline int settingFullSleepW() { return setBtnW(); }
 constexpr int HUNT_PANEL_Y = 52;
 constexpr int HUNT_CONTENT_H = 150;
 inline int huntPanelH() { return footY() - 8 - HUNT_PANEL_Y; }
@@ -355,17 +372,25 @@ inline int footerAt(int x, int y) {
 // Tools list has no title: its panel fills the space under the header.
 constexpr int TOOLS_PANEL_Y = BODY_Y;
 inline int toolsPanelH() { return footY() - 4 - TOOLS_PANEL_Y; }
-inline int toolsRowY0() { return TOOLS_PANEL_Y + 2; }
+inline int toolsRowY0() { return TOOLS_PANEL_Y + 4; }
+inline int toolsRowPitch() { return rowH() + 4; }
 inline int toolsVisibleRows() {
-    int n = (toolsPanelH() - 4) / rowH();
+    int n = (toolsPanelH() - 6) / toolsRowPitch();
     if (n < 1) n = 1;
     return n;
 }
 /** Touch hit zone of a drawn tools row: returns the visible row, or -1. */
 inline int toolsRowAt(int x, int y) {
     if (x < ROW_X || x >= ROW_X + rowW()) return -1;
-    if (y < toolsRowY0() || y >= toolsRowY0() + toolsVisibleRows() * rowH()) return -1;
-    return (y - toolsRowY0()) / rowH();
+    const int y0 = toolsRowY0();
+    const int n = toolsVisibleRows();
+    const int pitch = toolsRowPitch();
+    if (y < y0 || y >= y0 + n * pitch) return -1;
+    const int row = (y - y0) / pitch;
+    if (row < 0 || row >= n) return -1;
+    const int ry = y0 + row * pitch;
+    if (y >= ry + rowH()) return -1;
+    return row;
 }
 
 /** Touch hit zone of Phantom editable fields: 1 SSID, 2 BSSID, 3 title, or -1. */
@@ -475,6 +500,17 @@ inline int faceAt(int x, int y) {
     for (int i = 0; i < 2; i++) {
         const int bx = settingFaceX(i);
         if (x >= bx && x < bx + setBtnW()) return i;
+    }
+    return -1;
+}
+
+/** Touch hit zone of the Clock FULL SLEEP buttons: 0 OFF, 1 ON, or -1. */
+inline int fullSleepAt(int x, int y) {
+    const int by = settingFullSleepY();
+    if (y < by || y >= by + clockBtnH()) return -1;
+    for (int i = 0; i < 2; i++) {
+        const int bx = settingFullSleepX(i);
+        if (x >= bx && x < bx + settingFullSleepW()) return i;
     }
     return -1;
 }
@@ -648,6 +684,11 @@ uint8_t uiBright();
 /** Applies and saves the whole-UI brightness. */
 void setUiBright(int pct);
 
+/** When true, the watch face turns the AMOLED fully off after 90 s idle. */
+bool fullSleep();
+/** Applies and saves the watch-face full sleep option. */
+void setFullSleep(bool on);
+
 /** Watch/sleep face backlight percent (5..100, 5% steps). */
 uint8_t sleepBright();
 /** Turns the AMOLED panel off (false) for deep sleep, or back on (true). */
@@ -672,6 +713,12 @@ void gameTap(int x, int y);
 bool gameTick(uint32_t now);
 /** True while the GHOAZE scanner has spotted the player. */
 bool gameSpotted();
+
+/** NEON RAID (hacker/space Galaga-style shooter): start, move, tap, tick. */
+void galaxyStart();
+void galaxyInput(int dx, int dy);
+void galaxyTap(int x, int y);
+bool galaxyTick(uint32_t now);
 
 /** Simple calculator: current display text. */
 const char* calcDisplay();
