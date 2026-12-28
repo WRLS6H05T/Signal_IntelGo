@@ -512,7 +512,9 @@ void enterBlackSleep() {
     gpio_wakeup_enable((gpio_num_t)PIN_BOOT, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable((gpio_num_t)PIN_PWR, GPIO_INTR_HIGH_LEVEL);
     esp_sleep_enable_gpio_wakeup();
-    esp_sleep_enable_timer_wakeup(1000000ULL);
+    // A short wake tick checks the keys even if the GPIO level wake misses a
+    // very short BOOT tap.
+    esp_sleep_enable_timer_wakeup(100000ULL);
     for (;;) {
         esp_light_sleep_start();
         if (Serial.available() > 0) break;
