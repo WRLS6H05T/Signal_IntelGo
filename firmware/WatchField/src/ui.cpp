@@ -1233,25 +1233,17 @@ void drawSettings(const UiView& v) {
                "THEME  ORIENT  FLIP  SOUND  BRIGHT");
     tft.drawRoundRect(sx, sy, sw, sh, 12, ACCENT);
 
-    // Full sleep option: watch face turns the panel completely off after 90 s.
-    const int fsx = setupSleepX();
-    const int fsy = setupSleepY();
-    const int fsw = setupSleepW();
-    const int fsh = setupSleepH();
-    const uint16_t fsfill = g_fullSleep ? ACCENT : HEAD;
-    tft.fillRoundRect(fsx, fsy, fsw, fsh, 10, fsfill);
-    textCenter(2, fsx + fsw / 2, fsy + fsh / 2, g_fullSleep ? ACCENT_FG : HEAD_FG, fsfill,
-               g_fullSleep ? "FULL SLEEP: ON" : "FULL SLEEP: OFF");
-    tft.drawRoundRect(fsx, fsy, fsw, fsh, 10, g_fullSleep ? ACCENT : EDGE);
-
     // BLE link toggle: the phone subscribes to the Watch console while wardriving.
     const int blx = setupBleX();
+    const int bly = setupBleY();
+    const int blw = setupBleW();
+    const int blh = setupBleH();
     const bool linkOn = blelink::enabled();
     const uint16_t blfill = linkOn ? ACCENT : HEAD;
-    tft.fillRoundRect(blx, fsy, setupBleW(), fsh, 10, blfill);
-    textCenter(2, blx + setupBleW() / 2, fsy + fsh / 2, linkOn ? ACCENT_FG : HEAD_FG, blfill,
+    tft.fillRoundRect(blx, bly, blw, blh, 10, blfill);
+    textCenter(2, blx + blw / 2, bly + blh / 2, linkOn ? ACCENT_FG : HEAD_FG, blfill,
                linkOn ? "BLE LINK: ON" : "BLE LINK: OFF");
-    tft.drawRoundRect(blx, fsy, setupBleW(), fsh, 10, linkOn ? ACCENT : EDGE);
+    tft.drawRoundRect(blx, bly, blw, blh, 10, linkOn ? ACCENT : EDGE);
 
     const int cw = setupCellW();
     const int ch = setupGridH();

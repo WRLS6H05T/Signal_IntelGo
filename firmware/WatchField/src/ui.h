@@ -225,31 +225,23 @@ inline int setupOpenH() {
     return h;
 }
 inline bool setupOpenAt(int x, int y);
-// Touch toggle row between SETTINGS and the grid: FULL SLEEP ON/OFF.
-inline int setupSleepX() { return settingsCtlX(); }
-inline int setupSleepH() {
+// Touch toggle row between SETTINGS and the grid: BLE LINK ON/OFF.
+inline int setupBleX() { return settingsCtlX(); }
+inline int setupBleH() {
     int h = settingsAvailH() * 13 / 100;
     if (h < 22) h = 22;
     return h;
 }
-inline int setupSleepY() { return setupOpenY() + setupOpenH() + 6; }
-inline int setupSleepW() { return (settingsCtlW() - 6) / 2; }
-inline bool setupSleepAt(int x, int y) {
-    return x >= setupSleepX() && x < setupSleepX() + setupSleepW() &&
-           y >= setupSleepY() && y < setupSleepY() + setupSleepH();
-}
-// BLE link on/off beside FULL SLEEP: lets the Watch send sweeps to the phone while wardriving.
-inline int setupBleX() { return setupSleepX() + setupSleepW() + 6; }
-inline int setupBleY() { return setupSleepY(); }
-inline int setupBleW() { return setupSleepW(); }
+inline int setupBleY() { return setupOpenY() + setupOpenH() + 6; }
+inline int setupBleW() { return settingsCtlW(); }
 inline bool setupBleAt(int x, int y) {
     return x >= setupBleX() && x < setupBleX() + setupBleW() &&
-           y >= setupBleY() && y < setupBleY() + setupSleepH();
+           y >= setupBleY() && y < setupBleY() + setupBleH();
 }
 // Setup grid under SETTINGS: CLOCK, TOOLS / STATUS, GAMES (two large rows).
 inline int setupCellW() { return (settingsCtlW() - 6) / 2; }
 inline int setupGridX(int col) { return settingsCtlX() + col * (setupCellW() + 6); }
-inline int setupGridY0() { return setupSleepY() + setupSleepH() + 6; }
+inline int setupGridY0() { return setupBleY() + setupBleH() + 6; }
 inline int setupGridH() {
     const int bottom = footY() - 8 - 4;
     const int h = (bottom - setupGridY0() - 6) / 2;

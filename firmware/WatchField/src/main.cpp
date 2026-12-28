@@ -1812,11 +1812,6 @@ void handleTouch(const hw::Touch& t) {
             g_dirty = true;
             return;
         }
-        if (ui::setupSleepAt(t.x, t.y)) {
-            ui::setFullSleep(!ui::fullSleep());
-            g_dirty = true;
-            return;
-        }
         if (ui::setupOpenAt(t.x, t.y)) {
             g_view.screen = UI_PREFS;
             g_dirty = true;
