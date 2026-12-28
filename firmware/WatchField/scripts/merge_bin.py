@@ -2,9 +2,12 @@
 # watch at address 0x0, so one esptool write_flash brings a bare board up.
 Import("env")
 
+import glob
 import os
 import re
+import shutil
 import subprocess
+import sys
 
 
 def _merged_bin(source, target, env):
@@ -22,12 +25,26 @@ def _merged_bin(source, target, env):
         pass
 
     esptool = None
-    for rel in (("tool-esptool", "esptool.exe"), ("tool-esptoolpy", "esptool.exe"),
-                ("tool-esptoolpy", "esptool.py")):
-        cand = os.path.join(packages, *rel)
-        if os.path.exists(cand):
-            esptool = cand
+    # Linux and macOS packages ship an extensionless esptool beside the Windows .exe.
+    for folder in ("tool-esptool", "tool-esptoolpy"):
+        for name in ("esptool.exe", "esptool", "esptool.py"):
+            cand = os.path.join(packages, folder, name)
+            if os.path.isfile(cand):
+                esptool = cand
+                break
+        if esptool is not None:
             break
+    if esptool is None:
+        for folder in glob.glob(os.path.join(packages, "*esptool*")):
+            for name in ("esptool.exe", "esptool", "esptool.py"):
+                cand = os.path.join(folder, name)
+                if os.path.isfile(cand):
+                    esptool = cand
+                    break
+            if esptool is not None:
+                break
+    if esptool is None:
+        esptool = shutil.which("esptool") or shutil.which("esptool.py")
     if esptool is None:
         print("[merge] esptool not found, skipped")
         return
@@ -43,7 +60,8 @@ def _merged_bin(source, target, env):
     if not all(os.path.exists(path) for _, path in files):
         print("[merge] missing bootloader/partition files, skipped")
         return
-    cmd = [esptool, "--chip", "esp32s3", "merge-bin", "-o", out,
+    cmd = ([sys.executable, esptool] if esptool.endswith(".py") else [esptool])
+    cmd += ["--chip", "esp32s3", "merge-bin", "-o", out,
            "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "16MB"]
     for addr, path in files:
         cmd += [addr, path]

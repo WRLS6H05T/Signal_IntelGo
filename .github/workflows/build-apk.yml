@@ -389,7 +389,12 @@ jobs:
           PATCH=$((BUILD - ANCHOR))
           if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
           VERSION="$BASE.$PATCH"
-          SRC=$(ls firmware/WatchField/.pio/build/waveshare_s3_amoled_2_06/*-merged.bin | head -1)
+          SRC=$(find firmware/WatchField/.pio/build/waveshare_s3_amoled_2_06 -maxdepth 1 -name '*-merged.bin' | head -1 || true)
+          if [ -z "$SRC" ]; then
+            echo "no merged Watch bin was built"
+            ls -la firmware/WatchField/.pio/build/waveshare_s3_amoled_2_06
+            exit 1
+          fi
           NAME="Signal_IntelGo-Watch-$VERSION.bin"
           cp "$SRC" "$NAME"
           test -s "$NAME"
