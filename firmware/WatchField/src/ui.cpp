@@ -1574,6 +1574,7 @@ struct SdrChromeState {
     bool hold;
     bool listen;
     bool audioBad;
+    int8_t batt;
 };
 SdrChromeState g_sdrChrome = {};
 
@@ -2799,25 +2800,43 @@ void drawSdr(const UiView& v) {
                              g_sdrChrome.hold != (bool)v.sdrHold ||
                              g_sdrChrome.listen != (bool)v.sdrListen ||
                              g_sdrChrome.audioBad != (bool)v.sdrAudioBad ||
+                             g_sdrChrome.batt != (int8_t)v.batteryPct ||
                              g_sdrChrome.soundLvl != soundLvl;
     char buf[40];
     if (chromeDirty) {
-        // Header row, centred in the top corner curve.
+        // Top row: frequency left, battery icon + percent right, fitted in the
+        // top corner curve. LIVE/HOLD/AUDIO sits on a small second line.
         const int hx0 = PANEL_X + 32;
-        const int hx1 = PANEL_X + panelW() - 30;
-        tft.fillRect(hx0, iy - 1, hx1 - hx0 + 1, 18, PANEL);
+        const int rEdge = PANEL_X + panelW() - (g_portrait ? 30 : 10);
+        tft.fillRect(hx0, iy - 1, rEdge - hx0 + 1, 19, PANEL);
+        tft.fillRect(hx0, iy + 20, rEdge - hx0 + 1, 10, PANEL);
         snprintf(buf, sizeof buf, "%u MHz", (unsigned)mhz);
         text(2, hx0, iy, FG, PANEL, buf);
+        const int bpct = v.batteryPct;
+        const uint16_t battCol = bpct < 0 ? DIM : (bpct > 30 ? GREEN : (bpct > 15 ? AMBER : RED));
+        char pctText[8];
+        if (bpct < 0) snprintf(pctText, sizeof pctText, "--");
+        else snprintf(pctText, sizeof pctText, "%d%%", bpct);
+        const int iconW = 24, iconH = 13;
+        const int iconX = rEdge - 34 - 4 - iconW;
+        const int iconY = iy + 1;
+        textRight(1, rEdge, iy + 4, battCol, PANEL, pctText);
+        tft.drawRoundRect(iconX, iconY, iconW, iconH, 2, battCol);
+        tft.fillRect(iconX + iconW, iconY + 4, 2, iconH - 8, battCol);
+        if (bpct >= 0) {
+            const int fillW = (iconW - 4) * bpct / 100;
+            if (fillW > 0) tft.fillRect(iconX + 2, iconY + 2, fillW, iconH - 4, battCol);
+        }
         if (v.sdrListen && v.sdrAudioBad) {
-            textRight(1, hx1, iy + 4, RED, PANEL, "NO I2S");
+            text(1, hx0, iy + 20, RED, PANEL, "NO I2S");
         } else if (v.sdrListen && soundLvl == 0) {
-            textRight(1, hx1, iy + 4, AMBER, PANEL, "SOUND OFF");
+            text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
         } else if (v.sdrListen) {
             snprintf(buf, sizeof buf, "AUDIO %dM%s", span, v.sdrHold ? " H" : "");
-            textRight(1, hx1, iy + 4, GREEN, PANEL, buf);
+            text(1, hx0, iy + 20, GREEN, PANEL, buf);
         } else {
             snprintf(buf, sizeof buf, "%s  %dMHz", v.sdrHold ? "HOLD" : "LIVE", span);
-            textRight(1, hx1, iy + 4, v.sdrHold ? AMBER : GREEN, PANEL, buf);
+            text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
         }
         // One bottom row only: MAIN (gold) and Z 16M. PWR toggles HOLD.
     }
@@ -2883,6 +2902,7 @@ void drawSdr(const UiView& v) {
         g_sdrChrome.hold = v.sdrHold;
         g_sdrChrome.listen = v.sdrListen;
         g_sdrChrome.audioBad = v.sdrAudioBad;
+        g_sdrChrome.batt = (int8_t)v.batteryPct;
         g_sdrChromeValid = true;
     }
 
@@ -5199,6 +5219,7 @@ void render(const UiView& v) {
         g_prev.scanBar = -1;
     }
 
+    const bool screenChanged = (v.screen != g_prev.screen);
     if (v.screen != g_prev.screen) {
         const int clearTop = (v.screen == UI_SDR || fullGame) ? 0 : BODY_Y;
         tft.fillRect(0, clearTop, screenW(), footY() - clearTop, BG);
@@ -5255,11 +5276,16 @@ void render(const UiView& v) {
     } else if (isAuxScreen(v.screen)) {
         renderAux(v);
     } else {
-        renderChips(v);
-        if (v.screen == UI_STATUS) {
-            renderStatus(v);
-        } else {
-            renderList(v);
+        // Do not redraw the signal list while a sweep is running: the rows
+        // would jump around as new signals arrive. It refreshes once the
+        // scan finishes (or on first entry to the page).
+        if (v.screen != UI_LIST || !v.scanning || screenChanged) {
+            renderChips(v);
+            if (v.screen == UI_STATUS) {
+                renderStatus(v);
+            } else {
+                renderList(v);
+            }
         }
     }
 
