@@ -4555,6 +4555,7 @@ void panelPower(bool on) {
         tft.setBacklight(g_prev.screen == UI_WATCHFACE ? g_sleepBrt : g_uiBrt);
         watchgfx::refreshPanel();
     } else {
+        tft.setBacklight(0);
         watchgfx::displayPower(false);
     }
 }

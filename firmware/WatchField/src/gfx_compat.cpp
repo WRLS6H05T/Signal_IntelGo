@@ -640,8 +640,17 @@ void fillPanel(uint16_t color) {
 
 void displayPower(bool on) {
     if (!g_ready || g_panel == nullptr) return;
-    if (on) g_panel->displayOn();
-    else g_panel->displayOff();
+    if (on) {
+        g_panel->displayOn();
+    } else {
+        // Zero brightness, a black GRAM frame and panel display-off/sleep-in,
+        // so the AMOLED is dark even if one command is ignored.
+        g_panel->setBrightness(0);
+        g_panel->fillScreen(0x0000);
+        g_dx1 = -1;
+        g_dy1 = -1;
+        g_panel->displayOff();
+    }
 }
 
 void refreshPanel() {
