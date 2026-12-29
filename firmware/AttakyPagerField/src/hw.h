@@ -1,0 +1,77 @@
+// Attaky Core hardware: capacitive touch, Core keys, RGB LED, vibration
+// motor (LoRa Pager 1W), battery gauge and BOOT pin. The Keyboard (Bottom)
+// is probed but no key on it is read.
+//
+// Every call here is safe when a module or controller does not answer.
+// A missing module removes a feature, not a way to use the tool.
+
+#pragma once
+
+#include <stdint.h>
+
+namespace hw {
+
+struct Touch {
+    bool tapped = false;
+    bool swiped = false;  // horizontal drag finished on release
+    uint16_t x = 0;
+    uint16_t y = 0;
+    uint16_t startX = 0;
+    uint16_t startY = 0;
+    int16_t dx = 0;
+    int16_t dy = 0;
+};
+
+struct Buttons {
+    bool up = false, down = false, left = false, right = false;
+    bool ok = false, back = false, act = false, scan = false;
+    bool prev = false, next = false;
+    bool held = false;
+};
+
+/** Starts I2C, touch, keys, Gamepad, RGB LED and battery. Call before ui::begin(). */
+void begin();
+
+/** Returns the combined Core keys and Gamepad state. */
+Buttons buttons();
+
+/** Returns one fresh tap or swipe with screen pixel coordinates in the current orientation. */
+Touch touch();
+
+/** True while a finger is down; dx/dy give the drag from the press point in UI pixels. */
+bool touchHeld(int16_t& dx, int16_t& dy);
+
+/** Switches the touch mapping between landscape (false) and portrait (true). */
+void setPortrait(bool portrait);
+
+/** Selects the 180 degree flip for the touch mapping. */
+void setFlip(bool flip);
+
+/** Powers the touch controller down (false) or back up (true). */
+void touchPower(bool on);
+
+/** True when the FT6636 touch controller answered at boot. */
+bool touchReady();
+
+/** Drives the LoRa Pager 1W vibration motor through AW9523 0x59 P14. */
+bool vibrate(bool on);
+
+/** Brightness level 0..100 for the TFT backlight. */
+void panelBacklight(uint8_t pct);
+
+/** Smooth 0..255 channel levels; mapped to the Core RGB LED. */
+void ledRgb(uint8_t r, uint8_t g, uint8_t b);
+
+/** Colour: 1 green, 2 amber, 3 red, 4 blue, 0 off. */
+void led(uint8_t colour);
+
+/** Battery pack voltage in mV, or 0 when no gauge/cell is fitted. */
+int batteryMilliVolts();
+
+/** Battery charge 0..100, or -1 when no battery is detected. */
+int batteryPercent();
+
+/** True when a keyboard module answered at boot (ignored, for status only). */
+bool keyboardPresent();
+
+}  // namespace hw

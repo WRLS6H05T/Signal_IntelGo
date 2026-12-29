@@ -1,5 +1,17 @@
 [
   {
+    "name": "SignalIntelGo-Attaky-MeshDeckPager-1W-6X-1.6.0.bin",
+    "device": "Attaky Mesh Deck Pager 1W 6X",
+    "offset": "0x10000",
+    "size": 2283056
+  },
+  {
+    "name": "SignalIntelGo-Attaky-MeshDeckPager-1W-6X-1.5.0.bin",
+    "device": "Attaky Mesh Deck Pager 1W 6X",
+    "offset": "0x10000",
+    "size": 2244304
+  },
+  {
     "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.5.0.bin",
     "device": "Attaky CyberDeck Plus",
     "offset": "0x10000",
