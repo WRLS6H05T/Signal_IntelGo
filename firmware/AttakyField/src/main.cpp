@@ -1960,7 +1960,8 @@ void loop() {
         handleButtons();
     }
 
-    const uint32_t drawGap = (g_view.screen == UI_GALAXY) ? 33UL : 50UL;
+    const uint32_t drawGap =
+        (g_view.screen == UI_GALAXY || g_view.screen == UI_GHOSTMAZE) ? 25UL : 50UL;
     if (g_dirty && now - g_lastDraw >= drawGap) {
         g_lastDraw = now;
         g_dirty = false;

@@ -109,6 +109,8 @@ uint8_t tftRotation() {
 uint8_t g_uiBrt = 100;
 char g_termText[TERM_TEXT_MAX + 1] = "SIGNAL INTELGO";
 char g_termWork[TERM_TEXT_MAX + 1] = "SIGNAL INTELGO";
+int g_mzHigh = 0;
+int g_glHigh = 0;
 
 void applyTheme(int index) {
     if (index < 0 || index >= THEME_COUNT) index = 0;
@@ -131,6 +133,13 @@ void saveSetting(const char* key, uint8_t value) {
     Preferences prefs;
     if (!prefs.begin("sigfield", false)) return;
     prefs.putUChar(key, value);
+    prefs.end();
+}
+
+void saveIntSetting(const char* key, int value) {
+    Preferences prefs;
+    if (!prefs.begin("sigfield", false)) return;
+    prefs.putInt(key, value);
     prefs.end();
 }
 
@@ -187,7 +196,7 @@ const ToolRow kTools[TOOL_COUNT] = {
     {"OPEN WIFI", "open, WEP and OWE access points: BSSID and channel"},
     {"SSID TWINS", "one SSID on several BSSIDs: possible evil twin"},
     {"BLE PHANTOM", "Ghost ESP BadBLE HID keyboard: pair and run script"},
-    {"GAMES", "game selection: GHOAZE cyber maze"},
+    {"ARCADE", "GHOAZE maze and NEON RAID shooter with saved high scores"},
 };
 
 void text(int font, int x, int y, uint16_t fg, uint16_t bg, const char* s) {
@@ -1216,7 +1225,7 @@ void renderPrefs(const UiView& v) {
 }
 
 // Setup menu: one SETTINGS button opens Theme, Orientation, Flip 180, Sound
-// and Brightness. TOOLS, STATUS and GAMES stay one tap away.
+// and Brightness. TOOLS, STATUS and ARCADE stay one tap away.
 void drawSettings(const UiView& v) {
     (void)v;
     tft.fillRoundRect(PANEL_X, SETTINGS_PANEL_Y, panelW(), settingsPanelH(), PANEL_R, PANEL);
@@ -1246,7 +1255,7 @@ void drawSettings(const UiView& v) {
     const int gy = setupGridY(1);
     const int gw = settingsCtlW();
     tft.fillRoundRect(gx, gy, gw, ch, 12, HEAD);
-    textCenter(2, gx + gw / 2, gy + ch / 2, HEAD_FG, HEAD, "GAMES");
+    textCenter(2, gx + gw / 2, gy + ch / 2, HEAD_FG, HEAD, "ARCADE");
     tft.drawRoundRect(gx, gy, gw, ch, 12, EDGE);
 }
 
@@ -1272,12 +1281,15 @@ void drawAuxRow(int row, const char* tag, uint16_t tagCol, const char* title, ui
 
 void drawGames(const UiView& v) {
     const int sel = v.toolSel == 1 ? 1 : 0;
+    char h1[16], h2[16];
+    snprintf(h1, sizeof h1, "HI %d", g_mzHigh);
+    snprintf(h2, sizeof h2, "HI %d", g_glHigh);
     drawAuxRow(0, "1", HEAD, "GHOAZE", FG,
                "cyber maze: eat data bits, dodge 3 security bots", DIM,
-               nullptr, DIM, sel == 0, toolsRowY0(), toolsRowPitch());
+               h1, GREEN, sel == 0, toolsRowY0(), toolsRowPitch());
     drawAuxRow(1, "2", PURPLE, "NEON RAID", FG,
                "hacker space shooter: blast the ICE swarm", DIM,
-               nullptr, DIM, sel == 1, toolsRowY0(), toolsRowPitch());
+               h2, GREEN, sel == 1, toolsRowY0(), toolsRowPitch());
     text(1, ROW_X + 4, toolsRowY0() + 2 * toolsRowPitch() + 6, DIM, PANEL,
          "UP/DOWN: SELECT   TAP OR PLAY: START");
 }
@@ -1748,7 +1760,7 @@ bool isAuxScreen(int screen) {
 const char* auxTitle(int screen) {
     switch (screen) {
         case UI_TOOLS: return "";
-        case UI_GAMES: return "GAMES";
+        case UI_GAMES: return "ARCADE";
         case UI_CHANNELS: return "CHANNELS";
         case UI_PROBES: return "PROBE WATCH";
         case UI_WPS: return "WPS SURVEY";
@@ -1813,6 +1825,8 @@ uint32_t auxHash(const UiView& v) {
     hashU32(h, (uint32_t)v.toolTop);
     if (v.screen == UI_GAMES) {
         hashU32(h, (uint32_t)v.toolSel);
+        hashU32(h, (uint32_t)g_mzHigh);
+        hashU32(h, (uint32_t)g_glHigh);
     } else if (v.screen == UI_TOOLS) {
         hashStr(h, v.notice);
         hashU32(h, (uint32_t)v.toolSel);
@@ -3102,52 +3116,110 @@ void renderFooter(const UiView& v) {
 // security bots. One bot is a slow signal scanner: it stops to scan, and if
 // the player is close, it spots the player and chases at full speed.
 // A large EMP burst scrambles the bots for 6 s and lets the player eat them.
-// Swipe or tap a direction to steer.
+// Four server room layouts rotate per run. The maze has 6 rooms filled with
+// server racks. After all 3 PCs are hacked, the PCs scramble to new corners,
+// the map stays the same and the player keeps their position. Swipe or tap a
+// direction to steer.
 constexpr int MZ_W = 13;
 constexpr int MZ_H = 15;
 constexpr int MZ_GHOSTS = 3;
 constexpr int MZ_STATIONS = 3;
-constexpr int MZ_TELEPORTS = 2;
-// Stations sit in room corners (top-left, bottom-right, top-right).
-const int kMzStnX[MZ_STATIONS] = {1, 11, 11};
-const int kMzStnY[MZ_STATIONS] = {1, 13, 1};
-// Pac-Man style portal pair: one in the top-left room, one in the bottom-right room.
-const int kMzTpX[MZ_TELEPORTS] = {5, 7};
-const int kMzTpY[MZ_TELEPORTS] = {1, 13};
-constexpr int MZ_ROOMS = 4;
+constexpr int MZ_MAZES = 4;
+// PC stations start in room corners: top-left, bottom-right, top-right.
+int g_mzStnX[MZ_STATIONS] = {1, 11, 11};
+int g_mzStnY[MZ_STATIONS] = {1, 13, 1};
+constexpr int MZ_ROOMS = 6;
 struct MzRoom {
     int x0, y0, x1, y1;
     const char* name;
 };
-// Four room pictures that cover the whole maze.
+// Six room pictures in a 2 x 3 grid that cover the whole maze.
 const MzRoom kMzRooms[MZ_ROOMS] = {
-    {0, 0, 6, 6, "SERVER LAB"},
-    {7, 0, 12, 6, "RACK HALL"},
-    {0, 7, 6, 14, "MAIN HUB"},
-    {7, 7, 12, 14, "CORE ROOM"},
+    {0, 0, 6, 4, "SERVER LAB"},
+    {7, 0, 12, 4, "RACK HALL"},
+    {0, 5, 6, 9, "SWITCH BAY"},
+    {7, 5, 12, 9, "MAIN HUB"},
+    {0, 10, 6, 14, "CORE ROOM"},
+    {7, 10, 12, 14, "VAULT"},
 };
-// Four walled rooms with doorways: col 6 and row 7 are the room walls.
-// Extra R cells add server racks to the rooms.
-const char* const kMazeRows[MZ_H] = {
-    "#############",
-    "#H...PR.....#",
-    "#o..RR.RRRRo#",
-    "#...........#",
-    "#...RRRRR...#",
-    "#...........#",
-    "#.....R.....#",
-    "##.R####R#.##",
-    "#.....R.....#",
-    "#...........#",
-    "#o....R....o#",
-    "#...........#",
-    "#...RRRRR...#",
-    "#.....RP...H#",
-    "#############",
+// Four server room layouts. Interior walls are server racks (R), so every
+// room is lined with racks. Every layout keeps the start, bot and corner PC
+// cells open.
+const char* const kMazeRows[MZ_MAZES][MZ_H] = {
+    {
+        "#############",
+        "#H.........H#",
+        "#o..RRR.RR.o#",
+        "#...R.R.....#",
+        "#.RRR.R.RRR.#",
+        "#.....R.....#",
+        "#.RR..R..RR.#",
+        "#.....R.....#",
+        "#.RR..R..RR.#",
+        "#.....R.....#",
+        "#.RRR.R.RRR.#",
+        "#...R.R.....#",
+        "#o..RRR.RR.o#",
+        "#S.........H#",
+        "#############",
+    },
+    {
+        "#############",
+        "#H..R......H#",
+        "#o.R.R.R.R.o#",
+        "#..R........#",
+        "#R.RRR.RRR.R#",
+        "#...........#",
+        "#R.RR.R.RR.R#",
+        "#.....R.....#",
+        "#R.RR.R.RR.R#",
+        "#...........#",
+        "#R.RRR.RRR.R#",
+        "#..R........#",
+        "#o.R.R.R.R.o#",
+        "#H..R......H#",
+        "#############",
+    },
+    {
+        "#############",
+        "#H.........H#",
+        "#oR.RRR.R.Ro#",
+        "#...R.......#",
+        "#.R.R.R.R.R.#",
+        "#...R...R...#",
+        "#.RRR.R.RRR.#",
+        "#S....R.....#",
+        "#.RRR.R.RRR.#",
+        "#...R...R...#",
+        "#.R.R.R.R.R.#",
+        "#...R.......#",
+        "#oR.RRR.R.Ro#",
+        "#H.........H#",
+        "#############",
+    },
+    {
+        "#############",
+        "#H.R..R..R.H#",
+        "#..RR.R.RR..#",
+        "#..R..R.....#",
+        "#.RR.RRR.R..#",
+        "#....R.R....#",
+        "#.R..R.R..R.#",
+        "#R...R.R...R#",
+        "#.R..R.R..R.#",
+        "#....R.R....#",
+        "#..RRR.RRR..#",
+        "#..R.....R..#",
+        "#..RR.R.RR..#",
+        "#H.........H#",
+        "#############",
+    },
 };
 // 0 empty, 1 wall, 2 dot, 3 power dot
 uint8_t g_mzCell[MZ_H][MZ_W];
 bool g_mzRack[MZ_H][MZ_W];  // wall cell drawn as a server rack
+bool g_mzDirty[MZ_H][MZ_W];
+int g_mzMaze = 0;
 // Server rack states: some racks spark, then blow up and open the cell.
 enum { MZRK_IDLE = 0, MZRK_SPARK = 1, MZRK_BOOM = 2, MZRK_GONE = 3, MZRK_FIXED = 255 };
 uint8_t g_mzRkState[MZ_H][MZ_W];
@@ -3159,9 +3231,23 @@ int g_mzGx[MZ_GHOSTS] = {5, 6, 7};
 int g_mzGy[MZ_GHOSTS] = {7, 7, 7};
 int g_mzGd[MZ_GHOSTS] = {2, 3, 4};
 int g_mzScore = 0, g_mzLives = 3, g_mzLevel = 1, g_mzDots = 0;
+void mzCommitHigh() {
+    if (g_mzScore > g_mzHigh) {
+        g_mzHigh = g_mzScore;
+        saveIntSetting("mzHi", g_mzHigh);
+    }
+}
 uint32_t g_mzFrightUntil = 0;
 uint32_t g_mzLastP = 0, g_mzLastG = 0, g_mzLastG1 = 0;
 uint32_t g_mzLastS = 0;  // scanner bot slow move clock
+// Smooth render interpolation: sprite starts at the old cell and glides to
+// the new cell over the move interval.
+int g_mzPFx = 5, g_mzPFy = 13;
+uint32_t g_mzPMoveAt = 0, g_mzPMoveMs = 0;
+int g_mzGFx[MZ_GHOSTS] = {8, 9, 10};
+int g_mzGFy[MZ_GHOSTS] = {3, 3, 3};
+uint32_t g_mzGMoveAt[MZ_GHOSTS] = {0, 0, 0};
+uint32_t g_mzGMoveMs[MZ_GHOSTS] = {0, 0, 0};
 
 // Rounds: after all computers are hacked, new encrypted files appear and
 // the computers must be hacked again. Each round adds hack time.
@@ -3181,7 +3267,8 @@ int g_mzHackStn = -1;
 uint32_t g_mzHackStart = 0, g_mzHackLast = 0;
 uint32_t g_mzGraceUntil = 0;  // short head start for the player
 bool g_mzOn = false, g_mzOver = false;
-bool g_mzFullRedraw = true;  // clear the full rectangle only on new screen/room
+bool g_mzFullRedraw = true;  // redraw every cell on a new room, level or reset
+bool g_mzClearFrame = true;  // clear the whole screen only on start/retry/size change
 bool g_mzBrief = false;  // boot briefing screen before play
 int g_mzRoom = 2;
 uint32_t g_mzRoomT = 0, g_mzAnimLast = 0;
@@ -3198,14 +3285,79 @@ bool mzWall(int x, int y) {
 
 bool mzCan(int x, int y, int d) { return !mzWall(x + kMzDx[d], y + kMzDy[d]); }
 
-int mzRoomOf(int x, int y) { return (x > 6 ? 1 : 0) | (y > 6 ? 2 : 0); }
+int mzRoomOf(int x, int y) {
+    const int col = x > 6 ? 1 : 0;
+    const int row = y < 5 ? 0 : (y < 10 ? 1 : 2);
+    return row * 2 + col;
+}
+
+void mzSnapActors() {
+    g_mzPFx = g_mzPx;
+    g_mzPFy = g_mzPy;
+    g_mzPMoveAt = 0;
+    g_mzPMoveMs = 0;
+    for (int i = 0; i < MZ_GHOSTS; i++) {
+        g_mzGFx[i] = g_mzGx[i];
+        g_mzGFy[i] = g_mzGy[i];
+        g_mzGMoveAt[i] = 0;
+        g_mzGMoveMs[i] = 0;
+    }
+}
+
+void mzResetPcs() {
+    const int sx[MZ_STATIONS] = {1, 11, 11};
+    const int sy[MZ_STATIONS] = {1, 13, 1};
+    for (int s = 0; s < MZ_STATIONS; s++) {
+        g_mzStnX[s] = sx[s];
+        g_mzStnY[s] = sy[s];
+    }
+}
+
+// Move all 3 PCs to corners they did not just occupy. No PC lands on the
+// player's current cell.
+void mzScramblePcs() {
+    static const int kCx[4] = {1, 11, 11, 1};
+    static const int kCy[4] = {1, 1, 13, 13};
+    int cur[MZ_STATIONS];
+    for (int s = 0; s < MZ_STATIONS; s++) {
+        cur[s] = -1;
+        for (int c = 0; c < 4; c++) {
+            if (g_mzStnX[s] == kCx[c] && g_mzStnY[s] == kCy[c]) cur[s] = c;
+        }
+    }
+    int cand[8][MZ_STATIONS];
+    int nCand = 0;
+    for (int a = 0; a < 4; a++) {
+        for (int b = 0; b < 4; b++) {
+            for (int c = 0; c < 4; c++) {
+                if (a == b || a == c || b == c) continue;
+                const int o[MZ_STATIONS] = {a, b, c};
+                bool ok = true;
+                for (int s = 0; s < MZ_STATIONS; s++) {
+                    if (o[s] == cur[s]) ok = false;
+                    if (kCx[o[s]] == g_mzPx && kCy[o[s]] == g_mzPy) ok = false;
+                }
+                if (!ok || nCand >= 8) continue;
+                for (int s = 0; s < MZ_STATIONS; s++) cand[nCand][s] = o[s];
+                nCand++;
+            }
+        }
+    }
+    if (nCand == 0) return;
+    const int pick = (int)(random((long)nCand));
+    for (int s = 0; s < MZ_STATIONS; s++) {
+        g_mzStnX[s] = kCx[cand[pick][s]];
+        g_mzStnY[s] = kCy[cand[pick][s]];
+    }
+}
 
 void mzLoadMaze() {
     g_mzFullRedraw = true;
+    memset(g_mzDirty, 0, sizeof g_mzDirty);
     int dots = 0;
     for (int y = 0; y < MZ_H; y++) {
         for (int x = 0; x < MZ_W; x++) {
-            const char c = kMazeRows[y][x];
+            const char c = kMazeRows[g_mzMaze][y][x];
             const bool wall = (c == '#' || c == 'R');
             g_mzRack[y][x] = (c == 'R');
             g_mzRkState[y][x] = (c == 'R') ? (((x * 7 + y * 3) % 3 == 0) ? MZRK_IDLE : MZRK_FIXED) : 0;
@@ -3262,6 +3414,8 @@ void mzPlaceActors() {
     g_mzRoomT = millis();
     g_mzAnimLast = 0;
     g_mzTransDir = 0;
+    memset(g_mzDirty, 0, sizeof g_mzDirty);
+    mzSnapActors();
 }
 
 void mzNewLevel() {
@@ -3270,8 +3424,48 @@ void mzNewLevel() {
     mzPlaceActors();
 }
 
-void mzStartRun() {
+// Next round: the player stays in place and keeps the same room view. The
+// bots return to their top-right start cells and the player gets a short
+// grace period.
+void mzNextRoundActors(uint32_t now) {
     g_mzFullRedraw = true;
+    g_mzGx[0] = 8;
+    g_mzGy[0] = 3;
+    g_mzGx[1] = 9;
+    g_mzGy[1] = 3;
+    g_mzGx[2] = 10;
+    g_mzGy[2] = 3;
+    g_mzGd[0] = 2;
+    g_mzGd[1] = 3;
+    g_mzGd[2] = 4;
+    g_mzFrightUntil = 0;
+    g_mzLastP = 0;
+    g_mzLastG = 0;
+    g_mzLastG1 = 0;
+    g_mzLastS = 0;
+    g_mzScanOn = false;
+    g_mzScanUntil = 0;
+    g_mzSpottedUntil = 0;
+    g_mzChaseFrom = 0;
+    g_mzNextScan = now + 2200UL;
+    g_mzHackStn = -1;
+    g_mzHackStart = 0;
+    g_mzHackLast = 0;
+    g_mzGraceUntil = now + 1200UL;
+    g_mzSlowUntil = 0;
+    g_mzAnimLast = 0;
+    memset(g_mzDirty, 0, sizeof g_mzDirty);
+    mzSnapActors();
+}
+
+void mzStartRun() {
+    static int nextMaze = 0;
+    mzCommitHigh();
+    g_mzFullRedraw = true;
+    g_mzClearFrame = true;
+    g_mzMaze = nextMaze;
+    nextMaze = (nextMaze + 1) % MZ_MAZES;
+    mzResetPcs();
     g_mzScore = 0;
     g_mzLives = 3;
     g_mzLevel = 1;
@@ -3300,8 +3494,8 @@ int mzPickGhostDir(int i, uint32_t now) {
     int tx = g_mzPx;
     int ty = g_mzPy;
     if (i != 2 && !fright && g_mzHackStn >= 0) {
-        tx = kMzStnX[g_mzHackStn];
-        ty = kMzStnY[g_mzHackStn];
+        tx = g_mzStnX[g_mzHackStn];
+        ty = g_mzStnY[g_mzHackStn];
     }
     int best = opts[0];
     int bestD = -1;
@@ -3340,8 +3534,14 @@ bool mzStep(uint32_t now) {
         g_mzLastP = now;
         if (g_mzWant != 0 && mzCan(g_mzPx, g_mzPy, g_mzWant)) g_mzDir = g_mzWant;
         if (g_mzDir != 0 && mzCan(g_mzPx, g_mzPy, g_mzDir)) {
+            const int oldx = g_mzPx;
+            const int oldy = g_mzPy;
             g_mzPx += kMzDx[g_mzDir];
             g_mzPy += kMzDy[g_mzDir];
+            g_mzPFx = oldx;
+            g_mzPFy = oldy;
+            g_mzPMoveAt = now;
+            g_mzPMoveMs = pEvery;
             moved = true;
             const uint8_t c = g_mzCell[g_mzPy][g_mzPx];
             if (c == 2) {
@@ -3355,17 +3555,6 @@ bool mzStep(uint32_t now) {
                 g_mzFrightUntil = now + 6000UL;
                 for (int i = 0; i < MZ_GHOSTS; i++) g_mzGd[i] = mzOpp(g_mzGd[i]);
             }
-            // Pac-Man style portal pair: the two pads warp to each other.
-            for (int t = 0; t < MZ_TELEPORTS; t++) {
-                if (g_mzPx == kMzTpX[t] && g_mzPy == kMzTpY[t]) {
-                    const int o = (t == 0) ? 1 : 0;
-                    g_mzPx = kMzTpX[o];
-                    g_mzPy = kMzTpY[o];
-                    g_mzDir = 0;
-                    g_mzWant = 0;
-                    break;
-                }
-            }
         }
     }
     // Switch the room picture when the player enters another room.
@@ -3374,7 +3563,7 @@ bool mzStep(uint32_t now) {
         if (r != g_mzRoom) {
             const int oldR = g_mzRoom;
             const int dxR = (r & 1) - (oldR & 1);
-            const int dyR = ((r >> 1) & 1) - ((oldR >> 1) & 1);
+            const int dyR = (r >> 1) - (oldR >> 1);
             if (dyR != 0 && dxR == 0) g_mzTransDir = dyR > 0 ? 0 : 1;
             else if (dxR != 0 && dyR == 0) g_mzTransDir = dxR > 0 ? 2 : 3;
             else if (g_mzDir == 3 || g_mzDir == 4) g_mzTransDir = (g_mzDir == 4) ? 2 : 3;
@@ -3382,17 +3571,18 @@ bool mzStep(uint32_t now) {
             g_mzRoom = r;
             g_mzRoomT = now;
             g_mzFullRedraw = true;
+            mzSnapActors();
             moved = true;
         }
     }
-    // Hack the two stations: stand still on a station to fill the bar.
-    if (g_mzHackStn >= 0 && (g_mzPx != kMzStnX[g_mzHackStn] || g_mzPy != kMzStnY[g_mzHackStn])) {
+    // Hack the PCs: stand still on a PC to fill the bar.
+    if (g_mzHackStn >= 0 && (g_mzPx != g_mzStnX[g_mzHackStn] || g_mzPy != g_mzStnY[g_mzHackStn])) {
         g_mzHackStn = -1;
         moved = true;
     }
     for (int s = 0; s < MZ_STATIONS; s++) {
         if (g_mzStnDone[s]) continue;
-        if (g_mzPx != kMzStnX[s] || g_mzPy != kMzStnY[s]) continue;
+        if (g_mzPx != g_mzStnX[s] || g_mzPy != g_mzStnY[s]) continue;
         if (g_mzHackStn != s) {
             g_mzHackStn = s;
             g_mzHackStart = now;
@@ -3400,6 +3590,7 @@ bool mzStep(uint32_t now) {
             moved = true;
         } else if (now - g_mzHackStart >= mzHackMs(s)) {
             g_mzStnDone[s] = true;
+            g_mzDirty[g_mzStnY[s]][g_mzStnX[s]] = true;
             g_mzScore += 250;
             g_mzHackStn = -1;
             moved = true;
@@ -3438,10 +3629,12 @@ bool mzStep(uint32_t now) {
             if (g_mzRkState[y][x] == MZRK_SPARK && now - g_mzRkAt[y][x] >= 650UL) {
                 g_mzRkState[y][x] = MZRK_BOOM;
                 g_mzRkAt[y][x] = now;
+                g_mzDirty[y][x] = true;
                 moved = true;
             } else if (g_mzRkState[y][x] == MZRK_BOOM && now - g_mzRkAt[y][x] >= 450UL) {
                 // Blown rack stays as a wreck and still blocks the cell.
                 g_mzRkState[y][x] = MZRK_GONE;
+                g_mzDirty[y][x] = true;
                 // Player in the blast area: screen flash and slow for 1 s.
                 if (abs(g_mzPx - x) <= 1 && abs(g_mzPy - y) <= 1) {
                     g_mzSlowUntil = now + 1000UL;
@@ -3451,17 +3644,24 @@ bool mzStep(uint32_t now) {
         }
     }
     if (allStn) {
-        // All computers hacked: start the next round. New encrypted files
-        // appear (all data bits refill) and hack time grows.
+        // All 3 PCs hacked: next round. The map stays the same, the PCs
+        // scramble to new corners and the player keeps their position and
+        // room view. New encrypted files refill the maze.
         g_mzRound++;
         g_mzLevel++;
         g_mzScore += 100;
         for (int s = 0; s < MZ_STATIONS; s++) g_mzStnDone[s] = false;
+        mzScramblePcs();
         mzLoadMaze();
+        if (g_mzCell[g_mzPy][g_mzPx] >= 2) {
+            g_mzCell[g_mzPy][g_mzPx] = 0;
+            g_mzDots--;
+        }
         g_mzHackStn = -1;
         g_mzHackStart = 0;
         g_mzHackLast = 0;
         g_mzRoundT = now;
+        mzNextRoundActors(now);
         return true;
     }
     const bool fright = now < g_mzFrightUntil;
@@ -3502,9 +3702,15 @@ bool mzStep(uint32_t now) {
             }
             const int d = mzPickGhostDir(i, now);
             if (d != 0) {
+                const int oldx = g_mzGx[i];
+                const int oldy = g_mzGy[i];
                 g_mzGx[i] += kMzDx[d];
                 g_mzGy[i] += kMzDy[d];
                 g_mzGd[i] = d;
+                g_mzGFx[i] = oldx;
+                g_mzGFy[i] = oldy;
+                g_mzGMoveAt[i] = now;
+                g_mzGMoveMs[i] = (i == 1) ? gEvery * 2UL : gEvery;
             }
         }
         moved = true;
@@ -3513,9 +3719,15 @@ bool mzStep(uint32_t now) {
         g_mzLastS = now;
         const int d = mzPickGhostDir(2, now);
         if (d != 0) {
+            const int oldx = g_mzGx[2];
+            const int oldy = g_mzGy[2];
             g_mzGx[2] += kMzDx[d];
             g_mzGy[2] += kMzDy[d];
             g_mzGd[2] = d;
+            g_mzGFx[2] = oldx;
+            g_mzGFy[2] = oldy;
+            g_mzGMoveAt[2] = now;
+            g_mzGMoveMs[2] = 520UL;
         }
         moved = true;
     }
@@ -3526,11 +3738,16 @@ bool mzStep(uint32_t now) {
             g_mzGx[i] = 8 + i;
             g_mzGy[i] = 3;
             g_mzGd[i] = 2;
+            g_mzGFx[i] = g_mzGx[i];
+            g_mzGFy[i] = g_mzGy[i];
+            g_mzGMoveAt[i] = 0;
+            g_mzGMoveMs[i] = 0;
         } else {
             g_mzLives--;
             if (g_mzLives <= 0) {
                 g_mzLives = 0;
                 g_mzOver = true;
+                mzCommitHigh();
             } else {
                 mzPlaceActors();
             }
@@ -3642,7 +3859,11 @@ void drawMazeBrief() {
     const int icx = h >= 300 ? 42 : 36;
     const int lx = icx + isz + 6;
     textCenter(2, cx, Y(38), ACCENT, PANEL, "GHOAZE BOOT");
-    textCenter(1, cx, Y(54), DIM, PANEL, "CYBER MAZE: 4 ROOMS");
+    {
+        char hb[32];
+        snprintf(hb, sizeof hb, "6 ROOMS  HIGH %d", g_mzHigh);
+        textCenter(1, cx, Y(54), GREEN, PANEL, hb);
+    }
     // Bot pictures with larger labels.
     const int rowY[3] = {Y(78), Y(110), Y(142)};
     mzBotSprite(0, icx, rowY[0] - isz / 2, isz, AMBER);
@@ -3655,9 +3876,106 @@ void drawMazeBrief() {
     textCenter(2, cx, Y(172), AMBER, PANEL, "HOW TO PLAY");
     textCenter(2, cx, Y(194), FG, PANEL, "SWIPE/TAP: STEER");
     textCenter(2, cx, Y(214), FG, PANEL, "EAT BITS  HACK 3 PCS");
-    textCenter(2, cx, Y(234), FG, PANEL, "PORTALS WARP");
+    textCenter(2, cx, Y(234), FG, PANEL, "DODGE THE 3 BOTS");
     textCenter(2, cx, Y(268), AMBER, PANEL, "TAP TO START");
     textCenter(1, cx, Y(288), DIM, PANEL, "R1/B: BACK");
+}
+
+int mzInterpPx(int from, int cur, int v0, int o, int cell,
+               uint32_t at, uint32_t ms, uint32_t now) {
+    const int curPx = o + (cur - v0) * cell;
+    if (ms == 0) return curPx;
+    const uint32_t elapsed = now - at;
+    if (elapsed >= ms) return curPx;
+    const int fromPx = o + (from - v0) * cell;
+    return fromPx + (int)(((int32_t)(curPx - fromPx) * (int32_t)elapsed) / (int32_t)ms);
+}
+
+// Draw one maze cell (background, wall/rack, bit, power dot, portal and PC).
+// All sprites stay inside their cell so repainting these cells clears them.
+void mzDrawCell(int x, int y, int vx0, int vy0, int cell, int ox, int oy, uint32_t now) {
+    const uint8_t c = g_mzCell[y][x];
+    const int cx = ox + (x - vx0) * cell;
+    const int cy = oy + (y - vy0) * cell;
+    tft.fillRect(cx, cy, cell, cell, PANEL);
+    if (c == 1) {
+        if (g_mzRack[y][x]) {
+            const uint8_t rk = g_mzRkState[y][x];
+            if (rk == MZRK_BOOM) {
+                // Blow up: flash and expanding fire burst, kept inside the cell.
+                const int t = (int)((now - g_mzRkAt[y][x]) * 100UL / 450UL);
+                const int mx = cx + cell / 2;
+                const int my = cy + cell / 2;
+                int r1 = 2 + cell / 2 * t / 100;
+                const int maxR = cell / 2 - 1;
+                if (r1 > maxR) r1 = maxR;
+                if (r1 < 2) r1 = 2;
+                tft.fillRoundRect(mx - r1, my - r1, 2 * r1, 2 * r1, r1, AMBER);
+                const int r2 = r1 * 2 / 3;
+                if (r2 > 0) tft.fillRoundRect(mx - r2, my - r2, 2 * r2, 2 * r2, r2, FG);
+                const int r3 = r1 / 3;
+                if (r3 > 0) tft.fillRoundRect(mx - r3, my - r3, 2 * r3, 2 * r3, r3, RED);
+            } else if (rk == MZRK_GONE) {
+                // Blown rack wreck: burnt cabinet, cracks and a dying ember.
+                tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, BG);
+                tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, RED);
+                const int u = cell >= 24 ? 2 : 1;
+                tft.fillRect(cx + 4, cy + 4, cell - 8, 1, DIM);
+                tft.fillRect(cx + 4 + u, cy + 5, u, cell / 2, DIM);
+                tft.fillRect(cx + cell / 2 + u, cy + cell / 2, cell / 3, u, DIM);
+                tft.fillRect(cx + cell - 7, cy + cell - 7, u, u, RED);
+            } else {
+                // Server rack: dark cabinet with shelf lines and LEDs.
+                tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, BG);
+                tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, EDGE);
+                const int u = cell >= 24 ? 2 : 1;
+                const int step = (cell - 8) / 3;
+                for (int row = 0; row < 3; row++) {
+                    const int ly = cy + 4 + row * step;
+                    tft.fillRect(cx + 4, ly, cell - 8, 1, EDGE);
+                    tft.fillRect(cx + 5, ly + 2, u, u,
+                                 ((row + x + y) & 1) ? GREEN : HEAD);
+                    tft.fillRect(cx + 5 + 3 * u, ly + 2, u, u,
+                                 ((row + x) & 1) ? AMBER : HEAD);
+                }
+                if (rk == MZRK_SPARK) {
+                    // Spark: fast flicker of bright pixels across the rack.
+                    const int f = (int)((now / 60UL) & 3UL);
+                    tft.fillRect(cx + 4 + f * (cell - 10) / 4, cy + 5, 2, 2, FG);
+                    tft.fillRect(cx + cell - 7 - f * (cell - 12) / 4, cy + cell - 8, 2, 2, AMBER);
+                    tft.fillRect(cx + cell / 2, cy + cell / 2 - 1, 2, 2, FG);
+                    if (f == 0 && cell >= 16)
+                        tft.fillRect(cx + 5, cy + cell / 2, cell - 10, 2, AMBER);
+                }
+            }
+        } else {
+            // Neon PCB-style wall traces on the dark panel.
+            tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 4, HEAD);
+            tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 4, ACCENT);
+        }
+    } else if (c == 2) {
+        mzBitGlyph(cx, cy, cell, ((x + y) & 1) != 0);
+    } else if (c == 3 && ((now / 300UL) & 1UL) == 0) {
+        const int d = cell >= 28 ? 12 : (cell >= 12 ? 8 : 5);
+        const int px = cx + (cell - d) / 2;
+        const int py = cy + (cell - d) / 2;
+        tft.fillRoundRect(px, py, d, d, 2, AMBER);
+        tft.drawRoundRect(px, py, d, d, 2, FG);
+    }
+    // Hack PC stations.
+    for (int s = 0; s < MZ_STATIONS; s++) {
+        if (x != g_mzStnX[s] || y != g_mzStnY[s]) continue;
+        const bool done = g_mzStnDone[s];
+        const bool hacking = (g_mzHackStn == s);
+        mzBlit(cx, cy, cell, kMzPc, done ? GREEN : AMBER);
+        if (hacking) {
+            int p = (int)((now - g_mzHackStart) * 100UL / mzHackMs(s));
+            if (p > 100) p = 100;
+            const int bw = cell - 6;
+            tft.fillRect(cx + 3, cy + cell - 5, bw, 2, HEAD);
+            tft.fillRect(cx + 3, cy + cell - 5, bw * p / 100, 2, AMBER);
+        }
+    }
 }
 
 void drawMazeGame() {
@@ -3671,33 +3989,173 @@ void drawMazeGame() {
     const int rh = vy1 - vy0 + 1;
     int cell, ox, oy;
     mzLayoutRoom(room, cell, ox, oy);
-    // Full rectangle game frame. Clear only on a new game, room or level;
-    // clearing the whole screen on every step caused the visible flash.
+    const uint32_t now = millis();
+
     static int lastRoom = -1;
     static int lastW = 0, lastH = 0;
-    if (g_mzFullRedraw || room != lastRoom || w != lastW || h != lastH) {
+    static bool pvPlayerOn = false;
+    static int pvPlayerPx = 0, pvPlayerPy = 0;
+    static bool pvBotOn[MZ_GHOSTS] = {false, false, false};
+    static int pvBotPx[MZ_GHOSTS] = {0, 0, 0};
+    static int pvBotPy[MZ_GHOSTS] = {0, 0, 0};
+    static uint32_t lastPowPhase = 0xFFFFFFFFu;
+    static char sHint[40] = "";
+    static char dScore[28] = "";
+    static char dInfo[28] = "";
+    static char dHack[16] = "";
+
+    const bool sizeChanged = (w != lastW || h != lastH);
+    const bool roomChanged = (room != lastRoom) || sizeChanged;
+    const bool doFill = g_mzClearFrame || sizeChanged;
+    const bool full = g_mzFullRedraw || roomChanged || doFill;
+
+    if (doFill) {
         tft.fillScreen(PANEL);
         tft.drawRect(0, 0, w, h, EDGE);
+        g_mzClearFrame = false;
+        sHint[0] = '\0';
+        dScore[0] = '\0';
+        dInfo[0] = '\0';
+        dHack[0] = '\0';
+        lastPowPhase = 0xFFFFFFFFu;
+        pvPlayerOn = false;
+        for (int i = 0; i < MZ_GHOSTS; i++) pvBotOn[i] = false;
+    }
+
+    const bool fright = now < g_mzFrightUntil;
+    const int pPx = mzInterpPx(g_mzPFx, g_mzPx, vx0, ox, cell,
+                               g_mzPMoveAt, g_mzPMoveMs, now);
+    const int pPy = mzInterpPx(g_mzPFy, g_mzPy, vy0, oy, cell,
+                               g_mzPMoveAt, g_mzPMoveMs, now);
+    bool botVis[MZ_GHOSTS];
+    int botPx[MZ_GHOSTS];
+    int botPy[MZ_GHOSTS];
+    for (int i = 0; i < MZ_GHOSTS; i++) {
+        botVis[i] = (g_mzGx[i] >= vx0 && g_mzGx[i] <= vx1 &&
+                     g_mzGy[i] >= vy0 && g_mzGy[i] <= vy1);
+        int fromX = g_mzGFx[i];
+        int fromY = g_mzGFy[i];
+        if (fromX < vx0 || fromX > vx1 || fromY < vy0 || fromY > vy1) {
+            fromX = g_mzGx[i];
+            fromY = g_mzGy[i];
+        }
+        botPx[i] = botVis[i] ? mzInterpPx(fromX, g_mzGx[i], vx0, ox, cell,
+                                          g_mzGMoveAt[i], g_mzGMoveMs[i], now)
+                             : 0;
+        botPy[i] = botVis[i] ? mzInterpPx(fromY, g_mzGy[i], vy0, oy, cell,
+                                          g_mzGMoveAt[i], g_mzGMoveMs[i], now)
+                             : 0;
+    }
+
+    auto markRectCells = [&](int rx, int ry, int rw, int rh) {
+        if (rw <= 0 || rh <= 0) return;
+        const int rx1 = rx + rw - 1;
+        const int ry1 = ry + rh - 1;
+        for (int y = vy0; y <= vy1; y++) {
+            const int cy0 = oy + (y - vy0) * cell;
+            const int cy1 = cy0 + cell - 1;
+            if (cy1 < ry || cy0 > ry1) continue;
+            for (int x = vx0; x <= vx1; x++) {
+                const int cx0 = ox + (x - vx0) * cell;
+                const int cx1 = cx0 + cell - 1;
+                if (cx1 < rx || cx0 > rx1) continue;
+                g_mzDirty[y][x] = true;
+            }
+        }
+    };
+
+    if (full) {
+        // Redraw the whole current room view cell by cell. Room changes draw
+        // straight over the old view, then clear only the exposed margins.
+        for (int y = vy0; y <= vy1; y++) {
+            for (int x = vx0; x <= vx1; x++) {
+                mzDrawCell(x, y, vx0, vy0, cell, ox, oy, now);
+            }
+        }
+        if (!doFill && roomChanged) {
+            const int topY = 28;
+            const int botY = h - 30;
+            const int vx1Px = ox + rw * cell - 1;
+            const int vy1Px = oy + rh * cell - 1;
+            if (ox > 1) tft.fillRect(1, topY, ox - 1, botY - topY, PANEL);
+            if (vx1Px < w - 2) tft.fillRect(vx1Px + 1, topY, w - 2 - vx1Px, botY - topY, PANEL);
+            if (oy > topY) tft.fillRect(ox, topY, rw * cell, oy - topY, PANEL);
+            if (vy1Px < botY - 1)
+                tft.fillRect(ox, vy1Px + 1, rw * cell, (botY - 1) - vy1Px, PANEL);
+        }
+        memset(g_mzDirty, 0, sizeof g_mzDirty);
         g_mzFullRedraw = false;
+        pvPlayerOn = false;
+        for (int i = 0; i < MZ_GHOSTS; i++) pvBotOn[i] = false;
         lastRoom = room;
         lastW = w;
         lastH = h;
+    } else {
+        // Repaint only cells touched by old/new sprites or changing effects.
+        if (pvPlayerOn) markRectCells(pvPlayerPx, pvPlayerPy, cell, cell);
+        markRectCells(pPx, pPy, cell, cell);
+        for (int i = 0; i < MZ_GHOSTS; i++) {
+            if (pvBotOn[i]) markRectCells(pvBotPx[i], pvBotPy[i], cell, cell);
+            if (botVis[i]) markRectCells(botPx[i], botPy[i], cell, cell);
+        }
+        for (int y = vy0; y <= vy1; y++) {
+            for (int x = vx0; x <= vx1; x++) {
+                const uint8_t rk = g_mzRkState[y][x];
+                if (rk == MZRK_SPARK || rk == MZRK_BOOM) g_mzDirty[y][x] = true;
+            }
+        }
+        const uint32_t powPhase = now / 300UL;
+        if (powPhase != lastPowPhase) {
+            lastPowPhase = powPhase;
+            for (int y = vy0; y <= vy1; y++) {
+                for (int x = vx0; x <= vx1; x++) {
+                    if (g_mzCell[y][x] == 3) g_mzDirty[y][x] = true;
+                }
+            }
+        }
+        for (int y = vy0; y <= vy1; y++) {
+            for (int x = vx0; x <= vx1; x++) {
+                if (g_mzDirty[y][x]) {
+                    mzDrawCell(x, y, vx0, vy0, cell, ox, oy, now);
+                    g_mzDirty[y][x] = false;
+                }
+            }
+        }
     }
-    const uint32_t now = millis();
-    // Clear the HUD strips so changed text leaves no old pixels.
-    tft.fillRect(1, 1, w - 2, 26, PANEL);
-    tft.fillRect(1, h - 29, w - 2, 28, PANEL);
-    const bool fright = now < g_mzFrightUntil;
-    const bool blink = ((now / 300UL) & 1UL) == 0;
-    char hud[40];
-    snprintf(hud, sizeof hud, "SCORE %d", g_mzScore);
-    text(2, 42, 8, AMBER, PANEL, hud);
-    snprintf(hud, sizeof hud, "R%d L%d LV%d", g_mzRound, g_mzLives, g_mzLevel);
-    textRight(2, w - 42, 8, FG, PANEL, hud);
+
+    // HUD text: update only the parts that changed, never clear whole strips.
+    char scoreBuf[28];
+    snprintf(scoreBuf, sizeof scoreBuf, "SCORE %d", g_mzScore);
+    char infoBuf[28];
+    snprintf(infoBuf, sizeof infoBuf, "R%d L%d LV%d", g_mzRound, g_mzLives, g_mzLevel);
     int stnDone = 0;
     for (int s = 0; s < MZ_STATIONS; s++) if (g_mzStnDone[s]) stnDone++;
-    snprintf(hud, sizeof hud, "H%d/%d", stnDone, MZ_STATIONS);
-    textCenter(1, w / 2, 16, stnDone >= MZ_STATIONS ? GREEN : (stnDone > 0 ? AMBER : DIM), PANEL, hud);
+    char hackBuf[16];
+    snprintf(hackBuf, sizeof hackBuf, "H%d/%d", stnDone, MZ_STATIONS);
+    const bool topChanged = strcmp(scoreBuf, dScore) != 0 ||
+                            strcmp(infoBuf, dInfo) != 0 ||
+                            strcmp(hackBuf, dHack) != 0;
+    if (topChanged) {
+        if (dScore[0] != '\0') {
+            tft.fillRect(40, 5, (int)strlen(dScore) * 9 + 4, 19, PANEL);
+        }
+        if (dInfo[0] != '\0') {
+            const int ow = (int)strlen(dInfo) * 9 + 4;
+            tft.fillRect(w - 42 - ow + 1, 5, ow, 19, PANEL);
+        }
+        if (dHack[0] != '\0') tft.fillRect(w / 2 - 22, 9, 44, 14, PANEL);
+        strncpy(dScore, scoreBuf, sizeof dScore - 1);
+        dScore[sizeof dScore - 1] = '\0';
+        strncpy(dInfo, infoBuf, sizeof dInfo - 1);
+        dInfo[sizeof dInfo - 1] = '\0';
+        strncpy(dHack, hackBuf, sizeof dHack - 1);
+        dHack[sizeof dHack - 1] = '\0';
+        text(2, 42, 8, AMBER, PANEL, dScore);
+        textRight(2, w - 42, 8, FG, PANEL, dInfo);
+        const uint16_t hcol = stnDone >= MZ_STATIONS ? GREEN : (stnDone > 0 ? AMBER : DIM);
+        textCenter(1, w / 2, 16, hcol, PANEL, dHack);
+    }
+    // Hint line.
     char hackHint[24];
     const char* hint = "SWIPE/TAP STEER  R1/B BACK";
     uint16_t hintCol = DIM;
@@ -3710,6 +4168,7 @@ void drawMazeGame() {
     } else if (g_mzHackStn >= 0) {
         int p = (int)((now - g_mzHackStart) * 100UL / mzHackMs(g_mzHackStn));
         if (p > 100) p = 100;
+        p = (p / 5) * 5;
         snprintf(hackHint, sizeof hackHint, "HACKING %d%%", p);
         hint = hackHint;
         hintCol = AMBER;
@@ -3730,139 +4189,48 @@ void drawMazeGame() {
         hint = rm.name;
         hintCol = ACCENT;
     }
-    textCenter(1, w / 2, h - 20, hintCol, PANEL, hint);
-    for (int y = vy0; y <= vy1; y++) {
-        for (int x = vx0; x <= vx1; x++) {
-            const uint8_t c = g_mzCell[y][x];
-            const int cx = ox + (x - vx0) * cell;
-            const int cy = oy + (y - vy0) * cell;
-            // Repaint this cell with the panel colour to erase old sprites
-            // without flashing the whole screen.
-            tft.fillRect(cx, cy, cell, cell, PANEL);
-            if (c == 1) {
-                if (g_mzRack[y][x]) {
-                    const uint8_t rk = g_mzRkState[y][x];
-                    if (rk == MZRK_BOOM) {
-                        // Blow up: flash and expanding fire burst.
-                        const int t = (int)((now - g_mzRkAt[y][x]) * 100UL / 450UL);
-                        const int mx = cx + cell / 2;
-                        const int my = cy + cell / 2;
-                        const int r1 = 2 + cell / 2 * t / 100;
-                        tft.fillRoundRect(mx - r1, my - r1, 2 * r1, 2 * r1, r1, AMBER);
-                        const int r2 = r1 * 2 / 3;
-                        tft.fillRoundRect(mx - r2, my - r2, 2 * r2, 2 * r2, r2, FG);
-                        const int r3 = r1 / 3;
-                        if (r3 > 0) tft.fillRoundRect(mx - r3, my - r3, 2 * r3, 2 * r3, r3, RED);
-                        tft.fillRect(cx + 3, cy + 3, 2, 2, FG);
-                        tft.fillRect(cx + cell - 5, cy + 3, 2, 2, FG);
-                        tft.fillRect(cx + 3, cy + cell - 5, 2, 2, FG);
-                        tft.fillRect(cx + cell - 5, cy + cell - 5, 2, 2, FG);
-                    } else if (rk == MZRK_GONE) {
-                        // Blown rack wreck: burnt cabinet, cracks and a dying ember.
-                        tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, BG);
-                        tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, RED);
-                        const int u = cell >= 24 ? 2 : 1;
-                        tft.fillRect(cx + 4, cy + 4, cell - 8, 1, DIM);
-                        tft.fillRect(cx + 4 + u, cy + 5, u, cell / 2, DIM);
-                        tft.fillRect(cx + cell / 2 + u, cy + cell / 2, cell / 3, u, DIM);
-                        tft.fillRect(cx + cell - 7, cy + cell - 7, u, u,
-                                     ((now / 250UL) & 1UL) ? AMBER : RED);
-                    } else {
-                        // Server rack: dark cabinet with shelf lines and LEDs.
-                        tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, BG);
-                        tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 3, EDGE);
-                        const int u = cell >= 24 ? 2 : 1;
-                        const int step = (cell - 8) / 3;
-                        for (int row = 0; row < 3; row++) {
-                            const int ly = cy + 4 + row * step;
-                            tft.fillRect(cx + 4, ly, cell - 8, 1, EDGE);
-                            tft.fillRect(cx + 5, ly + 2, u, u,
-                                         ((now / 400UL + (uint32_t)(row + x + y)) & 1UL) ? GREEN : HEAD);
-                            tft.fillRect(cx + 5 + 3 * u, ly + 2, u, u,
-                                         ((now / 300UL + (uint32_t)(row + x)) & 1UL) ? AMBER : HEAD);
-                        }
-                        if (rk == MZRK_SPARK) {
-                            // Spark: fast flicker of bright pixels across the rack.
-                            const int f = (int)((now / 60UL) & 3UL);
-                            tft.fillRect(cx + 4 + f * (cell - 10) / 4, cy + 5, 2, 2, FG);
-                            tft.fillRect(cx + cell - 7 - f * (cell - 12) / 4, cy + cell - 8, 2, 2, AMBER);
-                            tft.fillRect(cx + cell / 2, cy + cell / 2 - 1, 2, 2, FG);
-                            if (f == 0 && cell >= 16)
-                                tft.fillRect(cx + 5, cy + cell / 2, cell - 10, 2, AMBER);
-                        }
-                    }
-                } else {
-                    // Neon PCB-style wall traces on the dark panel.
-                    tft.fillRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 4, HEAD);
-                    tft.drawRoundRect(cx + 2, cy + 2, cell - 4, cell - 4, 4, ACCENT);
-                }
-            } else if (c == 2) {
-                mzBitGlyph(cx, cy, cell, ((x + y) & 1) != 0);
-            } else if (c == 3 && blink) {
-                const int d = cell >= 28 ? 12 : (cell >= 12 ? 8 : 5);
-                const int px = cx + (cell - d) / 2;
-                const int py = cy + (cell - d) / 2;
-                tft.fillRoundRect(px, py, d, d, 2, AMBER);
-                tft.drawRoundRect(px, py, d, d, 2, FG);
-            }
+    if (strcmp(hint, sHint) != 0) {
+        if (sHint[0] != '\0') {
+            const int ow = (int)strlen(sHint) * 6 + 10;
+            tft.fillRect((w - ow) / 2, h - 26, ow, 13, PANEL);
         }
+        strncpy(sHint, hint, sizeof sHint - 1);
+        sHint[sizeof sHint - 1] = '\0';
+        textCenter(1, w / 2, h - 20, hintCol, PANEL, sHint);
     }
-    // Pac-Man style portal pads: pulsing rings, warp to the other pad.
-    for (int t = 0; t < MZ_TELEPORTS; t++) {
-        if (kMzTpX[t] < vx0 || kMzTpX[t] > vx1 || kMzTpY[t] < vy0 || kMzTpY[t] > vy1) continue;
-        const int cx = ox + (kMzTpX[t] - vx0) * cell;
-        const int cy = oy + (kMzTpY[t] - vy0) * cell;
-        const int pad = 2 + (int)((now / 150UL) % 3UL);
-        tft.drawRoundRect(cx + pad, cy + pad, cell - 2 * pad, cell - 2 * pad, cell / 2, ACCENT);
-        if (cell - 2 * pad - 8 > 2)
-            tft.drawRoundRect(cx + pad + 4, cy + pad + 4, cell - 2 * pad - 8, cell - 2 * pad - 8,
-                              cell / 2, BLUE);
-        tft.fillRect(cx + cell / 2 - 1, cy + cell / 2 - 1, 2, 2, ACCENT);
-    }
-    // Hack stations: computer terminals in room corners.
-    for (int s = 0; s < MZ_STATIONS; s++) {
-        if (kMzStnX[s] < vx0 || kMzStnX[s] > vx1 || kMzStnY[s] < vy0 || kMzStnY[s] > vy1) continue;
-        const int cx = ox + (kMzStnX[s] - vx0) * cell;
-        const int cy = oy + (kMzStnY[s] - vy0) * cell;
-        const bool done = g_mzStnDone[s];
-        const bool hacking = (g_mzHackStn == s);
-        mzBlit(cx, cy, cell, kMzPc, done ? GREEN : AMBER);
-        if (hacking) {
-            int p = (int)((now - g_mzHackStart) * 100UL / mzHackMs(s));
-            if (p > 100) p = 100;
-            const int bw = cell - 6;
-            tft.fillRect(cx + 3, cy + cell - 5, bw, 2, HEAD);
-            tft.fillRect(cx + 3, cy + cell - 5, bw * p / 100, 2, AMBER);
-        }
-    }
+
+    // Security bots.
     static const uint16_t kBotCols[MZ_GHOSTS] = {AMBER, PURPLE, GREEN};
     for (int i = 0; i < MZ_GHOSTS; i++) {
-        if (g_mzGx[i] < vx0 || g_mzGx[i] > vx1 || g_mzGy[i] < vy0 || g_mzGy[i] > vy1) continue;
-        const int gx = ox + (g_mzGx[i] - vx0) * cell;
-        const int gy = oy + (g_mzGy[i] - vy0) * cell;
-        const uint16_t col = fright ? ACCENT : kBotCols[i];
-        if (i == 2 && !fright && g_mzScanOn) {
-            // Scanner radar ring while it stops to scan.
-            tft.drawRoundRect(gx - 5, gy - 5, cell + 10, cell + 10, 6, GREEN);
+        if (botVis[i]) {
+            const int gx = botPx[i];
+            const int gy = botPy[i];
+            const uint16_t col = fright ? ACCENT : kBotCols[i];
+            if (i == 2 && !fright && g_mzScanOn) {
+                // Scanner radar ring stays inside the cell.
+                tft.drawRoundRect(gx + 1, gy + 1, cell - 2, cell - 2, 4, GREEN);
+            }
+            mzBotSprite(i, gx, gy, cell, col);
+            pvBotOn[i] = true;
+            pvBotPx[i] = gx;
+            pvBotPy[i] = gy;
+        } else {
+            pvBotOn[i] = false;
         }
-        mzBotSprite(i, gx, gy, cell, col);
     }
-    // Player: blue dot in the cell with a small white point and a small
-    // arrow tip that shows the current move direction.
+    // Player: blue dot in the cell with a white point and direction arrow.
     {
-        const int pcx = ox + (g_mzPx - vx0) * cell + cell / 2;
-        const int pcy = oy + (g_mzPy - vy0) * cell + cell / 2;
+        const int pcx = pPx + cell / 2;
+        const int pcy = pPy + cell / 2;
         int pr = cell * 30 / 100;
         if (pr < 4) pr = 4;
         for (int dy = -pr; dy <= pr; dy++) {
             const int dx = (int)sqrtf((float)(pr * pr - dy * dy));
             tft.fillRect(pcx - dx, pcy + dy, 2 * dx + 1, 1, BLUE);
         }
-        // Small bright point in the centre of the blue dot.
         int ir = pr / 3;
         if (ir < 2) ir = 2;
         tft.fillRect(pcx - ir, pcy - ir, 2 * ir + 1, 2 * ir + 1, FG);
-        // Small arrow tip in the move direction.
         const int gap = pr + 2;
         for (int i = 0; i < 3; i++) {
             const int half = i;
@@ -3871,69 +4239,212 @@ void drawMazeGame() {
             else if (g_mzDir == 3) tft.fillRect(pcx - gap - 3 + i, pcy - half, 1, 2 * half + 1, FG);
             else if (g_mzDir == 4) tft.fillRect(pcx + gap + 2 - i, pcy - half, 1, 2 * half + 1, FG);
         }
+        pvPlayerOn = true;
+        pvPlayerPx = pPx;
+        pvPlayerPy = pPy;
     }
     if (g_mzOver) {
         const int my = oy + cell * rh / 2;
-        tft.fillRect(20, my - 18, w - 40, 36, HEAD);
-        tft.drawRect(20, my - 18, w - 40, 36, AMBER);
-        textCenter(2, w / 2, my - 8, FG, HEAD, "GAME OVER");
-        textCenter(1, w / 2, my + 8, HEAD_DIM, HEAD, "TAP TO PLAY AGAIN  R1/B BACK");
+        tft.fillRect(20, my - 28, w - 40, 56, HEAD);
+        tft.drawRect(20, my - 28, w - 40, 56, AMBER);
+        textCenter(2, w / 2, my - 15, FG, HEAD, "GAME OVER");
+        char sb[40];
+        snprintf(sb, sizeof sb, "SCORE %d  HIGH %d", g_mzScore, g_mzHigh);
+        textCenter(1, w / 2, my + 3, AMBER, HEAD, sb);
+        textCenter(1, w / 2, my + 17, HEAD_DIM, HEAD, "TAP TO PLAY AGAIN  R1/B BACK");
     }
 }
 
 // --- NEON RAID: hacker/space Galaga-style shooter (full screen) ---
+// Enemy roster: Packet Sniffers (ping bots), Spambots, Trojan Horses,
+// Ransomware Nodes, Phishing Hooks and Logic Bombs.
+// Every third wave is a DDoS Swarm challenge stage.
 constexpr int GL_COLS = 5;
 constexpr int GL_ROWS = 4;
-constexpr int GL_ENEMIES = GL_COLS * GL_ROWS;
-constexpr int GL_BULLETS = 6;
-constexpr int GL_EBULLETS = 4;
+constexpr int GL_FIELD = GL_COLS * GL_ROWS;
+constexpr int GL_ENEMIES = 28;  // 20 formation slots + 8 Trojan split slots
+constexpr int GL_BULLETS = 12;
+constexpr int GL_EBULLETS = 24;
+constexpr int GL_POWERUPS = 4;
+constexpr int GL_DDOS = 36;
+constexpr int GL_DDOS_GROUP = 12;
+constexpr int GL_BLASTS = 4;
+constexpr int GL_BLAST_R = 64;
+constexpr int GL_MAX_PULL = 58;
+
+enum GlKind : uint8_t {
+    GLK_PING = 0,
+    GLK_SPAM,
+    GLK_TROJAN,
+    GLK_RANSOM,
+    GLK_PHISH,
+    GLK_BOMB,
+    GLK_SPLIT,
+};
+
 struct GlShot {
     bool on;
     int x;
     int y;
+    int vx;
+    int vy;
+    int remX;
+    int remY;
+    uint8_t kind;  // 0 laser, 1 junk pop-up
 };
+struct GlEnemy {
+    bool on;
+    uint8_t kind;
+    uint8_t hp;
+    uint8_t hit;        // Ransomware / Phishing host already damaged once
+    uint8_t seed;
+    uint8_t diveState;  // 0 row, 1 diving, 2 climbing back
+    uint8_t diveSeed;
+    int diveY;
+    int diveT;
+    int remDive;
+    int remX;
+    int remY;
+    int vx;
+    int vy;
+    int x;
+    int y;
+    uint32_t nextShot;
+    uint32_t nextDive;
+    uint32_t fuseAt;
+    uint32_t fuseMs;
+    uint32_t hitAt;
+};
+struct GlBlast {
+    bool on;
+    int x;
+    int y;
+    uint32_t startAt;
+    uint32_t until;
+};
+struct GlDdosBot {
+    bool on;
+    bool visible;
+    uint8_t group;
+    uint8_t idx;
+    int x;
+    int y;
+    uint32_t startAt;
+    uint32_t dur;
+};
+enum GlPowerKind : uint8_t {
+    GLP_RAPID = 0,
+    GLP_SPREAD,
+    GLP_ROOT,
+};
+struct GlPowerUp {
+    bool on;
+    uint8_t kind;
+    int x;
+    int y;
+    int remY;
+};
+
 bool g_glBrief = true;
 bool g_glOn = false;
 bool g_glOver = false;
+bool g_glChallenge = false;
+bool g_glDdosMissed = false;
+int g_glDdosLeft = 0;
 int g_glScore = 0;
 int g_glLives = 3;
 int g_glWave = 1;
+uint32_t g_glRapidUntil = 0;
+uint32_t g_glSpreadUntil = 0;
 int g_glPlayerX = 120;
+int g_glPlayerPull = 0;  // pixels the ship is pulled up by a phishing beam
 int g_glDescent = 0;
 uint32_t g_glDescendAt = 0;
-uint32_t g_glNextEnemyShot = 0;
 uint32_t g_glCooldownUntil = 0;
 uint32_t g_glInvulnUntil = 0;
 uint32_t g_glFlashUntil = 0;
 uint32_t g_glRng = 0x1234567u;
+uint32_t g_glLastStep = 0;
 int g_glFlashX = 0;
 int g_glFlashY = 0;
+// Phishing Hook tether.
+bool g_glTetherOn = false;
+bool g_glTetherCaught = false;
+int g_glTetherHost = -1;
+int g_glTetherX = 0;
+int g_glTetherTop = 0;
+int g_glTetherBottom = 0;
+uint32_t g_glTetherCaughtAt = 0;
+uint32_t g_glTetherUntil = 0;
+// Toast/banner.
+char g_glToastText[32] = "";
+uint32_t g_glToastUntil = 0;
+
 uint8_t g_glFrameMode = 0;  // 0 none, 1 brief, 2 run, 3 over
 struct GlFramePrev {
     bool shipOn;
     int shipX;
+    int shipY;
     bool enemyOn[GL_ENEMIES];
     int enemyX[GL_ENEMIES];
     int enemyY[GL_ENEMIES];
+    uint8_t enemyKind[GL_ENEMIES];
     bool shotOn[GL_BULLETS];
     int shotX[GL_BULLETS];
     int shotY[GL_BULLETS];
     bool eshotOn[GL_EBULLETS];
     int eshotX[GL_EBULLETS];
     int eshotY[GL_EBULLETS];
+    bool botOn[GL_DDOS];
+    int botX[GL_DDOS];
+    int botY[GL_DDOS];
+    bool puOn[GL_POWERUPS];
+    int puX[GL_POWERUPS];
+    int puY[GL_POWERUPS];
+    bool tetherOn;
+    int tetherX;
+    int tetherTop;
+    int tetherBottom;
+    bool blastOn[GL_BLASTS];
+    int blastX[GL_BLASTS];
+    int blastY[GL_BLASTS];
+    int blastR[GL_BLASTS];
     bool flashOn;
     int flashX;
     int flashY;
+    bool toastOn;
+    int toastX;
+    int toastY;
+    int toastW;
+    int toastH;
+    char toastText[32];
+    bool hudOn;
+    int hudLeft;
     int score;
     int wave;
     int lives;
 };
 GlFramePrev g_glPrev;
-bool g_glAlive[GL_ENEMIES];
+GlEnemy g_glEnemies[GL_ENEMIES];
 GlShot g_glShots[GL_BULLETS];
 GlShot g_glEShots[GL_EBULLETS];
+GlBlast g_glBlasts[GL_BLASTS];
+GlDdosBot g_glBots[GL_DDOS];
+GlPowerUp g_glPowers[GL_POWERUPS];
 
+uint32_t glRand() {
+    g_glRng = g_glRng * 1664525u + 1013904223u;
+    return g_glRng >> 8;
+}
+// Move a pixel position by vel px/s over dt ms. The remainder keeps slow
+// enemy ammo and slow enemies moving every frame instead of stalling.
+inline void glAdvance(int& pos, int& rem, int vel, int dt) {
+    const int total = rem + vel * dt;
+    pos += total / 1000;
+    rem = total % 1000;
+}
 int glPlayerY() { return screenH() - 38; }
+int glShipY() { return glPlayerY() - g_glPlayerPull; }
 int glFormationTop() { return 64; }
 int glColGap() {
     const int g = (screenW() - 48) / (GL_COLS - 1);
@@ -3961,31 +4472,165 @@ int glEnemyX(int col, uint32_t now) {
     return base + col * glColGap() + off;
 }
 int glEnemyY(int row) { return glFormationTop() + row * glRowGap() + g_glDescent; }
+int glDiveX(const GlEnemy& en) {
+    if (en.diveT <= 0) return 0;
+    int amp = 10 + g_glWave;
+    if (amp > 18) amp = 18;
+    const int t = en.diveT % 560;
+    const int half = 280;
+    const int tri = t < half ? t : 560 - t;
+    const int off = (tri * 2 * amp / half) - amp;
+    return (en.diveSeed & 1) ? -off : off;
+}
+void glEnemyPos(int e, uint32_t now, int& x, int& y) {
+    if (e < 0 || e >= GL_ENEMIES) {
+        x = 0;
+        y = 0;
+        return;
+    }
+    const GlEnemy& en = g_glEnemies[e];
+    if (e < GL_FIELD) {
+        const int col = e % GL_COLS;
+        const int row = e / GL_COLS;
+        const bool ping = en.kind == GLK_PING;
+        const bool drift = (en.kind == GLK_PING || en.kind == GLK_BOMB);
+        x = glEnemyX(col, now) + (ping ? glDiveX(en) : 0);
+        y = glEnemyY(row) + (drift ? en.diveY : 0);
+    } else {
+        x = en.x;
+        y = en.y;
+    }
+}
+int glHitRadius(uint8_t kind) {
+    switch (kind) {
+        case GLK_RANSOM: return 11;
+        case GLK_PHISH: return 10;
+        case GLK_BOMB: return 9;
+        case GLK_TROJAN: return 9;
+        case GLK_SPLIT: return 7;
+        default: return 7;
+    }
+}
 void glClearShots() {
     for (int i = 0; i < GL_BULLETS; i++) g_glShots[i].on = false;
     for (int i = 0; i < GL_EBULLETS; i++) g_glEShots[i].on = false;
 }
+void glStopTether() {
+    g_glTetherOn = false;
+    g_glTetherCaught = false;
+    g_glTetherHost = -1;
+}
 void glResetFormation() {
-    for (int i = 0; i < GL_ENEMIES; i++) g_glAlive[i] = true;
+    memset(g_glEnemies, 0, sizeof g_glEnemies);
+    memset(g_glBlasts, 0, sizeof g_glBlasts);
+    memset(g_glBots, 0, sizeof g_glBots);
+    memset(g_glPowers, 0, sizeof g_glPowers);
+    glStopTether();
+    g_glPlayerPull = 0;
     g_glDescent = 0;
+    g_glChallenge = false;
+    g_glDdosLeft = 0;
+    g_glDdosMissed = false;
+}
+void glShowToast(uint32_t now, const char* s) {
+    snprintf(g_glToastText, sizeof g_glToastText, "%s", s);
+    g_glToastUntil = now + 1800;
+}
+void glCommitHigh() {
+    if (g_glScore > g_glHigh) {
+        g_glHigh = g_glScore;
+        saveIntSetting("glHi", g_glHigh);
+    }
+}
+void glSetupChallenge(uint32_t now) {
+    memset(g_glEnemies, 0, sizeof g_glEnemies);
+    memset(g_glBlasts, 0, sizeof g_glBlasts);
+    memset(g_glBots, 0, sizeof g_glBots);
+    glStopTether();
+    g_glPlayerPull = 0;
+    g_glChallenge = true;
+    g_glDdosLeft = GL_DDOS;
+    g_glDdosMissed = false;
+    for (int i = 0; i < GL_DDOS; i++) {
+        GlDdosBot& b = g_glBots[i];
+        b.on = true;
+        b.visible = false;
+        b.group = (uint8_t)(i / GL_DDOS_GROUP);
+        b.idx = (uint8_t)(i % GL_DDOS_GROUP);
+        b.startAt = now + (uint32_t)b.group * 2300u;
+        b.dur = 8200u;
+        b.x = 0;
+        b.y = 0;
+    }
+    glShowToast(now, "DDoS SWARM 36");
+}
+void glSetupNormalWave(uint32_t now) {
+    static const uint8_t kLayout[GL_FIELD] = {
+        GLK_RANSOM, GLK_PHISH, GLK_RANSOM, GLK_PHISH, GLK_RANSOM,
+        GLK_BOMB, GLK_TROJAN, GLK_SPAM, GLK_TROJAN, GLK_BOMB,
+        GLK_PING, GLK_SPAM, GLK_PING, GLK_SPAM, GLK_PING,
+        GLK_PING, GLK_PING, GLK_PING, GLK_PING, GLK_PING,
+    };
+    memset(g_glEnemies, 0, sizeof g_glEnemies);
+    memset(g_glBlasts, 0, sizeof g_glBlasts);
+    memset(g_glBots, 0, sizeof g_glBots);
+    glStopTether();
+    g_glChallenge = false;
+    g_glDdosLeft = 0;
+    g_glDdosMissed = false;
+    g_glPlayerPull = 0;
+    g_glDescent = 0;
+    // The first waves use fewer enemy rows. More rows join as waves go up:
+    // wave 1 = 2 rows (10 enemies), wave 2 = 3 rows (15), wave 4+ = 4 rows.
+    const int rows = (g_glWave <= 1) ? 2 : (g_glWave == 2 ? 3 : GL_ROWS);
+    const int first = GL_FIELD - rows * GL_COLS;
+    const uint32_t bombFuse = (uint32_t)(g_glWave < 2 ? 9000 : (g_glWave < 5 ? 7600 : 6200));
+    int bombIdx = 0;
+    for (int i = first; i < GL_FIELD; i++) {
+        GlEnemy& en = g_glEnemies[i];
+        en.on = true;
+        en.kind = kLayout[i];
+        en.hp = (en.kind == GLK_RANSOM || en.kind == GLK_PHISH) ? 2 : 1;
+        en.seed = (uint8_t)(glRand() & 0xffu);
+        en.nextDive = now + 2200 + glRand() % 2600;
+        en.nextShot = now + 1500 + glRand() % 1200;
+        if (en.kind == GLK_SPAM) {
+            en.nextShot = now + 1100 + (uint32_t)(i % 5) * 300u;
+        } else if (en.kind == GLK_RANSOM) {
+            en.nextShot = now + 1600 + (uint32_t)(i % 5) * 360u;
+        } else if (en.kind == GLK_PHISH) {
+            en.nextShot = now + 2200 + (uint32_t)(i % 5) * 550u;
+        }
+        if (en.kind == GLK_BOMB) {
+            en.fuseMs = bombFuse + (uint32_t)bombIdx * 1600u;
+            en.fuseAt = now + en.fuseMs;
+            bombIdx++;
+        }
+    }
+    g_glDescendAt = now + 900;
+    glClearShots();
 }
 void glStartRun(uint32_t now) {
+    glCommitHigh();
     g_glBrief = false;
     g_glFrameMode = 0;
     g_glOn = true;
     g_glOver = false;
+    g_glRapidUntil = 0;
+    g_glSpreadUntil = 0;
     g_glScore = 0;
     g_glLives = 3;
     g_glWave = 1;
     g_glPlayerX = screenW() / 2;
-    for (int i = 0; i < GL_ENEMIES; i++) g_glAlive[i] = true;
-    g_glDescent = 0;
-    glClearShots();
-    g_glDescendAt = now + 900;
-    g_glNextEnemyShot = now + 1400;
     g_glCooldownUntil = 0;
     g_glInvulnUntil = now + 900;
     g_glFlashUntil = 0;
+    g_glToastUntil = 0;
+    g_glToastText[0] = '\0';
+    g_glLastStep = now;
+    glResetFormation();
+    glSetupNormalWave(now);
+    g_glDescendAt = now + 900;
 }
 void glMovePlayer(int dx) {
     if (!g_glOn || g_glOver) return;
@@ -4001,67 +4646,382 @@ void glFire(uint32_t now) {
     }
     if (!g_glOn) return;
     if ((int32_t)(now - g_glCooldownUntil) < 0) return;
-    g_glCooldownUntil = now + 240;
-    for (int i = 0; i < GL_BULLETS; i++) {
-        if (!g_glShots[i].on) {
-            g_glShots[i].on = true;
-            g_glShots[i].x = g_glPlayerX;
-            g_glShots[i].y = glPlayerY() - 12;
-            return;
-        }
+    const bool rapid = (int32_t)(g_glRapidUntil - now) > 0;
+    const bool spread = (int32_t)(g_glSpreadUntil - now) > 0;
+    g_glCooldownUntil = now + (rapid ? 130UL : 240UL);
+    const int want = spread ? 3 : 1;
+    int made = 0;
+    for (int i = 0; i < GL_BULLETS && made < want; i++) {
+        if (g_glShots[i].on) continue;
+        GlShot& s = g_glShots[i];
+        s.on = true;
+        s.x = g_glPlayerX;
+        s.y = glShipY() - 12;
+        if (spread) s.vx = (made == 0) ? -70 : (made == 1 ? 0 : 70);
+        else s.vx = 0;
+        s.vy = -230;
+        s.remX = 0;
+        s.remY = 0;
+        s.kind = 0;
+        made++;
     }
 }
 int glAliveCount() {
     int n = 0;
-    for (int i = 0; i < GL_ENEMIES; i++) if (g_glAlive[i]) n++;
+    for (int i = 0; i < GL_ENEMIES; i++) if (g_glEnemies[i].on) n++;
     return n;
 }
 uint32_t glDescendInterval() {
-    int ms = 820 - g_glWave * 55;
-    if (ms < 300) ms = 300;
+    int ms = 900 - g_glWave * 55;
+    if (ms < 320) ms = 320;
     return (uint32_t)ms;
 }
 void glNextWave(uint32_t now) {
+    const bool wasChallenge = g_glChallenge;
     g_glWave++;
-    g_glScore += 100;
-    for (int i = 0; i < GL_ENEMIES; i++) g_glAlive[i] = true;
-    g_glDescent = 0;
+    if (!wasChallenge) g_glScore += 100;
     glClearShots();
+    glResetFormation();
+    if (g_glWave % 3 == 0) glSetupChallenge(now);
+    else glSetupNormalWave(now);
     g_glDescendAt = now + 800;
-    g_glNextEnemyShot = now + 1000;
+    g_glLastStep = now;
 }
 void glLoseLife(uint32_t now) {
     g_glFlashUntil = now + 160;
     g_glFlashX = g_glPlayerX;
-    g_glFlashY = glPlayerY();
+    g_glFlashY = glShipY();
     g_glLives--;
     glClearShots();
+    glStopTether();
     if (g_glLives <= 0) {
         g_glLives = 0;
         g_glOver = true;
         g_glOn = false;
+        glCommitHigh();
         return;
     }
+    memset(g_glPowers, 0, sizeof g_glPowers);
+    g_glPlayerPull = 0;
     g_glDescent = 0;
     g_glPlayerX = screenW() / 2;
     g_glInvulnUntil = now + 1400;
     g_glDescendAt = now + 900;
-    g_glNextEnemyShot = now + 1100;
-    // Regroup all remaining drones at the top of the formation.
-    for (int i = 0; i < GL_ENEMIES; i++) {
-        if (g_glAlive[i]) g_glAlive[i] = true;
+    for (int i = 0; i < GL_FIELD; i++) {
+        GlEnemy& en = g_glEnemies[i];
+        if (!en.on) continue;
+        if (en.kind == GLK_PING) {
+            en.diveState = 0;
+            en.diveY = 0;
+            en.diveT = 0;
+            en.remDive = 0;
+            en.nextDive = now + 2000 + glRand() % 2400;
+        }
+        if (en.kind == GLK_PHISH) en.nextShot = now + 2200 + glRand() % 900;
     }
+    // Push Trojan splits back to the top of the screen.
+    for (int i = GL_FIELD; i < GL_ENEMIES; i++) {
+        GlEnemy& en = g_glEnemies[i];
+        if (!en.on) continue;
+        en.y = glFormationTop() + glRowGap() * (GL_ROWS - 1);
+        en.nextShot = now + 1500 + glRand() % 800;
+    }
+}
+bool glSpawnEShot(int x, int y, int vx, int vy, uint8_t kind) {
+    for (int i = 0; i < GL_EBULLETS; i++) {
+        if (!g_glEShots[i].on) {
+            GlShot& s = g_glEShots[i];
+            s.on = true;
+            s.x = x;
+            s.y = y;
+            s.vx = vx;
+            s.vy = vy;
+            s.remX = 0;
+            s.remY = 0;
+            s.kind = kind;
+            return true;
+        }
+    }
+    return false;
+}
+void glSpawnSplits(int sx, int sy, uint32_t now) {
+    int made = 0;
+    for (int s = GL_FIELD; s < GL_ENEMIES && made < 2; s++) {
+        if (g_glEnemies[s].on) continue;
+        GlEnemy& en = g_glEnemies[s];
+        memset(&en, 0, sizeof en);
+        en.on = true;
+        en.kind = GLK_SPLIT;
+        en.hp = 1;
+        en.x = sx + (made == 0 ? -9 : 9);
+        en.y = sy;
+        const int w = screenW();
+        if (en.x < 12) en.x = 12;
+        if (en.x > w - 12) en.x = w - 12;
+        en.seed = (uint8_t)(made & 1);
+        en.vx = (made == 0 ? -1 : 1) * (30 + (int)(glRand() % 22u));
+        en.vy = 46 + (int)(glRand() % 18u);
+        en.nextShot = now + 1400 + glRand() % 900;
+        made++;
+    }
+}
+void glAddBlast(int x, int y, uint32_t now) {
+    for (int i = 0; i < GL_BLASTS; i++) {
+        if (g_glBlasts[i].on) continue;
+        g_glBlasts[i].on = true;
+        g_glBlasts[i].x = x;
+        g_glBlasts[i].y = y;
+        g_glBlasts[i].startAt = now;
+        g_glBlasts[i].until = now + 520;
+        return;
+    }
+    g_glBlasts[0].on = true;
+    g_glBlasts[0].x = x;
+    g_glBlasts[0].y = y;
+    g_glBlasts[0].startAt = now;
+    g_glBlasts[0].until = now + 520;
+}
+// Drop a falling power-up capsule. Only Ransomware Nodes, Phishing Hooks
+// and Trojan Horses drop them.
+void glDropPower(int x, int y) {
+    for (int i = 0; i < GL_POWERUPS; i++) {
+        if (g_glPowers[i].on) continue;
+        GlPowerUp& p = g_glPowers[i];
+        p.on = true;
+        const uint32_t roll = glRand() % 10u;
+        p.kind = roll < 4u ? GLP_RAPID : (roll < 7u ? GLP_SPREAD : GLP_ROOT);
+        p.x = x;
+        p.y = y;
+        const int w = screenW();
+        if (p.x < 12) p.x = 12;
+        if (p.x > w - 12) p.x = w - 12;
+        if (p.y < 40) p.y = 40;
+        p.remY = 0;
+        return;
+    }
+}
+void glDamageEnemy(int e, int ex, int ey, uint32_t now) {
+    GlEnemy& en = g_glEnemies[e];
+    if (!en.on) return;
+    if (en.kind == GLK_RANSOM) {
+        if (en.hp > 1) {
+            en.hp = 1;
+            en.hit = 1;
+            en.hitAt = now;
+            g_glScore += 20;
+            if ((int32_t)(en.nextShot - (now + 320)) > 0) en.nextShot = now + 320;
+        } else {
+            en.on = false;
+            g_glScore += 90;
+            if ((glRand() % 100u) < 45u) glDropPower(ex, ey);
+        }
+    } else if (en.kind == GLK_PHISH) {
+        if (en.hp > 1) {
+            en.hp = 1;
+            en.hit = 1;
+            en.hitAt = now;
+            g_glScore += 25;
+            if ((int32_t)(en.nextShot - (now + 700)) > 0) en.nextShot = now + 700;
+        } else {
+            en.on = false;
+            g_glScore += 120;
+            if (g_glTetherOn && g_glTetherHost == e) glStopTether();
+            if ((glRand() % 100u) < 45u) glDropPower(ex, ey);
+        }
+    } else if (en.kind == GLK_TROJAN) {
+        en.on = false;
+        g_glScore += 40;
+        glSpawnSplits(ex, ey, now);
+        if ((glRand() % 100u) < 35u) glDropPower(ex, ey);
+    } else if (en.kind == GLK_BOMB) {
+        en.on = false;
+        g_glScore += 60;
+    } else if (en.kind == GLK_SPLIT) {
+        en.on = false;
+        g_glScore += 15;
+    } else if (en.kind == GLK_PING) {
+        en.on = false;
+        g_glScore += 20;
+    } else {
+        en.on = false;
+        g_glScore += 25;
+    }
+}
+void glDdosPos(int i, uint32_t t, int& x, int& y) {
+    const int w = screenW();
+    const int h = screenH();
+    const GlDdosBot& b = g_glBots[i];
+    const float p = (float)t / (float)b.dur;
+    const float cy = (float)(h / 2 - 6);
+    float cx, pyc;
+    if (b.group == 0) {
+        // Rotating ring sweeping left to right.
+        cx = -26.0f + (float)(w + 52) * p;
+        pyc = cy + sinf(6.2831853f * (p * 1.25f + 0.15f)) * 20.0f;
+        const float ang = 6.2831853f * (float)b.idx / 12.0f + (float)t * 0.0018f;
+        const float rad = 20.0f + sinf((float)t * 0.0025f) * 4.0f;
+        x = (int)(cx + cosf(ang) * rad);
+        y = (int)(pyc + sinf(ang) * rad);
+    } else if (b.group == 1) {
+        // Rotating diamond sweeping right to left.
+        cx = (float)(w + 26) - (float)(w + 52) * p;
+        pyc = cy + cosf(6.2831853f * (p * 1.4f + 0.35f)) * 22.0f;
+        const float ang = 6.2831853f * (float)b.idx / 12.0f - (float)t * 0.0024f;
+        const float ca = cosf(ang);
+        const float sa = sinf(ang);
+        float denom = fabsf(ca) + fabsf(sa);
+        if (denom < 0.01f) denom = 0.01f;
+        const float rad = 23.0f / denom;
+        x = (int)(cx + ca * rad);
+        y = (int)(pyc + sa * rad);
+    } else {
+        // Alternating-radius star gear sweeping left to right.
+        cx = -26.0f + (float)(w + 52) * p;
+        pyc = cy + sinf(6.2831853f * (p * 1.1f + 0.6f)) * 24.0f;
+        const float ang = 6.2831853f * (float)b.idx / 12.0f + (float)t * 0.0030f;
+        const float rad = (b.idx & 1u) ? 11.0f : 24.0f;
+        x = (int)(cx + cosf(ang) * rad);
+        y = (int)(pyc + sinf(ang) * rad);
+    }
+    const int top = 40;
+    const int bot = h - 62;
+    if (y < top) y = top;
+    if (y > bot) y = bot;
+}
+void glFinishChallenge(uint32_t now) {
+    if (!g_glDdosMissed) {
+        const int bonus = 1500 + g_glWave * 100;
+        g_glScore += bonus;
+        char buf[32];
+        snprintf(buf, sizeof buf, "BANDWIDTH +%d", bonus);
+        glShowToast(now, buf);
+    } else {
+        glShowToast(now, "BOTNET ESCAPED");
+    }
+    glNextWave(now);
 }
 bool glStep(uint32_t now) {
     if (!g_glOn || g_glOver) return false;
-    static uint32_t last = 0;
-    if (last == 0 || now < last) last = now;
-    int dt = (int)(now - last);
-    last = now;
+    if (g_glLastStep == 0 || now < g_glLastStep) g_glLastStep = now;
+    int dt = (int)(now - g_glLastStep);
+    g_glLastStep = now;
     if (dt > 70) dt = 70;
+    const int w = screenW();
+    const int h = screenH();
 
-    const int py = glPlayerY();
-    // Descent toward the player.
+    if (g_glChallenge) {
+        for (int i = 0; i < GL_DDOS; i++) {
+            GlDdosBot& b = g_glBots[i];
+            if (!b.on) continue;
+            const int32_t t = (int32_t)(now - b.startAt);
+            if (t < 0) {
+                b.visible = false;
+                continue;
+            }
+            if ((uint32_t)t >= b.dur) {
+                b.on = false;
+                b.visible = false;
+                g_glDdosLeft--;
+                g_glDdosMissed = true;
+                continue;
+            }
+            glDdosPos(i, (uint32_t)t, b.x, b.y);
+            b.visible = true;
+        }
+        // Player packets hit DDoS bots.
+        for (int i = 0; i < GL_BULLETS; i++) {
+            GlShot& s = g_glShots[i];
+            if (!s.on) continue;
+            glAdvance(s.x, s.remX, s.vx, dt);
+            glAdvance(s.y, s.remY, s.vy, dt);
+            if (s.y < 26 || s.x < 4 || s.x > w - 4) {
+                s.on = false;
+                continue;
+            }
+            bool hit = false;
+            for (int b = 0; b < GL_DDOS && !hit; b++) {
+                GlDdosBot& bot = g_glBots[b];
+                if (!bot.on || !bot.visible) continue;
+                if (abs(s.x - bot.x) <= 6 && abs(s.y - bot.y) <= 6) {
+                    bot.on = false;
+                    bot.visible = false;
+                    g_glDdosLeft--;
+                    g_glScore += 15;
+                    g_glFlashUntil = now + 90;
+                    g_glFlashX = bot.x;
+                    g_glFlashY = bot.y;
+                    s.on = false;
+                    hit = true;
+                }
+            }
+        }
+        if (g_glDdosLeft <= 0) glFinishChallenge(now);
+        return true;
+    }
+
+    const int px = g_glPlayerX;
+
+    // Phishing Hook tractor beam.
+    if (g_glTetherOn) {
+        GlEnemy* host = (g_glTetherHost >= 0 && g_glTetherHost < GL_ENEMIES)
+                            ? &g_glEnemies[g_glTetherHost]
+                            : nullptr;
+        if (!host || !host->on || host->kind != GLK_PHISH) {
+            glStopTether();
+        } else {
+            int hx, hy;
+            glEnemyPos(g_glTetherHost, now, hx, hy);
+            g_glTetherX = hx;
+            g_glTetherTop = hy + 5;
+            g_glTetherBottom = glPlayerY() + 4;
+            if (!g_glTetherCaught && abs(px - g_glTetherX) <= 13) {
+                g_glTetherCaught = true;
+                g_glTetherCaughtAt = now;
+            }
+            if (g_glTetherCaught) {
+                if (abs(px - g_glTetherX) > 13) {
+                    // Moved out of the beam: free again.
+                    g_glTetherCaught = false;
+                    g_glTetherCaughtAt = 0;
+                } else {
+                    g_glPlayerPull = (int)((now - g_glTetherCaughtAt) * 22u / 1000u);
+                    if (g_glPlayerPull < 0) g_glPlayerPull = 0;
+                    if (g_glPlayerPull > GL_MAX_PULL) g_glPlayerPull = GL_MAX_PULL;
+                }
+            }
+            if ((int32_t)(now - g_glTetherUntil) >= 0) glStopTether();
+        }
+    } else {
+        if (g_glPlayerPull > 0) {
+            g_glPlayerPull -= (dt * 80) / 1000;
+            if (g_glPlayerPull < 0) g_glPlayerPull = 0;
+        }
+        // Start a tether from the first ready Phishing Hook.
+        for (int e = 0; e < GL_FIELD; e++) {
+            GlEnemy& en = g_glEnemies[e];
+            if (!en.on || en.kind != GLK_PHISH) continue;
+            if ((int32_t)(now - en.nextShot) < 0) continue;
+            int hx, hy;
+            glEnemyPos(e, now, hx, hy);
+            g_glTetherOn = true;
+            g_glTetherCaught = false;
+            g_glTetherHost = e;
+            g_glTetherX = hx;
+            g_glTetherTop = hy + 5;
+            g_glTetherBottom = glPlayerY() + 4;
+            g_glTetherCaughtAt = 0;
+            g_glTetherUntil = now + 4200;
+            en.nextShot = now + 5800 + glRand() % 1800;
+            if (abs(px - g_glTetherX) <= 13) {
+                g_glTetherCaught = true;
+                g_glTetherCaughtAt = now;
+            }
+            break;
+        }
+    }
+    const int shipY = glShipY();
+
+    // Formation descent toward the ship.
     if ((int32_t)(now - g_glDescendAt) >= 0) {
         g_glDescent++;
         g_glDescendAt = now + glDescendInterval();
@@ -4070,28 +5030,128 @@ bool glStep(uint32_t now) {
             return true;
         }
     }
+
+    // Logic Bomb countdowns. The cores drift down slowly while the fuse runs.
+    for (int e = 0; e < GL_FIELD; e++) {
+        GlEnemy& en = g_glEnemies[e];
+        if (!en.on || en.kind != GLK_BOMB) continue;
+        if (en.fuseAt == 0) continue;
+        glAdvance(en.diveY, en.remDive, 15, dt);
+        const int maxDrift = (h - 24) - glEnemyY(e / GL_COLS);
+        if (maxDrift <= 0) {
+            en.diveY = 0;
+            en.remDive = 0;
+        } else if (en.diveY > maxDrift) {
+            en.diveY = maxDrift;
+            en.remDive = 0;
+        }
+        if ((int32_t)(now - en.fuseAt) < 0) continue;
+        int bx, by;
+        glEnemyPos(e, now, bx, by);
+        en.on = false;
+        en.fuseAt = 0;
+        glAddBlast(bx, by, now);
+        const int bdx = bx - px;
+        const int bdy = by - shipY;
+        if (bdx * bdx + bdy * bdy <= GL_BLAST_R * GL_BLAST_R &&
+            (int32_t)(now - g_glInvulnUntil) >= 0) {
+            glLoseLife(now);
+            return true;
+        }
+    }
+
+    // Packet Sniffer dives and Trojan split drift.
+    for (int e = 0; e < GL_ENEMIES; e++) {
+        GlEnemy& en = g_glEnemies[e];
+        if (!en.on) continue;
+        if (e < GL_FIELD && en.kind == GLK_PING) {
+            if (en.diveState == 0) {
+                if ((int32_t)(now - en.nextDive) >= 0) {
+                    en.diveState = 1;
+                    en.diveT = 0;
+                    en.diveY = 0;
+                    en.remDive = 0;
+                    en.diveSeed = (uint8_t)(glRand() & 1u);
+                }
+            } else if (en.diveState == 1) {
+                en.diveT += dt;
+                const int speed = 88 + g_glWave * 6;
+                glAdvance(en.diveY, en.remDive, speed, dt);
+                const int row = e / GL_COLS;
+                int maxDive = 58 + g_glWave * 4;
+                const int limit = glPlayerY() - 4 - glEnemyY(row);
+                if (maxDive > limit) maxDive = limit;
+                if (maxDive < 16) maxDive = 16;
+                if (maxDive > 86) maxDive = 86;
+                if (en.diveY >= maxDive) en.diveState = 2;
+            } else {
+                en.diveT += dt;
+                glAdvance(en.diveY, en.remDive, -74, dt);
+                if (en.diveY <= 0) {
+                    en.diveY = 0;
+                    en.remDive = 0;
+                    en.diveState = 0;
+                    en.nextDive = now + 1600 + glRand() % 2500;
+                }
+            }
+        } else if (e >= GL_FIELD) {
+            glAdvance(en.x, en.remX, en.vx, dt);
+            if (en.x < 10) {
+                en.x = 10;
+                if (en.vx < 0) en.vx = -en.vx;
+                en.remX = 0;
+            }
+            if (en.x > w - 10) {
+                en.x = w - 10;
+                if (en.vx > 0) en.vx = -en.vx;
+                en.remX = 0;
+            }
+            glAdvance(en.y, en.remY, en.vy, dt);
+            if (en.y > h - 24) en.on = false;
+        }
+    }
+
+    // Blast visuals expire.
+    for (int i = 0; i < GL_BLASTS; i++) {
+        if (g_glBlasts[i].on && (int32_t)(now - g_glBlasts[i].until) >= 0) {
+            g_glBlasts[i].on = false;
+        }
+    }
+
     // Player packets go up.
     for (int i = 0; i < GL_BULLETS; i++) {
-        if (!g_glShots[i].on) continue;
-        g_glShots[i].y -= (dt * 230) / 1000;
-        if (g_glShots[i].y < 30) {
-            g_glShots[i].on = false;
+        GlShot& s = g_glShots[i];
+        if (!s.on) continue;
+        const int oldY = s.y;
+        glAdvance(s.x, s.remX, s.vx, dt);
+        glAdvance(s.y, s.remY, s.vy, dt);
+        if (s.y < 26 || s.x < 4 || s.x > w - 4) {
+            s.on = false;
+            continue;
+        }
+        // A packet that crosses the phishing beam severs it.
+        if (g_glTetherOn && abs(s.x - g_glTetherX) <= 7 &&
+            s.y <= g_glTetherBottom && oldY >= g_glTetherTop) {
+            s.on = false;
+            g_glScore += 25;
+            g_glFlashUntil = now + 110;
+            g_glFlashX = s.x;
+            g_glFlashY = s.y;
+            glStopTether();
             continue;
         }
         bool hit = false;
         for (int e = 0; e < GL_ENEMIES && !hit; e++) {
-            if (!g_glAlive[e]) continue;
-            const int col = e % GL_COLS;
-            const int row = e / GL_COLS;
-            const int ex = glEnemyX(col, now);
-            const int ey = glEnemyY(row);
-            if (abs(g_glShots[i].x - ex) <= 10 && abs(g_glShots[i].y - ey) <= 10) {
-                g_glAlive[e] = false;
-                g_glShots[i].on = false;
-                g_glScore += 30 - row * 5 + g_glWave * 2;
+            if (!g_glEnemies[e].on) continue;
+            int ex, ey;
+            glEnemyPos(e, now, ex, ey);
+            const int r = glHitRadius(g_glEnemies[e].kind);
+            if (abs(s.x - ex) <= r && abs(s.y - ey) <= r) {
+                s.on = false;
                 g_glFlashUntil = now + 110;
                 g_glFlashX = ex;
                 g_glFlashY = ey;
+                glDamageEnemy(e, ex, ey, now);
                 hit = true;
             }
         }
@@ -4100,51 +5160,106 @@ bool glStep(uint32_t now) {
             return true;
         }
     }
-    // Enemy drone fire.
-    if ((int32_t)(now - g_glNextEnemyShot) >= 0) {
-        g_glRng = g_glRng * 1664525u + 1013904223u;
-        int start = (int)((g_glRng >> 16) % GL_ENEMIES);
-        for (int k = 0; k < GL_ENEMIES; k++) {
-            const int e = (start + k) % GL_ENEMIES;
-            if (!g_glAlive[e]) continue;
-            for (int s = 0; s < GL_EBULLETS; s++) {
-                if (!g_glEShots[s].on) {
-                    g_glEShots[s].on = true;
-                    g_glEShots[s].x = glEnemyX(e % GL_COLS, now);
-                    g_glEShots[s].y = glEnemyY(e / GL_COLS) + 9;
-                    break;
-                }
-            }
-            break;
-        }
-        int gap = 800 - g_glWave * 45;
-        if (gap < 320) gap = 320;
-        gap += (int)((g_glRng >> 8) % 320u);
-        g_glNextEnemyShot = now + (uint32_t)gap;
+    if (glAliveCount() == 0) {
+        glNextWave(now);
+        return true;
     }
-    // Enemy packets drift down; check player hit.
+
+    // Enemy attacks.
+    for (int e = 0; e < GL_FIELD; e++) {
+        GlEnemy& en = g_glEnemies[e];
+        if (!en.on) continue;
+        if (en.kind == GLK_SPAM && (int32_t)(now - en.nextShot) >= 0) {
+            int ex, ey;
+            glEnemyPos(e, now, ex, ey);
+            const int spd = 92 + g_glWave * 6;
+            // One predictable pop-up at a time.
+            glSpawnEShot(ex, ey + 10, 0, spd, 1);
+            int gap = 1600 - g_glWave * 60;
+            if (gap < 900) gap = 900;
+            gap += (int)(glRand() % 260u);
+            en.nextShot = now + (uint32_t)gap;
+        } else if (en.kind == GLK_RANSOM && (int32_t)(now - en.nextShot) >= 0) {
+            int ex, ey;
+            glEnemyPos(e, now, ex, ey);
+            const bool enraged = (en.hp <= 1);
+            const int spd = enraged ? (116 + g_glWave * 7) : (78 + g_glWave * 5);
+            int dx = px - ex;
+            int dy = shipY - ey;
+            if (dy < 20) dy = 20;
+            const int len = abs(dx) + dy;
+            const int vx = (len > 0) ? (dx * spd) / len : 0;
+            int vy = (len > 0) ? (dy * spd) / len : spd;
+            if (vy < 24) vy = 24;
+            glSpawnEShot(ex, ey + 9, vx, vy, 0);
+            int gap = enraged ? (900 - g_glWave * 30) : (1700 - g_glWave * 60);
+            const int minGap = enraged ? 420 : 950;
+            if (gap < minGap) gap = minGap;
+            en.nextShot = now + (uint32_t)gap;
+        } else if (en.kind == GLK_SPLIT && (int32_t)(now - en.nextShot) >= 0) {
+            int ex, ey;
+            glEnemyPos(e, now, ex, ey);
+            glSpawnEShot(ex, ey + 7, 0, 88 + g_glWave * 5, 0);
+            en.nextShot = now + 2200 + glRand() % 1400;
+        }
+    }
+
+    // Enemy packets drift down; check the ship.
     for (int i = 0; i < GL_EBULLETS; i++) {
-        if (!g_glEShots[i].on) continue;
-        g_glEShots[i].y += (dt * (95 + g_glWave * 8)) / 1000;
-        if (g_glEShots[i].y > screenH() - 6) {
-            g_glEShots[i].on = false;
+        GlShot& s = g_glEShots[i];
+        if (!s.on) continue;
+        glAdvance(s.x, s.remX, s.vx, dt);
+        glAdvance(s.y, s.remY, s.vy, dt);
+        if (s.y > h - 20 || s.y < 26 || s.x < 4 || s.x > w - 4) {
+            s.on = false;
             continue;
         }
-        if (abs(g_glEShots[i].x - g_glPlayerX) <= 9 && g_glEShots[i].y >= py - 11 &&
-            g_glEShots[i].y <= py + 5) {
-            g_glEShots[i].on = false;
+        const int halfW = (s.kind == 1) ? 4 : 3;
+        if (abs(s.x - px) <= 7 + halfW && s.y >= shipY - 11 && s.y <= shipY + 5) {
+            s.on = false;
             if ((int32_t)(now - g_glInvulnUntil) >= 0) {
                 glLoseLife(now);
                 return true;
             }
         }
     }
-    // Direct collision with a drone that reached the ship line.
+
+    // Power-up capsules fall toward the ship.
+    for (int i = 0; i < GL_POWERUPS; i++) {
+        GlPowerUp& p = g_glPowers[i];
+        if (!p.on) continue;
+        glAdvance(p.y, p.remY, 58, dt);
+        if (p.y > h - 20) {
+            p.on = false;
+            continue;
+        }
+        if (abs(p.x - px) <= 11 && p.y >= shipY - 14 && p.y <= shipY + 8) {
+            p.on = false;
+            g_glScore += 50;
+            if (p.kind == GLP_RAPID) {
+                g_glRapidUntil = now + 9000UL;
+                glShowToast(now, "RAPID FIRE");
+            } else if (p.kind == GLP_SPREAD) {
+                g_glSpreadUntil = now + 9000UL;
+                glShowToast(now, "SPREAD SHOT");
+            } else {
+                if (g_glLives < 5) g_glLives++;
+                else g_glScore += 200;
+                glShowToast(now, "EXTRA ROOT");
+            }
+            g_glFlashUntil = now + 110;
+            g_glFlashX = p.x;
+            g_glFlashY = p.y;
+        }
+    }
+
+    // Direct collision with an enemy, including dives and Trojan splits.
     for (int e = 0; e < GL_ENEMIES; e++) {
-        if (!g_glAlive[e]) continue;
-        const int ex = glEnemyX(e % GL_COLS, now);
-        const int ey = glEnemyY(e / GL_COLS);
-        if (abs(ex - g_glPlayerX) <= 13 && ey >= py - 12 && ey <= py + 8) {
+        if (!g_glEnemies[e].on) continue;
+        int ex, ey;
+        glEnemyPos(e, now, ex, ey);
+        const int r = (e >= GL_FIELD || g_glEnemies[e].kind == GLK_RANSOM) ? 12 : 11;
+        if (abs(ex - px) <= r && ey >= shipY - 12 && ey <= shipY + 8) {
             if ((int32_t)(now - g_glInvulnUntil) >= 0) {
                 glLoseLife(now);
                 return true;
@@ -4165,6 +5280,221 @@ void glDrawStars(uint32_t now, int w, int h) {
         tft.fillRect(sx, sy, 1, 1, c);
     }
 }
+void glStarsInRect(int x0, int y0, int x1, int y1, uint32_t now) {
+    const int w = screenW();
+    const int h = screenH();
+    for (int i = 0; i < 42; i++) {
+        const int sx = (i * 73 + 17) % w;
+        const int sy = (i * 151 + (i % 5) * 13) % (h - 30) + 6;
+        if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
+        uint16_t c = HEAD;
+        if (i % 6 == 0) c = ((now / 260 + (uint32_t)i) & 1u) ? FG : DIM;
+        else if (i % 3 == 0) c = DIM;
+        tft.fillRect(sx, sy, 1, 1, c);
+    }
+}
+void glClampBox(int& x0, int& y0, int& x1, int& y1) {
+    const int w = screenW();
+    const int h = screenH();
+    if (x0 < 1) x0 = 1;
+    if (y0 < 23) y0 = 23;
+    if (x1 > w - 2) x1 = w - 2;
+    if (y1 > h - 12) y1 = h - 12;
+}
+void glClearRaw(int x0, int y0, int x1, int y1, uint32_t now) {
+    glClampBox(x0, y0, x1, y1);
+    if (x1 < x0 || y1 < y0) return;
+    tft.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, 0x0000);
+    glStarsInRect(x0, y0, x1, y1, now);
+}
+void glClearRawTop(int x0, int y0, int x1, int y1, uint32_t now) {
+    const int w = screenW();
+    const int h = screenH();
+    if (x0 < 1) x0 = 1;
+    if (y0 < 2) y0 = 2;
+    if (x1 > w - 2) x1 = w - 2;
+    if (y1 > h - 12) y1 = h - 12;
+    if (x1 < x0 || y1 < y0) return;
+    tft.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, 0x0000);
+    glStarsInRect(x0, y0, x1, y1, now);
+}
+void glEraseOldNotNew(int ox0, int oy0, int ox1, int oy1,
+                      bool newOn, int nx0, int ny0, int nx1, int ny1,
+                      uint32_t now) {
+    glClampBox(ox0, oy0, ox1, oy1);
+    if (ox1 < ox0 || oy1 < oy0) return;
+    if (newOn) glClampBox(nx0, ny0, nx1, ny1);
+    if (!newOn || nx1 < nx0 || ny1 < ny0) {
+        glClearRaw(ox0, oy0, ox1, oy1, now);
+        return;
+    }
+    const int ix0 = ox0 > nx0 ? ox0 : nx0;
+    const int iy0 = oy0 > ny0 ? oy0 : ny0;
+    const int ix1 = ox1 < nx1 ? ox1 : nx1;
+    const int iy1 = oy1 < ny1 ? oy1 : ny1;
+    if (ix1 < ix0 || iy1 < iy0) {
+        glClearRaw(ox0, oy0, ox1, oy1, now);
+        return;
+    }
+    glClearRaw(ox0, oy0, ox1, iy0 - 1, now);
+    glClearRaw(ox0, iy1 + 1, ox1, oy1, now);
+    glClearRaw(ox0, iy0, ix0 - 1, iy1, now);
+    glClearRaw(ix1 + 1, iy0, ox1, iy1, now);
+}
+void glEnemyHalf(uint8_t kind, int& hw, int& hh) {
+    switch (kind) {
+        case GLK_PING: hw = 7; hh = 5; break;
+        case GLK_SPAM: hw = 6; hh = 5; break;
+        case GLK_TROJAN: hw = 8; hh = 8; break;
+        case GLK_RANSOM: hw = 10; hh = 6; break;
+        case GLK_PHISH: hw = 9; hh = 6; break;
+        case GLK_BOMB: hw = 8; hh = 11; break;
+        case GLK_SPLIT:
+        default: hw = 5; hh = 4; break;
+    }
+}
+int glBlastRadius(const GlBlast& b, uint32_t now) {
+    const uint32_t span = b.until - b.startAt;
+    if (span == 0) return 8;
+    uint32_t age = now - b.startAt;
+    if ((int32_t)(now - b.until) > 0) age = span;
+    int r = 8 + (int)((uint32_t)(GL_BLAST_R - 8) * age / span);
+    if (r > GL_BLAST_R) r = GL_BLAST_R;
+    const int w = screenW();
+    const int h = screenH();
+    int maxR = GL_BLAST_R;
+    if (b.y - 28 < maxR) maxR = b.y - 28;
+    if ((h - 14) - b.y < maxR) maxR = (h - 14) - b.y;
+    if (b.x - 3 < maxR) maxR = b.x - 3;
+    if ((w - 3) - b.x < maxR) maxR = (w - 3) - b.x;
+    if (maxR < 8) maxR = 8;
+    if (r > maxR) r = maxR;
+    if (r < 4) r = 4;
+    return r;
+}
+void glDrawBlastRing(int x, int y, int r, uint16_t c1, uint16_t c2, uint16_t c3) {
+    tft.drawCircle(x, y, r, c1);
+    if (r > 5) tft.drawCircle(x, y, r - 4, c2);
+    if (r > 10) tft.drawCircle(x, y, r - 9, c3);
+}
+void glShotBox(int x, int y, int& x0, int& y0, int& x1, int& y1) {
+    x0 = x - 3;
+    y0 = y - 1;
+    x1 = x + 3;
+    y1 = y + 7;
+}
+void glDrawTether(uint32_t now) {
+    if (!g_glTetherOn) return;
+    const int x = g_glTetherX;
+    const int top = g_glTetherTop;
+    const int bot = g_glTetherBottom;
+    if (bot <= top) return;
+    const uint16_t glow = g_glTetherCaught ? (((now / 100u) & 1u) ? RED : AMBER) : ACCENT;
+    tft.fillRect(x - 1, top, 3, bot - top, glow);
+    tft.fillRect(x - 1, top, 1, bot - top, PURPLE);
+    const int hy = bot - 4;
+    tft.fillRect(x - 5, hy, 11, 8, glow);
+    tft.drawRect(x - 5, hy, 11, 8, AMBER);
+    tft.fillRect(x - 1, hy + 2, 3, 4, 0x0000);
+}
+void glDrawEnemy(int e, int ex, int ey, uint32_t now) {
+    const GlEnemy& en = g_glEnemies[e];
+    switch (en.kind) {
+        case GLK_PING: {
+            tft.fillRect(ex - 2, ey - 2, 5, 5, GREEN);
+            const bool flap = (((now / 80u) + en.seed) & 1u) != 0;
+            tft.fillRect(ex - 6, ey - 3 + (flap ? 0 : 1), 3, 3, ACCENT);
+            tft.fillRect(ex + 3, ey - 3 + (flap ? 0 : 1), 3, 3, ACCENT);
+            tft.fillRect(ex - 1, ey - 3, 2, 2, FG);
+            break;
+        }
+        case GLK_SPAM:
+            tft.fillRoundRect(ex - 5, ey - 4, 11, 8, 2, AMBER);
+            tft.fillRect(ex - 3, ey - 2, 7, 1, 0x0000);
+            tft.fillRect(ex - 3, ey, 7, 1, 0x0000);
+            tft.fillRect(ex - 1, ey + 2, 3, 2, RED);
+            break;
+        case GLK_TROJAN: {
+            if ((en.seed & 1u) == 0) {
+                // Disguised as a harmless data packet.
+                tft.fillRoundRect(ex - 7, ey - 5, 14, 10, 2, GREEN);
+                tft.drawRect(ex - 6, ey - 4, 12, 8, 0x0000);
+                tft.drawFastHLine(ex - 4, ey - 1, 8, 0x0000);
+                tft.fillRect(ex - 2, ey, 4, 2, 0x0000);
+            } else {
+                // Disguised as a power-up cell.
+                tft.fillRoundRect(ex - 6, ey - 5, 12, 10, 3, AMBER);
+                tft.fillRect(ex - 1, ey - 3, 2, 6, FG);
+                tft.fillRect(ex - 3, ey - 1, 6, 2, FG);
+            }
+            if ((((now / 300u) + en.seed) & 1u) != 0) {
+                tft.fillRect(ex + 5, ey - 7, 2, 2, FG);
+            }
+            break;
+        }
+        case GLK_RANSOM: {
+            const bool enraged = (en.hp <= 1);
+            uint16_t c = enraged ? (((now / 110u) & 1u) ? RED : AMBER) : GREEN;
+            if (en.hit && (int32_t)(now - en.hitAt) < 150) c = FG;
+            tft.fillRoundRect(ex - 9, ey - 5, 19, 11, 2, c);
+            tft.drawRoundRect(ex - 9, ey - 5, 19, 11, 2, FG);
+            tft.fillRect(ex - 5, ey - 2, 3, 5, 0x0000);
+            tft.fillRect(ex + 3, ey - 2, 3, 5, 0x0000);
+            if (enraged) tft.drawFastVLine(ex, ey - 4, 8, 0x0000);
+            break;
+        }
+        case GLK_PHISH: {
+            const bool flash = en.hit && (int32_t)(now - en.hitAt) < 150;
+            const uint16_t c = flash ? FG : PURPLE;
+            tft.fillRoundRect(ex - 8, ey - 5, 16, 10, 3, c);
+            tft.drawRect(ex - 8, ey - 5, 16, 10, AMBER);
+            tft.fillCircle(ex, ey, 3, 0x0000);
+            tft.drawCircle(ex, ey, 3, AMBER);
+            tft.fillRect(ex - 1, ey - 4, 2, 2, AMBER);
+            break;
+        }
+        case GLK_BOMB: {
+            int32_t rem = (int32_t)(en.fuseAt - now);
+            if (rem < 0) rem = 0;
+            const bool urgent = rem < 1800;
+            const bool blink = ((now / (urgent ? 90u : 220u)) & 1u) != 0;
+            const uint16_t c = blink ? RED : AMBER;
+            tft.fillCircle(ex, ey, 7, c);
+            tft.fillCircle(ex, ey, 4, 0x0000);
+            tft.fillCircle(ex, ey, 2, urgent ? RED : GREEN);
+            tft.drawFastVLine(ex, ey - 9, 2, RED);
+            const int bw = 14;
+            tft.fillRect(ex - bw / 2, ey + 9, bw, 2, DIM);
+            if (en.fuseMs > 0 && rem > 0) {
+                int fill = (int)((uint32_t)rem * (uint32_t)bw / en.fuseMs);
+                if (fill > bw) fill = bw;
+                tft.fillRect(ex - bw / 2, ey + 9, fill, 2, urgent ? RED : GREEN);
+            }
+            break;
+        }
+        case GLK_SPLIT:
+        default:
+            tft.fillRoundRect(ex - 4, ey - 3, 9, 7, 2, RED);
+            tft.fillRect(ex - 2, ey - 1, 2, 2, FG);
+            tft.fillRect(ex + 1, ey - 1, 2, 2, FG);
+            break;
+    }
+}
+void glDrawBot(int i, uint32_t now) {
+    const GlDdosBot& b = g_glBots[i];
+    if (!b.on || !b.visible) return;
+    const int w = screenW();
+    if (b.x < 2 || b.x > w - 3) return;
+    uint16_t c = ACCENT;
+    if (b.group == 1) c = AMBER;
+    else if (b.group == 2) c = GREEN;
+    tft.fillRect(b.x - 2, b.y - 2, 4, 4, c);
+    tft.fillRect(b.x - 1, b.y - 1, 2, 2, FG);
+    if ((((now / 100u) + b.idx) & 1u) != 0) {
+        tft.fillRect(b.x - 4, b.y, 2, 1, DIM);
+        tft.fillRect(b.x + 2, b.y, 2, 1, DIM);
+    }
+}
 
 void drawGalaxyGame() {
     const int w = screenW();
@@ -4179,12 +5509,14 @@ void drawGalaxyGame() {
         g_glPrev.score = -1;
         g_glPrev.wave = -1;
         g_glPrev.lives = -1;
+        g_glPrev.hudLeft = -1;
         tft.fillScreen(0x0000);
         glDrawStars(now, w, h);
         tft.drawRect(0, 0, w, h, EDGE);
     }
-    const int py = glPlayerY();
+    const int py = glShipY();
     const int px = g_glPlayerX;
+    const bool run = (mode == 2);
 
     if (mode == 1 || mode == 3) {
         // Brief and game-over screens do not move: draw them once only.
@@ -4202,43 +5534,52 @@ void drawGalaxyGame() {
             tft.drawRoundRect(bx, by, bw, bh, 14, ACCENT);
             textCenter(4, w / 2, by + 28, ACCENT, PANEL, "NEON RAID");
             textCenter(1, w / 2, by + 52, DIM, PANEL, "HACKER SPACE SHOOTER");
+            {
+                char hb[24];
+                snprintf(hb, sizeof hb, "HIGH %d", g_glHigh);
+                textCenter(2, w / 2, by + 65, GREEN, PANEL, hb);
+            }
             textCenter(1, w / 2, by + 78, FG, PANEL, "YOU: ROOT SHIP");
-            textCenter(1, w / 2, by + 94, FG, PANEL, "THEM: ICE DRONE SWARM");
-            textCenter(1, w / 2, by + 120, DIM, PANEL, "DRAG / < >: MOVE SHIP");
-            textCenter(1, w / 2, by + 136, DIM, PANEL, "TAP / SELECT: FIRE PACKETS");
-            textCenter(1, w / 2, by + 152, DIM, PANEL, "CLEAR EACH WAVE TO SCORE");
-            textCenter(2, w / 2, by + 174, AMBER, PANEL, "TAP TO START");
+            textCenter(1, w / 2, by + 94, FG, PANEL, "THEM: SWARM + HEAVY UNITS");
+            textCenter(1, w / 2, by + 110, DIM, PANEL, "HEAVIES DROP POWER-UPS");
+            textCenter(1, w / 2, by + 126, DIM, PANEL, "SEVER TETHERS / CLEAR DDoS");
+            textCenter(1, w / 2, by + 142, DIM, PANEL, "DRAG / < >: MOVE SHIP");
+            textCenter(1, w / 2, by + 156, DIM, PANEL, "TAP / SELECT: FIRE PACKETS");
+            textCenter(2, w / 2, by + 178, AMBER, PANEL, "TAP TO START");
             return;
         }
     }
 
-    if (mode == 2) {
-        // Run mode: erase only the moving parts of the last frame instead of
-        // clearing the whole screen. The border and background stay steady.
-        if (g_glPrev.shipOn) tft.fillRect(g_glPrev.shipX - 10, py - 12, 21, 19, 0x0000);
-        for (int e = 0; e < GL_ENEMIES; e++) {
-            if (g_glPrev.enemyOn[e]) {
-                tft.fillRect(g_glPrev.enemyX[e] - 10, g_glPrev.enemyY[e] - 8, 20, 14, 0x0000);
+    // Top banner lives in the header strip so it never overlaps game sprites.
+    bool toastOn = run && g_glToastUntil != 0 &&
+                   (int32_t)(g_glToastUntil - now) > 0;
+    char toastText[32] = "";
+    int toastW = 0, toastX = 0, toastY = 3, toastH = 20;
+    if (toastOn) {
+        strncpy(toastText, g_glToastText, sizeof toastText - 1);
+        toastText[sizeof toastText - 1] = '\0';
+        toastW = (int)strlen(toastText) * 6 + 18;
+        toastX = (w - toastW) / 2;
+    }
+    bool toastDraw = false;
+    if (run) {
+        const bool sameToast = g_glPrev.toastOn && toastOn &&
+                               g_glPrev.toastW == toastW &&
+                               strcmp(g_glPrev.toastText, toastText) == 0;
+        if (!sameToast) {
+            if (g_glPrev.toastOn) {
+                glClearRawTop(g_glPrev.toastX, g_glPrev.toastY,
+                              g_glPrev.toastX + g_glPrev.toastW - 1,
+                              g_glPrev.toastY + g_glPrev.toastH - 1, now);
+                g_glPrev.score = -1;
+                g_glPrev.wave = -1;
+            }
+            toastDraw = toastOn;
+            if (!toastOn) {
+                g_glPrev.toastOn = false;
+                g_glPrev.toastText[0] = '\0';
             }
         }
-        for (int i = 0; i < GL_BULLETS; i++) {
-            if (g_glPrev.shotOn[i]) {
-                tft.fillRect(g_glPrev.shotX[i] - 3, g_glPrev.shotY[i] - 1, 7, 9, 0x0000);
-            }
-        }
-        for (int i = 0; i < GL_EBULLETS; i++) {
-            if (g_glPrev.eshotOn[i]) {
-                tft.fillRect(g_glPrev.eshotX[i] - 3, g_glPrev.eshotY[i] - 1, 7, 8, 0x0000);
-            }
-        }
-        if (g_glPrev.flashOn) {
-            tft.fillRect(g_glPrev.flashX - 9, g_glPrev.flashY - 9, 19, 18, 0x0000);
-        }
-        if (g_glPrev.score != g_glScore) tft.fillRect(0, 4, w / 2, 20, 0x0000);
-        if (g_glPrev.wave != g_glWave) tft.fillRect(w / 2, 4, w / 2, 20, 0x0000);
-        if (g_glPrev.lives != g_glLives) tft.fillRect(0, h - 14, w, 12, 0x0000);
-        glDrawStars(now, w, h);
-        tft.drawRect(0, 0, w, h, EDGE);
     }
 
     char buf[48];
@@ -4257,11 +5598,89 @@ void drawGalaxyGame() {
         textCenter(1, w / 2, h - 10, DIM, 0x0000, buf);
         g_glPrev.lives = g_glLives;
     }
+    if (run && toastDraw) {
+        tft.fillRoundRect(toastX, toastY, toastW, toastH, 6, 0x0000);
+        tft.drawRoundRect(toastX, toastY, toastW, toastH, 6, AMBER);
+        textCenter(1, w / 2, toastY + toastH / 2, FG, 0x0000, toastText);
+    }
+
+    // DDoS remaining counter only redraws when the number changes.
+    if (run) {
+        const bool hudOn = g_glChallenge;
+        const int hudLeft = g_glDdosLeft < 0 ? 0 : g_glDdosLeft;
+        if (hudOn != g_glPrev.hudOn || (hudOn && hudLeft != g_glPrev.hudLeft)) {
+            if (g_glPrev.hudOn) {
+                glClearRaw(w / 2 - 36, 24, w / 2 + 35, 34, now);
+            }
+            if (hudOn) {
+                snprintf(buf, sizeof buf, "DDoS %d", hudLeft);
+                textCenter(1, w / 2, 30, ACCENT, 0x0000, buf);
+            }
+        }
+    }
+
+    // Erase old Logic Bomb rings before repainting all current objects.
+    if (run) {
+        for (int i = 0; i < GL_BLASTS; i++) {
+            if (!g_glPrev.blastOn[i]) continue;
+            const int r = g_glPrev.blastR[i];
+            glDrawBlastRing(g_glPrev.blastX[i], g_glPrev.blastY[i], r, 0, 0, 0);
+            glStarsInRect(g_glPrev.blastX[i] - r - 1, g_glPrev.blastY[i] - r - 1,
+                          g_glPrev.blastX[i] + r + 1, g_glPrev.blastY[i] + r + 1, now);
+        }
+    }
+    for (int i = 0; i < GL_BLASTS; i++) {
+        if (!g_glBlasts[i].on) continue;
+        glDrawBlastRing(g_glBlasts[i].x, g_glBlasts[i].y,
+                        glBlastRadius(g_glBlasts[i], now), RED, AMBER, RED);
+    }
+
+    // Tether is thin, so clear only its old/new beam and hook boxes.
+    if (run && g_glPrev.tetherOn) {
+        glClearRaw(g_glPrev.tetherX - 2, g_glPrev.tetherTop,
+                   g_glPrev.tetherX + 2, g_glPrev.tetherBottom, now);
+        glClearRaw(g_glPrev.tetherX - 6, g_glPrev.tetherBottom - 4,
+                   g_glPrev.tetherX + 6, g_glPrev.tetherBottom + 3, now);
+    }
+    if (g_glTetherOn) {
+        glClearRaw(g_glTetherX - 2, g_glTetherTop,
+                   g_glTetherX + 2, g_glTetherBottom, now);
+        glClearRaw(g_glTetherX - 6, g_glTetherBottom - 4,
+                   g_glTetherX + 6, g_glTetherBottom + 3, now);
+        glDrawTether(now);
+    }
+
+    // Enemies update in place: clear the new box, draw over the old frame.
+    for (int e = 0; e < GL_ENEMIES; e++) {
+        const bool curOn = g_glEnemies[e].on;
+        int ex = 0, ey = 0, hw = 0, hh = 0;
+        if (curOn) {
+            glEnemyPos(e, now, ex, ey);
+            glEnemyHalf(g_glEnemies[e].kind, hw, hh);
+        }
+        if (run && g_glPrev.enemyOn[e]) {
+            int ohw, ohh;
+            glEnemyHalf(g_glPrev.enemyKind[e], ohw, ohh);
+            glEraseOldNotNew(g_glPrev.enemyX[e] - ohw, g_glPrev.enemyY[e] - ohh,
+                             g_glPrev.enemyX[e] + ohw, g_glPrev.enemyY[e] + ohh,
+                             curOn, ex - hw, ey - hh, ex + hw, ey + hh, now);
+        }
+        if (curOn) {
+            glClearRaw(ex - hw, ey - hh, ex + hw, ey + hh, now);
+            glDrawEnemy(e, ex, ey, now);
+        }
+    }
 
     // Player ship (blinks briefly after a hit).
     const bool blink = (int32_t)(g_glInvulnUntil - now) > 0 && ((now / 90u) & 1u);
     const bool shipOn = !blink && !g_glOver;
+    if (run && g_glPrev.shipOn) {
+        glEraseOldNotNew(g_glPrev.shipX - 10, g_glPrev.shipY - 12,
+                         g_glPrev.shipX + 10, g_glPrev.shipY + 8,
+                         shipOn, px - 10, py - 12, px + 10, py + 8, now);
+    }
     if (shipOn) {
+        glClearRaw(px - 10, py - 12, px + 10, py + 8, now);
         tft.fillRect(px - 1, py - 11, 2, 9, FG);
         tft.fillRect(px - 6, py - 2, 12, 6, ACCENT);
         tft.fillRect(px - 9, py + 3, 4, 3, ACCENT);
@@ -4270,49 +5689,127 @@ void drawGalaxyGame() {
         tft.fillRect(px - 1, py - 1, 2, 2, 0x0000);
     }
 
-    // Enemy ICE drones.
-    static const uint16_t kRowCol[GL_ROWS] = {PURPLE, ACCENT, AMBER, GREEN};
-    for (int e = 0; e < GL_ENEMIES; e++) {
-        if (!g_glAlive[e]) continue;
-        const int col = e % GL_COLS;
-        const int row = e / GL_COLS;
-        const int ex = glEnemyX(col, now);
-        const int ey = glEnemyY(row);
-        const uint16_t c = kRowCol[row % GL_ROWS];
-        tft.fillRoundRect(ex - 7, ey - 4, 14, 8, 3, c);
-        tft.fillRect(ex - 3, ey - 7, 6, 4, c);
-        tft.fillRect(ex - 9, ey + 2, 2, 3, c);
-        tft.fillRect(ex + 7, ey + 2, 2, 3, c);
-        tft.fillRect(ex - 3, ey - 2, 2, 2, 0x0000);
-        tft.fillRect(ex + 1, ey - 2, 2, 2, 0x0000);
-    }
-
     // Shot packets.
     for (int i = 0; i < GL_BULLETS; i++) {
-        if (!g_glShots[i].on) continue;
+        const bool curOn = g_glShots[i].on;
+        int nx0 = 0, ny0 = 0, nx1 = 0, ny1 = 0;
+        if (curOn) glShotBox(g_glShots[i].x, g_glShots[i].y, nx0, ny0, nx1, ny1);
+        if (run && g_glPrev.shotOn[i]) {
+            int ox0, oy0, ox1, oy1;
+            glShotBox(g_glPrev.shotX[i], g_glPrev.shotY[i], ox0, oy0, ox1, oy1);
+            glEraseOldNotNew(ox0, oy0, ox1, oy1, curOn, nx0, ny0, nx1, ny1, now);
+        }
+        if (!curOn) continue;
+        glClearRaw(nx0, ny0, nx1, ny1, now);
         tft.fillRect(g_glShots[i].x - 1, g_glShots[i].y, 2, 6, FG);
         tft.fillRect(g_glShots[i].x - 2, g_glShots[i].y + 5, 4, 2, ACCENT);
     }
     for (int i = 0; i < GL_EBULLETS; i++) {
-        if (!g_glEShots[i].on) continue;
-        tft.fillRect(g_glEShots[i].x - 1, g_glEShots[i].y, 2, 6, RED);
-        tft.fillRect(g_glEShots[i].x - 2, g_glEShots[i].y + 1, 4, 2, AMBER);
-    }
-    const bool flashOn = (int32_t)(g_glFlashUntil - now) > 0;
-    if (flashOn) {
-        const int fx = g_glFlashX, fy = g_glFlashY;
-        tft.fillRect(fx - 8, fy, 16, 1, AMBER);
-        tft.fillRect(fx, fy - 8, 1, 16, AMBER);
+        const bool curOn = g_glEShots[i].on;
+        int nx0 = 0, ny0 = 0, nx1 = 0, ny1 = 0;
+        if (curOn) glShotBox(g_glEShots[i].x, g_glEShots[i].y, nx0, ny0, nx1, ny1);
+        if (run && g_glPrev.eshotOn[i]) {
+            int ox0, oy0, ox1, oy1;
+            glShotBox(g_glPrev.eshotX[i], g_glPrev.eshotY[i], ox0, oy0, ox1, oy1);
+            glEraseOldNotNew(ox0, oy0, ox1, oy1, curOn, nx0, ny0, nx1, ny1, now);
+        }
+        if (!curOn) continue;
+        glClearRaw(nx0, ny0, nx1, ny1, now);
+        if (g_glEShots[i].kind == 1) {
+            // Spambot junk pop-up.
+            tft.fillRect(g_glEShots[i].x - 2, g_glEShots[i].y, 5, 5, AMBER);
+            tft.drawRect(g_glEShots[i].x - 2, g_glEShots[i].y, 5, 5, RED);
+            tft.fillRect(g_glEShots[i].x - 1, g_glEShots[i].y + 1, 3, 2, 0x0000);
+        } else {
+            tft.fillRect(g_glEShots[i].x - 2, g_glEShots[i].y + 1, 4, 2, AMBER);
+            tft.fillRect(g_glEShots[i].x - 1, g_glEShots[i].y, 2, 6, RED);
+        }
     }
 
-    if (mode == 2) {
+    // Falling power-up capsules.
+    for (int i = 0; i < GL_POWERUPS; i++) {
+        const bool curOn = g_glPowers[i].on;
+        int nx0 = 0, ny0 = 0, nx1 = 0, ny1 = 0;
+        if (curOn) {
+            nx0 = g_glPowers[i].x - 8;
+            ny0 = g_glPowers[i].y - 7;
+            nx1 = g_glPowers[i].x + 8;
+            ny1 = g_glPowers[i].y + 7;
+        }
+        if (run && g_glPrev.puOn[i]) {
+            glEraseOldNotNew(g_glPrev.puX[i] - 8, g_glPrev.puY[i] - 7,
+                             g_glPrev.puX[i] + 8, g_glPrev.puY[i] + 7,
+                             curOn, nx0, ny0, nx1, ny1, now);
+        }
+        if (!curOn) continue;
+        glClearRaw(nx0, ny0, nx1, ny1, now);
+        const int pxp = g_glPowers[i].x;
+        const int pyp = g_glPowers[i].y;
+        const uint8_t k = g_glPowers[i].kind;
+        const uint16_t pc = (k == GLP_RAPID) ? AMBER : (k == GLP_ROOT ? GREEN : ACCENT);
+        tft.fillRoundRect(pxp - 7, pyp - 6, 15, 13, 4, 0x0000);
+        tft.drawRoundRect(pxp - 7, pyp - 6, 15, 13, 4, pc);
+        if (k == GLP_RAPID) {
+            // Fast bars.
+            tft.fillRect(pxp - 4, pyp - 3, 2, 6, pc);
+            tft.fillRect(pxp - 1, pyp - 3, 2, 6, pc);
+            tft.fillRect(pxp + 2, pyp - 3, 2, 6, pc);
+        } else if (k == GLP_SPREAD) {
+            // Three fanning shots.
+            tft.fillRect(pxp - 1, pyp - 3, 2, 4, pc);
+            tft.fillRect(pxp - 5, pyp - 1, 2, 4, pc);
+            tft.fillRect(pxp + 3, pyp - 1, 2, 4, pc);
+            tft.fillRect(pxp - 1, pyp + 1, 2, 2, pc);
+        } else {
+            // Plus sign: extra root.
+            tft.fillRect(pxp - 1, pyp - 4, 2, 8, pc);
+            tft.fillRect(pxp - 4, pyp - 1, 8, 2, pc);
+        }
+    }
+
+    // DDoS Swarm challenge bots.
+    for (int i = 0; i < GL_DDOS; i++) {
+        const bool curOn = g_glBots[i].on && g_glBots[i].visible &&
+                           g_glBots[i].x >= 2 && g_glBots[i].x <= w - 3;
+        bool oldOn = false;
+        if (run && g_glPrev.botOn[i]) oldOn = true;
+        if (oldOn) {
+            glEraseOldNotNew(g_glPrev.botX[i] - 5, g_glPrev.botY[i] - 4,
+                             g_glPrev.botX[i] + 5, g_glPrev.botY[i] + 4,
+                             curOn, g_glBots[i].x - 5, g_glBots[i].y - 4,
+                             g_glBots[i].x + 5, g_glBots[i].y + 4, now);
+        }
+        if (curOn) {
+            glClearRaw(g_glBots[i].x - 5, g_glBots[i].y - 4,
+                       g_glBots[i].x + 5, g_glBots[i].y + 4, now);
+            glDrawBot(i, now);
+        }
+    }
+
+    // Hit flash.
+    const bool flashOn = (int32_t)(g_glFlashUntil - now) > 0;
+    if (run && g_glPrev.flashOn) {
+        glEraseOldNotNew(g_glPrev.flashX - 9, g_glPrev.flashY - 9,
+                         g_glPrev.flashX + 9, g_glPrev.flashY + 9,
+                         flashOn, g_glFlashX - 9, g_glFlashY - 9,
+                         g_glFlashX + 9, g_glFlashY + 9, now);
+    }
+    if (flashOn) {
+        glClearRaw(g_glFlashX - 9, g_glFlashY - 9,
+                   g_glFlashX + 9, g_glFlashY + 9, now);
+        tft.fillRect(g_glFlashX - 8, g_glFlashY, 16, 1, AMBER);
+        tft.fillRect(g_glFlashX, g_glFlashY - 8, 1, 16, AMBER);
+    }
+
+    if (run) {
         g_glPrev.shipOn = shipOn;
         g_glPrev.shipX = px;
+        g_glPrev.shipY = py;
         for (int e = 0; e < GL_ENEMIES; e++) {
-            g_glPrev.enemyOn[e] = g_glAlive[e];
-            if (g_glAlive[e]) {
-                g_glPrev.enemyX[e] = glEnemyX(e % GL_COLS, now);
-                g_glPrev.enemyY[e] = glEnemyY(e / GL_COLS);
+            g_glPrev.enemyOn[e] = g_glEnemies[e].on;
+            g_glPrev.enemyKind[e] = g_glEnemies[e].kind;
+            if (g_glEnemies[e].on) {
+                glEnemyPos(e, now, g_glPrev.enemyX[e], g_glPrev.enemyY[e]);
             }
         }
         for (int i = 0; i < GL_BULLETS; i++) {
@@ -4325,9 +5822,40 @@ void drawGalaxyGame() {
             g_glPrev.eshotX[i] = g_glEShots[i].x;
             g_glPrev.eshotY[i] = g_glEShots[i].y;
         }
+        for (int i = 0; i < GL_DDOS; i++) {
+            const bool on = g_glBots[i].on && g_glBots[i].visible &&
+                            g_glBots[i].x >= 2 && g_glBots[i].x <= w - 3;
+            g_glPrev.botOn[i] = on;
+            g_glPrev.botX[i] = g_glBots[i].x;
+            g_glPrev.botY[i] = g_glBots[i].y;
+        }
+        for (int i = 0; i < GL_POWERUPS; i++) {
+            g_glPrev.puOn[i] = g_glPowers[i].on;
+            g_glPrev.puX[i] = g_glPowers[i].x;
+            g_glPrev.puY[i] = g_glPowers[i].y;
+        }
+        g_glPrev.tetherOn = g_glTetherOn;
+        g_glPrev.tetherX = g_glTetherX;
+        g_glPrev.tetherTop = g_glTetherTop;
+        g_glPrev.tetherBottom = g_glTetherBottom;
+        for (int i = 0; i < GL_BLASTS; i++) {
+            g_glPrev.blastOn[i] = g_glBlasts[i].on;
+            g_glPrev.blastX[i] = g_glBlasts[i].x;
+            g_glPrev.blastY[i] = g_glBlasts[i].y;
+            g_glPrev.blastR[i] = g_glBlasts[i].on ? glBlastRadius(g_glBlasts[i], now) : 0;
+        }
         g_glPrev.flashOn = flashOn;
         g_glPrev.flashX = g_glFlashX;
         g_glPrev.flashY = g_glFlashY;
+        g_glPrev.toastOn = toastOn;
+        g_glPrev.toastX = toastX;
+        g_glPrev.toastY = toastY;
+        g_glPrev.toastW = toastW;
+        g_glPrev.toastH = toastH;
+        strncpy(g_glPrev.toastText, toastText, sizeof g_glPrev.toastText - 1);
+        g_glPrev.toastText[sizeof g_glPrev.toastText - 1] = '\0';
+        g_glPrev.hudOn = g_glChallenge;
+        g_glPrev.hudLeft = g_glDdosLeft < 0 ? 0 : g_glDdosLeft;
     }
 
     if (g_glOver) {
@@ -4336,14 +5864,15 @@ void drawGalaxyGame() {
         tft.fillRoundRect(bx, by, bw, 116, 12, PANEL);
         tft.drawRoundRect(bx, by, bw, 116, 12, RED);
         textCenter(2, w / 2, by + 22, RED, PANEL, "KERNEL PANIC");
-        snprintf(buf, sizeof buf, "ICE SWARM WON  WAVE %d", g_glWave);
+        snprintf(buf, sizeof buf, "SWARM WON  WAVE %d", g_glWave);
         textCenter(1, w / 2, by + 46, DIM, PANEL, buf);
         snprintf(buf, sizeof buf, "SCORE %d", g_glScore);
         textCenter(2, w / 2, by + 68, FG, PANEL, buf);
-        textCenter(1, w / 2, by + 94, ACCENT, PANEL, "TAP TO RETRY");
+        snprintf(buf, sizeof buf, "HIGH %d", g_glHigh);
+        textCenter(1, w / 2, by + 86, GREEN, PANEL, buf);
+        textCenter(1, w / 2, by + 102, ACCENT, PANEL, "TAP TO RETRY");
     }
 }
-
 }  // namespace
 
 namespace ui {
@@ -4359,6 +5888,8 @@ void begin() {
         g_uiBrt = prefs.getUChar("uiBrt", 100);
         String savedText = prefs.getString("termTxt", "");
         trimTermText(savedText.c_str(), g_termText, sizeof g_termText);
+        g_mzHigh = prefs.getInt("mzHi", 0);
+        g_glHigh = prefs.getInt("glHi", 0);
         prefs.end();
     }
     if (g_theme >= THEME_COUNT) g_theme = 0;
@@ -4474,7 +6005,11 @@ const char* calcDisplay() { return g_calcEntry; }
 
 void gameStart() {
     // Opening the game shows the boot briefing; play starts on the first tap.
+    mzCommitHigh();
     g_mzFullRedraw = true;
+    g_mzClearFrame = true;
+    g_mzMaze = 0;
+    mzResetPcs();
     g_mzBrief = true;
     g_mzOn = false;
     g_mzOver = false;
@@ -4525,8 +6060,10 @@ void gameTap(int x, int y) {
 }
 
 bool gameTick(uint32_t now) {
-    if (!g_mzOn || g_mzOver) return false;
-    return mzStep(now);
+    if (!g_mzOn) return false;
+    if (g_mzOver) return false;
+    mzStep(now);
+    return true;  // redraw every frame so sprite motion stays smooth
 }
 
 bool gameSpotted() {
@@ -4534,6 +6071,7 @@ bool gameSpotted() {
 }
 
 void galaxyStart() {
+    glCommitHigh();
     g_glBrief = true;
     g_glFrameMode = 0;
     g_glOn = false;
@@ -4542,6 +6080,9 @@ void galaxyStart() {
     g_glLives = 3;
     g_glWave = 1;
     g_glPlayerX = screenW() / 2;
+    g_glLastStep = 0;
+    g_glToastUntil = 0;
+    g_glToastText[0] = '\0';
     glResetFormation();
     glClearShots();
 }
