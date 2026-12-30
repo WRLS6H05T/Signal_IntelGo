@@ -833,6 +833,12 @@ tools on the Ra-01SH.
   `NO SOUND`, and alerts use the screen and RGB LED.
 - **One launcher bin:** the build produces an app-only `firmware.bin` starting with the ESP32
   app magic `0xE9`. Install it from the Attaky launcher at `0x10000`.
+- **Merged image for USB flashing:** each release also ships
+  `SignalIntelGo-Attaky-MeshDeck-Junior-<version>-merged.bin` for flashing at `0x0`.
+  It holds the Attaky launcher 3.0.0 bootloader, a partition table with a 4 MB app
+  slot and the same app at `0x10000`. The firmware is larger than the stock 1.5 MB app
+  slot, so this is the file to use with the Attaky store, the browser flasher and
+  esptool. The app-only bin at `0x10000` only works from the Attaky launcher.
 
 Build with PlatformIO:
 

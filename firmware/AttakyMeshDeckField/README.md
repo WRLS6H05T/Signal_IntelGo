@@ -17,6 +17,13 @@ partition table, and the launcher writes it to the app partition at `0x10000`.
 The launcher repartitions the flash when the app is larger than the current app
 partition.
 
+For USB flashing, use the merged image in `firmware/releases`:
+`SignalIntelGo-Attaky-MeshDeck-Junior-<version>-merged.bin`, written at `0x0`.
+It carries the Attaky launcher 3.0.0 bootloader, a partition table with a 4 MB app
+slot (the stock Attaky table gives the app only 1.5 MB) and the same app at
+`0x10000`. That is the image for the Attaky store, the browser flasher and
+esptool.
+
 ## Hardware
 
 | Module | Needed? | What the firmware uses |
@@ -255,9 +262,12 @@ TFT_eSPI 2.5.43, RadioLib 7.6.0 and the ST7789 pin map above.
    measures the app image, selects an app partition (repartitioning when
    needed), writes the bin at `0x10000` and reboots into it.
 
-`firmware/AttakyMeshDeckField` does not write a merged flash image. If a board
-has no Attaky bootloader or partition table at all, restore the Attaky image
-first, then install this bin from the launcher.
+The release also includes the merged image
+`SignalIntelGo-Attaky-MeshDeck-Junior-1.6.0-merged.bin` for USB flashing at
+`0x0` with esptool, the Attaky store or the browser flasher. It contains the
+launcher bootloader at `0x0`, the 4 MB app partition table at `0x8000` and the
+same app at `0x10000`. The app-only bin at `0x10000` is only for the Attaky
+launcher.
 
 ## The phone app
 
