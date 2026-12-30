@@ -46,6 +46,7 @@ scale** by how strong the best signal was at each fix.
 - [ESP32 sensor boards](#esp32-sensor-boards)
 - [Freenove CYD 2.8 field firmware](#freenove-cyd-28-field-firmware)
 - [Attaky Cyber Deck Plus field firmware](#attaky-cyber-deck-plus-field-firmware)
+- [Attaky Mesh Deck Pager 1W 6X field firmware](#attaky-mesh-deck-pager-1w-6x-field-firmware)
 - [Installing and updating without a cable or an SD card](#installing-and-updating-without-a-cable-or-an-sd-card)
 - [F-Droid](#f-droid)
 - [WiGLE](#wigle)
@@ -257,6 +258,7 @@ port 5000. Setup -> Mesh -> *WADAMESH radio (MeshCore)* takes the address shown 
 device's Wi-Fi page and links to the radio over TCP. The app sends `APP_START` and
 `GET_CONTACTS` in the serial-style frame (`<` or `>` byte, then a 16-bit little-endian length),
 re-reads the list every minute, and adds each contact and the radio itself to the mesh layer.
+The link is read-only: the app asks for the contact list and changes nothing on the radio.
 The link needs no MQTT broker and works on the local Wi-Fi only.
 
 **WADAMESH debug words.** The radio status line in Setup starts with one word. The word shows
@@ -288,7 +290,8 @@ file list is paged: the device sends one `ENTRY` per `LIST NEXT`, as its own pag
 code is sent as `AUTH <code>` immediately followed by the list request — firmware that accepts the
 code without announcing it would otherwise leave the app waiting out a socket timeout. Setup -> Mesh ->
 *WADAMESH direct transfer* takes the address and that code, lists the screenshots, crash
-reports, backups and uploads the device exposes, and pulls one to the system share sheet. The
+reports, backups and uploads the device exposes, and pulls one to the system share sheet.
+The transfer is read-only: it lists and downloads files and changes nothing on the device. The
 code is minted per session and is never written to settings. The session is plain HTTP on your
 own LAN, the device allows one file client at a time (a browser page will refuse the app and
 vice versa), and only the paths the firmware marks readable are offered.
@@ -591,7 +594,9 @@ labels it `CYD` on the board card, and reads its `board:` and `touch:` status li
 **Attaky** field firmware (the Signal IntelGo field tool for the Attaky Cyber Deck Plus)
 prints `Signal IntelGo sensor field vX.Y.Z (Attaky Cyber Deck Plus, ESP32-S3)` and a `board:
 Attaky Cyber Deck Plus (ESP32-S3, 16MB)` status line; both the app and the desktop list it as
-**Attaky** with its version and ESP32-S3 chip. Both field firmwares send the status and sweep
+**Attaky** with its version and ESP32-S3 chip. The same firmware is ported to the Attaky Mesh
+Deck Pager 1W 6X, whose banner names that board and which reports its GNSS fix on `gps` and
+`status`. Both field firmwares send the status and sweep
 transcript over the USB console only. The Watch is the only BLE peer: it sends live signal
 counters to the app for its HUD. A board whose console stays quiet is still listed, as an
 ESP32 on the bridge that was detected. Wired boards never age out; they leave the roster when
@@ -647,11 +652,87 @@ Full controls, tools and console notes: [`firmware/CydField/README.md`](firmware
 
 ## Attaky Cyber Deck Plus field firmware
 
+**Signal IntelGo Field — a radio scanner and field lab for the Attaky Cyber Deck Plus**
+
+Signal IntelGo Field turns your Attaky Cyber Deck Plus into a handheld radio lab. It sweeps
+Wi-Fi 2.4 GHz and Bluetooth Low Energy, shows what it hears on the touch screen, and sends
+the same findings to the Signal IntelGo app and desktop over a USB-C cable. It has 19 tools,
+two games, and no accounts, ads or internet connection.
+
+### What it does
+
+- A sweep lists nearby Wi-Fi access points, clients and BLE devices. One row is kept per
+  address, and a signal leaves the list when it is no longer heard.
+- Open a signal for details. **HUNT** repeats sweeps for that one signal and shows its
+  strength on screen and on the RGB LED.
+- On an access point, **SCAN CLIENTS** starts a client scan. On a BLE device, **ENUM**
+  connects and lists its services and values.
+- The screen works by touch, Core keys or the Gamepad. Every action on screen also has a
+  button path.
+
+### 19 tools in one menu
+
+- **ESP-SDR:** a receive-only 2.4 GHz spectrum and waterfall. Tune from 2300 to 2600 MHz by
+  tap or swipe, zoom to 16, 8, 4 or 2 MHz, hold the view, and listen to FM audio on the
+  speaker.
+- **Honeypot AP:** an open bait network with a local captive portal, a hit counter and a
+  client list.
+- **Channels:** 2.4 GHz frame rate, noise and BLE advert count.
+- **Probe watch:** clients that sent probe requests, by count and maker.
+- **WPS survey** and **Security survey:** WPS state, auth type and PMF state for each
+  access point.
+- **Alerts:** passive monitors for deauth and beacon floods, evil twins, open bait APs, BLE
+  floods, tool badges, Pwnagotchi and card skimmers.
+- **Save CSV:** writes the AP, client and BLE tables to microSD.
+- **PCAP stream:** sends a packet capture to the USB host while you run it.
+- **Packet monitor:** live 802.11 frames with rate, type, channel and addresses.
+- **BLE spam:** fake Apple, Microsoft, Samsung, Google or random adverts.
+- **BLE watch:** nearby BLE devices with name, maker, link state and signal strength.
+- **Hidden APs**, **Wi-Fi clients**, **Open Wi-Fi** and **SSID twins:** focused lists for each
+  kind of finding.
+- **BLE Phantom:** advertises as a keyboard, pairs, and runs a keystroke script from microSD.
+- **Calculator:** a simple four-function calculator.
+- **Arcade:** **GHOAZE**, a cyber server-room maze with four per-run layouts, 6 rooms and
+  server racks where the 3 PCs scramble to new corners after each hack round while the
+  map and the player stay in place, and **NEON RAID**, a space shooter with a swarm of
+  ping bots, spambots and Trojan Horses, heavy Ransomware Nodes, Phishing Hooks that tether
+  the ship, Logic Bombs, power-up drops and a DDoS Swarm bonus wave.
+  Both save their high score and stop the radio while they run.
+
+Use BLE spam and BLE Phantom only for authorized testing.
+
+### Modules it uses
+
+- **Core (required):** the touch screen, Wi-Fi and Bluetooth radios, Core keys and RGB LED.
+  It has no GPS.
+- **Media I/O:** the microSD slot for CSV files, the BLE Phantom script and an optional
+  portal page, and the speaker for SDR listening and alert beeps.
+- **Power module:** the battery level and voltage. USB runs the board without a cell.
+- **Gamepad:** the D-pad, A/B/X/Y and shoulder keys work on every screen and in the games.
+- **Keyboard:** it may stay attached, but no key on it is read.
+
+It uses only the modules it finds. A missing module removes a feature, not a way to navigate.
+
+### Privacy
+
+Signal IntelGo Field has no accounts and no telemetry, and it never connects to the internet.
+Settings stay in flash, and files go to microSD only when you save them. Only these leave the
+board:
+
+- the status and sweep text, over the USB-C cable to the app or desktop
+- a packet capture, over the same cable while you run it
+- radio signals only when you start them: the Honeypot AP, BLE spam, BLE Phantom, and the BLE
+  link used by ENUM
+
+There is no Bluetooth link to the app. No data goes to a server.
+
+### Build and install
+
 `firmware/AttakyField` is the field firmware ported to the **Attaky Cyber Deck Plus**
 (Core: ESP32 1.0, ESP32-S3-WROOM-1U-N16R8, ST7789 240x320 mounted 180 degrees, FT6636
 touch, Core keys, BOOT, Gamepad, RGB LED, Media I/O microSD and the Standard Cell battery
-gauge). It keeps the Signal IntelGo rounded look and the same 115200 8N1 USB console,
-recon tools and BLE GATT service as the CYD build.
+gauge). It keeps the Signal IntelGo rounded look and the same 115200 8N1 USB console and
+recon tools as the CYD build, with the link to the app and desktop over USB only.
 
 - **Navigation:** touch, Core buttons (D-pad, SELECT, L1, R2, POWER), BOOT and the
   Gamepad (D-pad, A/B/X/Y, L1/L2/R1/R2) all navigate. D-pad moves, SELECT/BOOT/A
@@ -662,9 +743,15 @@ recon tools and BLE GATT service as the CYD build.
   launcher; the launcher writes it to the app partition at `0x10000` and repartitions
   when the app is larger than the current app partition. No bootloader or partition
   table is included.
+- **Merged image for USB flashing:** each release also ships
+  `SignalIntelGo-Attaky-CyberDeck-Plus-<version>-merged.bin` for flashing at `0x0`.
+  It holds the Attaky launcher bootloader, a partition table with a 4 MB app slot and
+  the same app at `0x10000`. The firmware is larger than the stock 1.5 MB app slot, so
+  this is the file to use with the Attaky store, the browser flasher and esptool. The
+  app-only bin at `0x10000` only works from the Attaky launcher.
 - **Same field tools:** Wi-Fi and BLE sweeps, filters, detail pages, HUNT, MON, BLE GATT
   enumeration through NimBLE, channels, probes, WPS, security, alerts, Phantom honeypot,
-  CSV export, USB PCAP, packet monitor and BLE spam.
+  CSV export, USB PCAP, packet monitor, BLE spam, BLE Phantom, calculator and games.
 
 Build with PlatformIO:
 
@@ -677,6 +764,47 @@ Every build release carries `Signal_IntelGo-Attaky-<version>.bin` beside the APK
 zip and desktop installers.
 
 Full controls, hardware and console notes: [`firmware/AttakyField/README.md`](firmware/AttakyField/README.md).
+
+## Attaky Mesh Deck Pager 1W 6X field firmware
+
+**Signal IntelGo Field — the same field lab for the Attaky Mesh Deck Pager 1W 6X**
+
+Signal IntelGo Field also runs on the Attaky Mesh Deck Pager 1W 6X: Core: ESP32 1.0 with
+Expand: LoRa Pager 1W 1.0, Power: 6X Standard Cell 1.0 (6000 mAh) and Keyboard (Bottom) 1.0.
+It has the same field tools, two games and rounded look as the Cyber Deck Plus build, plus
+receive-only LoRa RF tools on the E22 radio.
+
+- **GNSS:** the Expand has an ATGM336H receiver (GPS + BeiDou). The board listens on UART1
+  at 9600 bps and reports the fix on `gps`, in `status` and on the status page.
+- **Storage and feedback:** the microSD slot on the Expand holds the CSV exports and the
+  BLE Phantom script. The passive buzzer on GPIO40 plays alert and confirmation tones, and
+  the vibration motor on AW9523 `0x59` P14 is the vibration alert.
+- **SDR listen:** the buzzer cannot stream NFM audio, so LISTEN shows `NO SOUND`. The
+  spectrum and waterfall work as on the Cyber Deck Plus.
+- **Controls:** touch and the Core buttons. The QWERTY keyboard may stay attached, but no
+  key on it is read. This build has no Gamepad.
+- **LoRa RF tools:** Tools row **LORA TOOLS** opens receive-only E22-900M30S tools:
+  **SPECTRUM** (850-930 MHz spectrum analyzer with peak hold, span 80/40/16/4 MHz and a
+  tap marker), **ACTIVITY** (LoRa CAD channel scan on the 868 or 915 band), **CAPTURE**
+  (raw LoRa frames with RSSI, SNR, hex and ASCII payload) and **METER** (live RSSI with
+  peak, average and minimum). The radio never transmits. It shares SCK, MOSI and MISO
+  with the microSD, so the card is closed before the radio opens; its chip select (GPIO8)
+  and reset (GPIO9) are parked from boot until a tool page opens.
+- **No data loss:** the firmware writes only its own CSV files on the microSD card
+  (`/wg_recon_aps.csv`, `/wg_recon_clients.csv`, `/wg_recon_ble.csv`) and never formats the
+  card or deletes other files.
+- **One launcher bin:** the build produces an app-only `firmware.bin` starting with the ESP32
+  app magic `0xE9`. Copy it to the microSD card and install it from the Attaky launcher at
+  `0x10000`.
+
+Build with PlatformIO:
+
+```sh
+cd firmware/AttakyPagerField
+pio run -e attaky_mesh_pager_1w_6x
+```
+
+Full controls, hardware and console notes: [`firmware/AttakyPagerField/README.md`](firmware/AttakyPagerField/README.md).
 
 ## Installing and updating without a cable or an SD card
 

@@ -2,14 +2,22 @@
 
 Firmware for the **Attaky Cyber Deck Plus**: a Core: ESP32 1.0 handheld that
 runs the field end of Signal IntelGo. It sweeps Wi-Fi 2.4 GHz and BLE, shows
-the findings on the ST7789 240x320 screen, and hands the same transcript to the
-Android app and the desktop app over USB or the BLE GATT link.
+the findings on the ST7789 240x320 screen, and sends the same transcript to the
+Android app and the desktop app over the USB console only. The board does not
+advertise a BLE console service.
 
 The build produces **one app-only bin** for the Attaky launcher. Copy it to the
 microSD card and install it from the launcher. It is not a merged image: it
 starts with the ESP32 app magic `0xE9`, has no bootloader or partition table,
 and the launcher writes it to the app partition at `0x10000`. The launcher
 repartitions the flash when the app is larger than the current app partition.
+
+For USB flashing, use the merged image in `firmware/releases`:
+`SignalIntelGo-Attaky-CyberDeck-Plus-<version>-merged.bin`, written at `0x0`.
+It carries the Attaky launcher bootloader, a partition table with a 4 MB app
+slot (the stock Attaky table gives the app only 1.5 MB) and the same app at
+`0x10000`. That is the image for the Attaky store, the browser flasher and
+esptool.
 
 ## Hardware
 
@@ -121,14 +129,36 @@ a button path.
 
 ## Games
 
-Tools row **GAMES** opens two games: **GHOAZE** and **NEON RAID**. Up/down
-selects a game; PLAY, SELECT or A starts it; R1 or B goes back.
+Tools row **ARCADE** opens two games: **GHOAZE** and **NEON RAID**. Up/down
+selects a game; PLAY, SELECT or A starts it; R1 or B goes back. Both games
+save their high score in flash.
 
-- **GHOAZE** is the cyber maze. Swipe or tap a direction to steer.
+- **GHOAZE** is the cyber server-room maze. Swipe or tap a direction to steer,
+  eat data bits and hack all 3 PCs. Each maze has 6 rooms filled with server
+  racks. The game has 4 maze layouts that rotate per run. After all 3 PCs
+  are hacked, the PCs scramble to new corners, the map stays the same, the
+  player keeps their position and new files fill the maze.
 - **NEON RAID** is a hacker space shooter. Drag left/right or hold left/right
 to move the ship (the keys repeat while held). Tap the screen or press SELECT,
-A or POWER to fire packets.
-Clear each wave to score. R1 or B goes back to Tools.
+A or POWER to fire packets. Clear each wave to score. R1 or B goes back to Tools.
+  - **Wave size:** wave 1 has 2 enemy rows (10 enemies), wave 2 has 3 rows
+    (15 enemies), and later waves fill all 4 rows. Enemy fire also starts
+    slow and speeds up with each wave.
+  - **Standard swarm:** Packet Sniffers (ping bots) are small, fast and dive
+    erratically. Spambots fire a steady vertical stream of junk pop-ups.
+    Trojan Horses look like data packets or power-up cells and split into two
+    small threats when shot.
+  - **Heavy units:** Ransomware Nodes take two hits and switch from green to
+    flashing red with faster aimed attacks. Phishing Hooks drop a tether beam
+    that pulls the ship up: move out of the beam, shoot the beam or destroy
+    the host to break free. Logic Bombs do not fire, but explode in a wide
+    shockwave when their timer bar runs out.
+  - **Power-ups:** Ransomware Nodes, Phishing Hooks and Trojan Horses can drop
+    a falling capsule. Collect it with the ship: amber = rapid fire, cyan =
+    spread shot, green = extra root. Each lasts 9 seconds or adds a life.
+  - **DDoS Swarm:** every third wave is a challenge with 36 tiny harmless bots
+    flying in ring, diamond and star patterns. Shoot all 36 before they leave
+    the screen for a large bandwidth score bonus.
 
 Both games stop the radio while they run.
 
@@ -177,26 +207,16 @@ stopscan    acknowledged; sweeps are on demand
 The status page's APP LINK row names the last verb and how long ago it arrived,
 so a cable that is carrying data is visible on the device.
 
-## Without a cable: the BLE service
+## USB only
 
-The tool also advertises a GATT service and streams the same transcript there,
-so a phone can subscribe instead of plugging in.
+The link to the Android app and the desktop app is USB only. The board does
+not advertise a BLE console service, and the app does not scan for one. The
+status page's APP LINK row shows the last USB verb and how long ago it arrived.
 
-```
-service         7a1f5e20-3c6b-4a2e-9f1d-5b8c2d4e6f70
-characteristic  7a1f5e21-3c6b-4a2e-9f1d-5b8c2d4e6f70  (notify)
-```
-
-On subscribe it sends `status`, the AP listing and the BLE listing in 20-byte
-notifications, closed by a line reading `END`. The app joins the chunks, splits
-on newlines and runs the same `Esp32Console` parser a wired poll uses, so a
-sweep heard over the air reaches the drive, map and log unchanged. A new dump
-follows every completed sweep; `APP LINK` on the status page shows
-`BLE subscribed` while a phone is listening.
-
-The BLE stack is NimBLE through the Arduino BLE library. Scan, GATT
-enumeration and BLE spam use the same Arduino BLE API, so the Attaky build has
-no Bluedroid dependency.
+The BLE stack is NimBLE through the Arduino BLE library. The board still uses
+BLE for scans, GATT enumeration, BLE spam and BLE Phantom, but those features
+never share the console transcript with the app. The Attaky build has no
+Bluedroid dependency.
 
 ## ESP-SDR receiver
 
