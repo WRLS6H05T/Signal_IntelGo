@@ -344,6 +344,139 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "build-${{ github.run_number }}" "${{ steps.attaky.outputs.name }}" --clobber
 
+  # The Attaky Mesh Deck Pager 1W 6X field firmware is the same field tool as the Cyber
+  # Deck Plus build, ported to the LoRa Pager 1W expand. One app-only bin for the launcher.
+  attaky-pager:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The build number is the commit count, the same one the APK carries.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('firmware/AttakyPagerField/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+
+      - name: Build the Attaky Mesh Deck Pager 1W 6X firmware
+        working-directory: firmware/AttakyPagerField
+        run: |
+          set -o pipefail
+          build() { pio run -e attaky_mesh_pager_1w_6x; }
+          build 2>&1 | tee "$RUNNER_TEMP/attaky-pager.log" || {
+            echo "first attempt failed - retrying once in 30s" | tee -a "$RUNNER_TEMP/attaky-pager.log"
+            sleep 30
+            build 2>&1 | tee -a "$RUNNER_TEMP/attaky-pager.log"
+          }
+
+      - name: Name the Attaky Pager bin
+        id: attaky-pager
+        run: |
+          BUILD=$(git rev-list --count HEAD)
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
+          NAME="Signal_IntelGo-Attaky-Pager-$VERSION.bin"
+          cp firmware/AttakyPagerField/.pio/build/attaky_mesh_pager_1w_6x/firmware.bin "$NAME"
+          # The Attaky launcher installs an app-only image: it must start with 0xE9.
+          test "$(od -An -tx1 -N1 "$NAME" | tr -d ' ')" = "e9"
+          ls -l "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.attaky-pager.outputs.name }}
+          path: ${{ steps.attaky-pager.outputs.name }}
+          if-no-files-found: error
+
+      - name: Attach it to this build's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "build-${{ github.run_number }}" "${{ steps.attaky-pager.outputs.name }}" --clobber
+
+  # The Attaky Mesh Deck Junior field firmware is the same field tool as the Mesh Deck
+  # Pager, ported to the LoRa / GPS 1.0 (Lora Junior) expand and adding Gamepad support.
+  # One app-only bin for the launcher.
+  attaky-meshdeck:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The build number is the commit count, the same one the APK carries.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('firmware/AttakyMeshDeckField/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+
+      - name: Build the Attaky Mesh Deck Junior firmware
+        working-directory: firmware/AttakyMeshDeckField
+        run: |
+          set -o pipefail
+          build() { pio run -e attaky_mesh_deck_junior; }
+          build 2>&1 | tee "$RUNNER_TEMP/attaky-meshdeck.log" || {
+            echo "first attempt failed - retrying once in 30s" | tee -a "$RUNNER_TEMP/attaky-meshdeck.log"
+            sleep 30
+            build 2>&1 | tee -a "$RUNNER_TEMP/attaky-meshdeck.log"
+          }
+
+      - name: Name the Attaky Mesh Deck bin
+        id: attaky-meshdeck
+        run: |
+          BUILD=$(git rev-list --count HEAD)
+          BASE=$(sed -n 's/^appVersionBase=//p' gradle.properties | tr -d '\r')
+          ANCHOR=$(sed -n 's/^appVersionAnchorCount=//p' gradle.properties | tr -d '\r')
+          PATCH=$((BUILD - ANCHOR))
+          if [ "$PATCH" -lt 0 ]; then PATCH=0; fi
+          VERSION="$BASE.$PATCH"
+          NAME="Signal_IntelGo-Attaky-MeshDeck-$VERSION.bin"
+          cp firmware/AttakyMeshDeckField/.pio/build/attaky_mesh_deck_junior/firmware.bin "$NAME"
+          # The Attaky launcher installs an app-only image: it must start with 0xE9.
+          test "$(od -An -tx1 -N1 "$NAME" | tr -d ' ')" = "e9"
+          ls -l "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.attaky-meshdeck.outputs.name }}
+          path: ${{ steps.attaky-meshdeck.outputs.name }}
+          if-no-files-found: error
+
+      - name: Attach it to this build's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "build-${{ github.run_number }}" "${{ steps.attaky-meshdeck.outputs.name }}" --clobber
+
   # The Watch is the HUD for the phone, so it rides on the same release as the APK. The bin is
   # the merged image (bootloader, partition table and app) written to offset 0x0.
   watch:
@@ -573,7 +706,7 @@ jobs:
   # named in it here, from the assets that are actually on the release - a run whose desk build
   # failed says nothing about a file that is not there.
   desk-notes:
-    needs: [ apk, desk-windows, desk-linux, cyd, attaky, watch ]
+    needs: [ apk, desk-windows, desk-linux, cyd, attaky, attaky-pager, attaky-meshdeck, watch ]
     if: always() && needs.apk.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -585,10 +718,12 @@ jobs:
           ALL=$(gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json assets --jq '.assets[].name')
           DESK=$(printf '%s\n' "$ALL" | grep -i 'desktop' || true)
           CYD=$(printf '%s\n' "$ALL" | grep -i 'cyd' || true)
-          ATTAKY=$(printf '%s\n' "$ALL" | grep -i 'attaky' || true)
+          PAGER=$(printf '%s\n' "$ALL" | grep -i 'attaky-pager' || true)
+          MESHDECK=$(printf '%s\n' "$ALL" | grep -i 'attaky-meshdeck' || true)
+          ATTAKY=$(printf '%s\n' "$ALL" | grep -i 'attaky' | grep -iv 'attaky-pager' | grep -iv 'attaky-meshdeck' || true)
           WATCH=$(printf '%s\n' "$ALL" | grep -i 'watch' || true)
-          if [ -z "$DESK" ] && [ -z "$CYD" ] && [ -z "$ATTAKY" ] && [ -z "$WATCH" ]; then
-            echo "no desk, CYD, Attaky or Watch asset on $TAG - nothing to add"
+          if [ -z "$DESK" ] && [ -z "$CYD" ] && [ -z "$ATTAKY" ] && [ -z "$PAGER" ] && [ -z "$MESHDECK" ] && [ -z "$WATCH" ]; then
+            echo "no desk, CYD, Attaky, Attaky Pager, Attaky Mesh Deck or Watch asset on $TAG - nothing to add"
             exit 0
           fi
           BODY=$(gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json body --jq .body)
@@ -618,6 +753,28 @@ jobs:
           **Attaky firmware** - Attaky Cyber Deck Plus field firmware: one app-only bin
           for the Attaky launcher. Copy it to the microSD card and install it from the
           launcher. See \`firmware/AttakyField/README.md\` for the hardware and controls.
+
+          $LIST"
+          fi
+          if [ -n "$PAGER" ]; then
+            LIST=$(printf '%s\n' "$PAGER" | sed 's/^/- `/; s/$/`/')
+            ADD="$ADD
+
+          **Attaky Pager firmware** - Attaky Mesh Deck Pager 1W 6X field firmware: one
+          app-only bin for the Attaky launcher. Copy it to the microSD card and install
+          it from the launcher. See \`firmware/AttakyPagerField/README.md\` for the
+          hardware and controls.
+
+          $LIST"
+          fi
+          if [ -n "$MESHDECK" ]; then
+            LIST=$(printf '%s\n' "$MESHDECK" | sed 's/^/- `/; s/$/`/')
+            ADD="$ADD
+
+          **Attaky Mesh Deck firmware** - Attaky Mesh Deck Junior field firmware: one
+          app-only bin for the Attaky launcher, with Gamepad support. Copy it to the
+          microSD card and install it from the launcher. See
+          \`firmware/AttakyMeshDeckField/README.md\` for the hardware and controls.
 
           $LIST"
           fi

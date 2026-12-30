@@ -31,6 +31,8 @@ firmware/build/
 .tools/fw/
 firmware/SignalSensor/build/
 firmware/AttakyField/.pio/
+firmware/AttakyPagerField/.pio/
+firmware/AttakyMeshDeckField/.pio/
 firmware/CydField/.pio/
 
 # local build and selftest output

@@ -47,6 +47,7 @@ scale** by how strong the best signal was at each fix.
 - [Freenove CYD 2.8 field firmware](#freenove-cyd-28-field-firmware)
 - [Attaky Cyber Deck Plus field firmware](#attaky-cyber-deck-plus-field-firmware)
 - [Attaky Mesh Deck Pager 1W 6X field firmware](#attaky-mesh-deck-pager-1w-6x-field-firmware)
+- [Attaky Mesh Deck Junior field firmware](#attaky-mesh-deck-junior-field-firmware)
 - [Installing and updating without a cable or an SD card](#installing-and-updating-without-a-cable-or-an-sd-card)
 - [F-Droid](#f-droid)
 - [WiGLE](#wigle)
@@ -805,6 +806,42 @@ pio run -e attaky_mesh_pager_1w_6x
 ```
 
 Full controls, hardware and console notes: [`firmware/AttakyPagerField/README.md`](firmware/AttakyPagerField/README.md).
+
+## Attaky Mesh Deck Junior field firmware
+
+**Signal IntelGo Field — the same field lab for the Attaky Mesh Deck Junior**
+
+Signal IntelGo Field also runs on the Attaky Mesh Deck Junior (the Attaky Mesh Deck build):
+Core: ESP32 1.0 with Expand: LoRa / GPS 1.0 (Lora Junior, Ra-01SH SX1262 and ATGM336H
+GNSS), Power: Standard Cell 1.0 or 1.1 and Keyboard (Bottom) 1.0. It has the same field
+tools, two games and rounded look as the Cyber Deck Plus build, plus receive-only LoRa RF
+tools on the Ra-01SH.
+
+- **Gamepad added:** a Control: Gamepad (Bottom) 1.0 can chain on the bottom FPC cable
+  beside the keyboard. The firmware reads both TCA9555 expanders (left `0x22`, right
+  `0x26`): D-pad moves, A confirms, X or FN_R1 is the context action, B or FN_R2 goes
+  back, Y toggles the scan, and L1/L2/FN_L1 and R1/R2/FN_L2 page lists and menus. Touch
+  and the Core buttons work as before, and the keyboard stays ignored.
+- **GNSS:** the Expand has an ATGM336H receiver (GPS + BeiDou) on UART1 at 9600 bps
+  (RX 17, TX 18). The fix shows on `gps`, in `status` and on the status page.
+- **LoRa RF tools:** Tools row **LORA TOOLS** opens receive-only Ra-01SH (SX1262) tools:
+  **SPECTRUM**, **ACTIVITY**, **CAPTURE** and **METER** from 850 to 930 MHz. The radio
+  never transmits. Its pins are NSS 8, reset 9, BUSY 16, DIO1 21 on shared FSPI SCK 5,
+  MISO 7, MOSI 6; it is held in reset until a tool page opens.
+- **No microSD, buzzer or vibration motor:** Expand LoRa / GPS 1.0 has none of them. Save
+  CSV reports `no SD card`, BLE Phantom runs its built-in demo script, SDR LISTEN shows
+  `NO SOUND`, and alerts use the screen and RGB LED.
+- **One launcher bin:** the build produces an app-only `firmware.bin` starting with the ESP32
+  app magic `0xE9`. Install it from the Attaky launcher at `0x10000`.
+
+Build with PlatformIO:
+
+```sh
+cd firmware/AttakyMeshDeckField
+pio run -e attaky_mesh_deck_junior
+```
+
+Full controls, hardware and console notes: [`firmware/AttakyMeshDeckField/README.md`](firmware/AttakyMeshDeckField/README.md).
 
 ## Installing and updating without a cable or an SD card
 
