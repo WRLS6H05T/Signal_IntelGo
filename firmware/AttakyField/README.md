@@ -260,14 +260,20 @@ Visualizer controls:
 - **HOLD/RUN:** press Core **SELECT/ENTER** (P02), Gamepad A, or **Y/POWER** to
   pause or resume the waterfall.
 - **MAIN UI:** returns to Signal IntelGo and restores scanning and BLE.
+  In Decoder, use **DEVICES** then **MAIN**, or Core/Gamepad **B/R1**.
 
 Decoder:
 
-- **Toggle:** footer **VISUAL** returns to the Visualizer. Footer **OOK 250**,
-  **FSK 250**, **FSK 2M** or **FSK 4M** cycles the decoder profile; footer
-  **LISTEN** turns audio on and **STOP** turns it off. Core/Gamepad left/right
-  also cycles the profile. Up/down and swipes tune 1 MHz; tap tuning is
-  Visualizer only.
+- **Footer buttons:** in Decoder the footer has **DEVICES**, **VISUAL**, the
+  profile (**OOK 250**, **FSK 250**, **FSK 2M** or **FSK 4M**) and **LISTEN** /
+  **STOP**. Visualizer keeps its 3 buttons: **MAIN**, **DECODER** and zoom.
+  Core/Gamepad left/right also cycles the profile. Up/down and swipes tune
+  1 MHz; tap tuning is Visualizer only.
+- **Devices list:** footer **DEVICES** opens the list of decoded devices, like
+  the ESPsoup finds list. Each row shows the BLE name or Remote ID message,
+  the 6-byte address, hit count, frequency and profile. Up/down scrolls, and
+  **BACK** returns to Decoder. **MAIN** returns to Signal IntelGo. The list
+  holds the newest 6 BLE devices until the ESP-SDR tool is closed.
 - **Profiles:**
 
   | Profile | Sample rate | Capture | Use |

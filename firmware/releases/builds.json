@@ -1,9 +1,9 @@
 [
   {
-    "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.6.4-merged.bin",
+    "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.6.5-merged.bin",
     "device": "Attaky CyberDeck Plus (merged)",
     "offset": "0x0",
-    "size": 2333200
+    "size": 2335552
   },
   {
     "name": "SignalIntelGo-Attaky-MeshDeck-Junior-1.6.0-merged.bin",

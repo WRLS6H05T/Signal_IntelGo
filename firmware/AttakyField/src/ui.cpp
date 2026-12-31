@@ -519,17 +519,24 @@ FooterButton footerSpec(const UiView& v, int slot) {
     }
 
     if (v.screen == UI_SDR) {
-        // One bottom row: MAIN, the Visualizer/Decoder toggle, then the zoom
-        // label in Visualizer or the demodulator and LISTEN in Decoder.
+        // Visualizer keeps 3 buttons: MAIN, DECODER, zoom. Decoder has a
+        // DEVICES list button, VISUAL, profile and LISTEN. The device list
+        // itself has BACK and MAIN.
         static const char* const kZoomLabels[SDR_ZOOM_COUNT] = {"Z 16M", "Z 8M", "Z 4M", "Z 2M"};
         int zoom = v.sdrZoom;
         if (zoom < 0 || zoom >= SDR_ZOOM_COUNT) zoom = 0;
-        if (slot == 0) return FooterButton("MAIN", BTN_PRIMARY);
-        if (slot == 1) return FooterButton(v.sdrDecoder ? "VISUAL" : "DECODER", BTN_NORMAL);
+        if (v.sdrDevList) {
+            if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
+            return FooterButton("MAIN", BTN_NORMAL);
+        }
         if (v.sdrDecoder) {
+            if (slot == 0) return FooterButton("DEVICES", BTN_PRIMARY);
+            if (slot == 1) return FooterButton("VISUAL", BTN_NORMAL);
             if (slot == 2) return FooterButton(decoder::profileShort(v.sdrProfile), BTN_NORMAL);
             return FooterButton(v.sdrListen ? "STOP" : "LISTEN", BTN_NORMAL);
         }
+        if (slot == 0) return FooterButton("MAIN", BTN_PRIMARY);
+        if (slot == 1) return FooterButton("DECODER", BTN_NORMAL);
         return FooterButton(kZoomLabels[zoom], BTN_NORMAL);
     }
 
@@ -1537,6 +1544,7 @@ char g_decNew[DEC_LINES][DEC_COLS];
 uint16_t g_decNewCols[DEC_LINES];
 bool g_decValid = false;
 bool g_sdrLastDecoder = false;
+bool g_sdrDevListShown = false;
 int g_decMaxLines = 0;
 
 // ESP-WebSDR waterfall palette (app.js), weakest to strongest. Build the
@@ -3178,10 +3186,81 @@ void drawSdr(const UiView& v) {
     }
 }
 
+bool g_sdrDevShown = false;
+uint32_t g_sdrDevHash = 0;
+
+void drawSdrDevices(const UiView& v) {
+    const int top = 38;
+    int rows = (footY() - top - 2) / 24;
+    if (rows < 1) rows = 1;
+    uint32_t h = HASH_SEED;
+    hashU32(h, (uint32_t)v.sdrDevCount);
+    hashU32(h, (uint32_t)v.toolTop);
+    for (int i = 0; i < v.sdrDevCount && i < SDR_MAX_DEVICES; i++) {
+        hashStr(h, v.sdrDevInfo[i]);
+        hashBytes(h, v.sdrDevAddr[i], 6);
+        hashU32(h, v.sdrDevHits[i]);
+        hashU32(h, ((uint32_t)v.sdrDevMhz[i] << 8) | v.sdrDevProfile[i]);
+    }
+    if (g_sdrDevShown && h == g_sdrDevHash) return;
+    g_sdrDevShown = true;
+    g_sdrDevHash = h;
+
+    tft.fillRect(0, 0, screenW(), footY(), BG);
+    drawBezelPanel(0, 0, screenW(), footY(), PANEL_R, PANEL_R, PANEL, EDGE);
+    char buf[64];
+    text(2, 12, 6, FG, PANEL, "ESP-SDR DEVICES");
+    snprintf(buf, sizeof buf, "%u FOUND", (unsigned)v.sdrDevCount);
+    textRight(1, screenW() - 12, 10, GREEN, PANEL, buf);
+    text(1, 12, 24, DIM, PANEL, "BLE adverts, names and Drone Remote ID");
+    int maxTop = v.sdrDevCount > rows ? v.sdrDevCount - rows : 0;
+    int first = v.toolTop;
+    if (first > maxTop) first = maxTop;
+    if (first < 0) first = 0;
+    if (v.sdrDevCount == 0) {
+        text(1, 12, top + 8, DIM, PANEL, "NO BLE DEVICES YET");
+        text(1, 12, top + 24, DIM, PANEL, "USE FSK 2M ON BLE CHANNEL 37/38/39");
+        text(1, 12, top + 40, DIM, PANEL, "REMOTE ID AND BLE NAMES APPEAR HERE");
+        return;
+    }
+    int y = top;
+    for (int r = 0; r < rows; r++) {
+        const int idx = first + r;
+        if (idx >= v.sdrDevCount || idx >= SDR_MAX_DEVICES) break;
+        char title[30];
+        copyClip(title, sizeof title, v.sdrDevInfo[idx], sizeof title - 1);
+        if (title[0] == '\0') snprintf(title, sizeof title, "BLE DEVICE");
+        text(1, 12, y, FG, PANEL, title);
+        const uint8_t* const a = v.sdrDevAddr[idx];
+        snprintf(buf, sizeof buf, "%02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2],
+                 a[3], a[4], a[5]);
+        char detail[64];
+        snprintf(detail, sizeof detail, "%s  x%u  %u MHz  %s", buf,
+                 (unsigned)v.sdrDevHits[idx], (unsigned)v.sdrDevMhz[idx],
+                 decoder::profileShort(v.sdrDevProfile[idx]));
+        text(1, 12, y + 11, DIM, PANEL, detail);
+        if (r + 1 < rows && idx + 1 < v.sdrDevCount) {
+            tft.fillRect(12, y + 22, screenW() - 24, 1, EDGE);
+        }
+        y += 24;
+    }
+}
+
 void renderSdr(const UiView& v) {
     int mhz = v.sdrFreqMhz;
     if (mhz < SDR_FREQ_MIN) mhz = SDR_FREQ_MIN;
     if (mhz > SDR_FREQ_MAX) mhz = SDR_FREQ_MAX;
+    if (v.sdrDevList != g_sdrDevListShown) {
+        g_sdrDevListShown = v.sdrDevList;
+        g_sdrChromeValid = false;
+        g_decValid = false;
+        g_sdrDevHash = 0;
+        g_sdrDevShown = false;
+    }
+    if (v.sdrDevList) {
+        drawSdrDevices(v);
+        return;
+    }
     if (v.sdrDecoder) {
         // The radio task on core 0 captures and demodulates; the UI only
         // draws the snapshot and redraws changed lines.
@@ -6399,7 +6478,7 @@ void render(const UiView& v) {
     }
     int fc = 2;
     if (v.screen == UI_HUNT) fc = 3;
-    if (v.screen == UI_SDR) fc = v.sdrDecoder ? 4 : 3;
+    if (v.screen == UI_SDR) fc = v.sdrDevList ? 2 : (v.sdrDecoder ? 4 : 3);
     if (fullGame) fc = 0;
     g_footCount = fc;
 

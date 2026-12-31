@@ -47,6 +47,7 @@ extern int g_footCount;
 inline int screenW() { return g_portrait ? 240 : 320; }
 inline int screenH() { return g_portrait ? 320 : 240; }
 
+constexpr int SDR_MAX_DEVICES = 6;
 constexpr int SDR_FREQ_MIN = 2300;
 constexpr int SDR_FREQ_MAX = 2600;
 constexpr int SDR_FREQ_DEFAULT = 2437;
@@ -532,6 +533,7 @@ struct UiView {
     uint16_t sdrFreqMhz = ui::SDR_FREQ_DEFAULT;  // whole MHz, 2300..2600
     uint8_t sdrZoom = 0;   // 0=16 MHz, 1=8 MHz, 2=4 MHz, 3=2 MHz
     bool sdrDecoder = false;  // false = visualizer, true = decoder
+    bool sdrDevList = false;  // decoder: device list overlay
     uint8_t sdrProfile = 0;  // decoder: 0 OOK 250k, 1 FSK 250k, 2 FSK 2M, 3 FSK 4M
     bool sdrHold = false;  // pause waterfall capture
     bool sdrListen = false;  // audio to the NS4168 speaker
@@ -548,6 +550,13 @@ struct UiView {
     uint8_t sdrPktData[2][32] = {{0}, {0}};  // first 32 bytes of each
     uint32_t sdrBits = 0;  // last 32 demodulated bits
     uint8_t sdrCollect = 0;  // bytes collected in the open packet
+    // Decoder device list (BLE advertisements and Remote ID).
+    uint8_t sdrDevCount = 0;
+    char sdrDevInfo[ui::SDR_MAX_DEVICES][44] = {};
+    uint8_t sdrDevAddr[ui::SDR_MAX_DEVICES][6] = {};
+    uint16_t sdrDevHits[ui::SDR_MAX_DEVICES] = {};
+    uint16_t sdrDevMhz[ui::SDR_MAX_DEVICES] = {};
+    uint8_t sdrDevProfile[ui::SDR_MAX_DEVICES] = {};
     char notice[48] = {0};
     uint8_t enumType = 0;
     uint8_t enumMac[6] = {0};

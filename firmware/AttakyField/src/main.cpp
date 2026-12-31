@@ -75,6 +75,63 @@ volatile bool g_decoderResetReq = false;
 float g_decI[sdr::DECODER_MAX_SAMPLES];
 float g_decQ[sdr::DECODER_MAX_SAMPLES];
 
+struct SdrDevEntry {
+    char info[44];
+    uint8_t addr[6];
+    uint16_t hits;
+    uint16_t mhz;
+    uint8_t profile;
+};
+SdrDevEntry g_sdrDevs[ui::SDR_MAX_DEVICES] = {};
+int g_sdrDevCount = 0;
+
+void clearSdrDevices() {
+    g_sdrDevCount = 0;
+    memset(g_sdrDevs, 0, sizeof g_sdrDevs);
+    g_view.sdrDevCount = 0;
+    memset(g_view.sdrDevInfo, 0, sizeof g_view.sdrDevInfo);
+    memset(g_view.sdrDevAddr, 0, sizeof g_view.sdrDevAddr);
+    memset(g_view.sdrDevHits, 0, sizeof g_view.sdrDevHits);
+    memset(g_view.sdrDevMhz, 0, sizeof g_view.sdrDevMhz);
+    memset(g_view.sdrDevProfile, 0, sizeof g_view.sdrDevProfile);
+}
+
+void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
+    if (p.kind != decoder::PKT_BLE || p.len < 8) return;
+    uint8_t addr[6];
+    for (int i = 0; i < 6; i++) addr[i] = p.data[7 - i];
+    int found = -1;
+    for (int i = 0; i < g_sdrDevCount; i++) {
+        if (memcmp(g_sdrDevs[i].addr, addr, 6) == 0) {
+            found = i;
+            break;
+        }
+    }
+    SdrDevEntry e = {};
+    if (found >= 0) e = g_sdrDevs[found];
+    memcpy(e.addr, addr, 6);
+    if (p.info[0] != '\0' &&
+        (e.info[0] == '\0' || strcmp(e.info, "BLE ADV") == 0 ||
+         strlen(p.info) > strlen(e.info))) {
+        strncpy(e.info, p.info, sizeof e.info - 1);
+        e.info[sizeof e.info - 1] = '\0';
+    }
+    if (e.info[0] == '\0') strncpy(e.info, "BLE ADV", sizeof e.info - 1);
+    e.hits = (uint16_t)(e.hits + 1u);
+    e.mhz = (uint16_t)mhz;
+    e.profile = profile;
+    int count = g_sdrDevCount;
+    if (found < 0) {
+        if (count < ui::SDR_MAX_DEVICES) count++;
+    } else if (found == 0) {
+        g_sdrDevs[0] = e;
+        return;
+    }
+    for (int i = count - 1; i > 0; i--) g_sdrDevs[i] = g_sdrDevs[i - 1];
+    g_sdrDevs[0] = e;
+    g_sdrDevCount = count;
+}
+
 // One lock guards the shared radio table and UI state. The UI task (core 1)
 // and the radio task (core 0) never read or change the table at the same time.
 SemaphoreHandle_t g_stateLock = nullptr;
@@ -455,8 +512,10 @@ void serviceSdr() {
         g_view.sdrListen = false;
         g_view.sdrAudioBad = false;
         g_view.sdrDecoder = false;
+        g_view.sdrDevList = false;
         g_view.sdrProfile = 0;
         clearSdrDecoderView();
+        clearSdrDevices();
         g_decoderResetReq = true;
         hw::led(4);
     } else {
@@ -579,8 +638,10 @@ void leaveSdrUi() {
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
     g_view.sdrDecoder = false;
+    g_view.sdrDevList = false;
     g_view.sdrProfile = 0;
     clearSdrDecoderView();
+    clearSdrDevices();
     g_decoderResetReq = true;
     g_lastSweep = millis();
     hw::led(1);
@@ -595,9 +656,11 @@ void enterSdrTool() {
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
     g_view.sdrDecoder = false;
+    g_view.sdrDevList = false;
     g_view.sdrProfile = 0;
     g_view.sdrHold = false;
     clearSdrDecoderView();
+    clearSdrDevices();
     g_decoderResetReq = true;
     hw::led(4);
     openToolScreen(UI_SDR);
@@ -644,6 +707,7 @@ void clearSdrDecoderView() {
 
 void toggleSdrMode() {
     g_view.sdrDecoder = !g_view.sdrDecoder;
+    g_view.sdrDevList = false;
     if (!g_view.sdrDecoder && g_view.sdrListen) toggleSdrListen();
     g_view.sdrHold = false;
     g_view.sdrAudioBad = false;
@@ -981,15 +1045,38 @@ void tapFooter(int slot) {
     }
 
     if (g_view.screen == UI_SDR) {
+        if (g_view.sdrDevList) {
+            if (slot == 0) {
+                g_view.sdrDevList = false;
+                g_dirty = true;
+            } else {
+                g_view.sdrDevList = false;
+                g_view.screen = UI_LIST;
+                leaveSdrUi();
+                refreshFilter();
+            }
+            return;
+        }
+        if (g_view.sdrDecoder) {
+            if (slot == 0) {
+                g_view.sdrDevList = true;
+                g_view.toolTop = 0;
+                g_dirty = true;
+            } else if (slot == 1) {
+                toggleSdrMode();
+            } else if (slot == 2) {
+                cycleSdrProfile();
+            } else if (slot == 3) {
+                toggleSdrListen();
+            }
+            return;
+        }
         if (slot == 0) {
             g_view.screen = UI_LIST;
             leaveSdrUi();
             refreshFilter();
         } else if (slot == 1) {
             toggleSdrMode();
-        } else if (g_view.sdrDecoder) {
-            if (slot == 2) cycleSdrProfile();
-            else if (slot == 3) toggleSdrListen();
         } else {
             cycleSdrZoom();
         }
@@ -1152,6 +1239,11 @@ void activateTool(int idx) {
 }
 
 void pressBack() {
+    if (g_view.screen == UI_SDR && g_view.sdrDevList) {
+        g_view.sdrDevList = false;
+        g_dirty = true;
+        return;
+    }
     switch (g_view.screen) {
         case UI_LIST:
             enterSettings();
@@ -1259,7 +1351,7 @@ void handleButtons() {
             clampToolTop();
             g_dirty = true;
         } else if (g_view.screen == UI_SDR) {
-            toggleSdrHold();
+            if (!g_view.sdrDevList) toggleSdrHold();
         } else {
             toggleScan();
         }
@@ -1409,6 +1501,22 @@ void handleButtons() {
             }
             break;
         case UI_SDR:
+            // Device list: up/down scrolls, OK/ACT returns to Decoder.
+            if (g_view.sdrDevList) {
+                const int rows = ui::visibleRows();
+                const int maxTop = g_view.sdrDevCount > rows ? g_view.sdrDevCount - rows : 0;
+                if (ok || act) {
+                    g_view.sdrDevList = false;
+                    g_dirty = true;
+                } else if (up && g_view.toolTop > 0) {
+                    g_view.toolTop--;
+                    g_dirty = true;
+                } else if (down && g_view.toolTop < maxTop) {
+                    g_view.toolTop++;
+                    g_dirty = true;
+                }
+                break;
+            }
             // SELECT toggles HOLD. Up/down tunes 1 MHz. In Visualizer,
             // left/right tunes; in Decoder, left/right cycles AM/OOK and
             // FM/FSK and the context key toggles LISTEN.
@@ -1551,6 +1659,14 @@ void handleTouch(const hw::Touch& t) {
         return;
     }
     if (t.swiped && g_view.screen == UI_SDR) {
+        if (g_view.sdrDevList) {
+            const int rows = ui::visibleRows();
+            const int maxTop = g_view.sdrDevCount > rows ? g_view.sdrDevCount - rows : 0;
+            if (t.dy <= -20 && g_view.toolTop < maxTop) g_view.toolTop++;
+            else if (t.dy >= 20 && g_view.toolTop > 0) g_view.toolTop--;
+            g_dirty = true;
+            return;
+        }
         // Swipe left/right tunes 1 MHz per swipe; zoom is only the footer button.
         const int adx = t.dx < 0 ? -t.dx : t.dx;
         const int ady = t.dy < 0 ? -t.dy : t.dy;
@@ -1874,7 +1990,10 @@ void serviceSdrDecoder() {
         const uint32_t rateBps = (uint32_t)(g_decoder.bitRate() + 0.5f);
         for (int i = (int)fresh - 1; i >= 0; i--) {
             const decoder::Packet* const pk = g_decoder.packet(i);
-            if (pk != nullptr) usbPrintDecoderPacket(*pk, rateBps);
+            if (pk != nullptr) {
+                recordSdrDevice(*pk, (uint32_t)g_view.sdrFreqMhz, g_view.sdrProfile);
+                usbPrintDecoderPacket(*pk, rateBps);
+            }
         }
         lastUsbEvents = newEvents;
     }
@@ -1904,6 +2023,23 @@ void serviceSdrDecoder() {
                 const int copy = p->len > 32 ? 32 : p->len;
                 memcpy(g_view.sdrPktData[i], p->data, (size_t)copy);
             }
+        }
+    }
+    g_view.sdrDevCount = (uint8_t)g_sdrDevCount;
+    for (int i = 0; i < ui::SDR_MAX_DEVICES; i++) {
+        if (i < g_sdrDevCount) {
+            strncpy(g_view.sdrDevInfo[i], g_sdrDevs[i].info, sizeof g_view.sdrDevInfo[i] - 1);
+            g_view.sdrDevInfo[i][sizeof g_view.sdrDevInfo[i] - 1] = '\0';
+            memcpy(g_view.sdrDevAddr[i], g_sdrDevs[i].addr, 6);
+            g_view.sdrDevHits[i] = g_sdrDevs[i].hits;
+            g_view.sdrDevMhz[i] = g_sdrDevs[i].mhz;
+            g_view.sdrDevProfile[i] = g_sdrDevs[i].profile;
+        } else {
+            g_view.sdrDevInfo[i][0] = '\0';
+            memset(g_view.sdrDevAddr[i], 0, 6);
+            g_view.sdrDevHits[i] = 0;
+            g_view.sdrDevMhz[i] = 0;
+            g_view.sdrDevProfile[i] = 0;
         }
     }
     unlockState();
