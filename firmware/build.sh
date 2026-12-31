@@ -83,7 +83,7 @@ done
 python - "$out" "$here" <<'PY'
 import hashlib, json, os, sys, datetime
 out, here = sys.argv[1], sys.argv[2]
-manifest = {"version": "1.5.5", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
+manifest = {"version": "1.5.6", "built": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "images": {}}
 for chip, name in (("c3", "esp32c3.bin"), ("c3-ble", "esp32c3-ble.bin"), ("c5", "esp32c5.bin"), ("c5-radio", "esp32c5-radio.bin")):
     path = os.path.join(out, name)
     if not os.path.exists(path):
