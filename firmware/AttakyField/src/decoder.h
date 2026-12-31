@@ -1,10 +1,17 @@
 // Lightweight 2.4 GHz decoder for the Cyber Deck Plus SDR page.
 //
-// Works on decimated 250 kS/s complex samples from sdr::captureDecoder().
-// AM/OOK uses an envelope threshold (fast/slow magnitude) and FM/FSK uses
-// the phase difference between samples. A simple edge-timed bit clock feeds
-// a sync-word packet slicer (0xAA 0xAA or 0x55 0x55) that stores packet bytes
-// for the on-screen hex and ASCII view.
+// Works on decimated complex I/Q samples from sdr::captureDecoder(). Each
+// profile selects the sample rate and demodulator:
+//   0  AM/OOK 250 kS/s  narrowband OOK/ASK sensors, remotes, oven bursts
+//   1  FM/FSK 250 kS/s  narrowband FSK remotes, telemetry, audio
+//   2  FM/FSK 2 MS/s    BLE 1M, nRF24 1M, 500 kbps-1 Mbps RC/telemetry
+//   3  FM/FSK 4 MS/s    nRF24 2M, 2 Mbps RC/telemetry
+//
+// A simple edge-timed bit clock feeds sync detection. Low-rate profiles look
+// for a 16-bit 0xAA 0xAA preamble (or 0x55 0x55). High-rate profiles look for
+// an 8-bit 0xAA/0x55 preamble and the BLE advertising access address
+// 0x8E89BED6. BLE advertising payloads are parsed for device names and
+// ASTM F3411 Drone Remote ID service data (UUID 0xFFFA, app code 0x0D).
 //
 // Pure math: no Arduino calls, so the radio task can run it on core 0 while
 // the UI task draws the result on core 1.
@@ -21,13 +28,28 @@ enum Demod : uint8_t {
     DEMOD_FSK = 1,  // FM / FSK: phase difference sign
 };
 
+enum PacketKind : uint8_t {
+    PKT_GENERIC = 0,
+    PKT_BLE = 1,
+};
+
+constexpr int PROFILE_COUNT = 4;
 constexpr int MAX_PACKETS = 4;
 constexpr int MAX_PACKET_BYTES = 64;
 
 struct Packet {
-    uint8_t len;
-    uint8_t data[MAX_PACKET_BYTES];
+    uint8_t len = 0;
+    uint8_t kind = PKT_GENERIC;
+    char info[44] = {0};  // e.g. "BLE MyBand" or "REMOTE ID Location"
+    uint8_t data[MAX_PACKET_BYTES] = {0};
 };
+
+/** Decoder profile properties. Out-of-range profiles fall back to profile 0. */
+uint32_t profileRate(uint8_t profile);
+uint8_t profileDemod(uint8_t profile);
+bool profileHighRate(uint8_t profile);
+const char* profileLabel(uint8_t profile);  // "FM/FSK 2MS/s"
+const char* profileShort(uint8_t profile);  // "FSK 2M"
 
 class Decoder {
   public:
@@ -36,22 +58,23 @@ class Decoder {
     /** Clears packets, bit clock and demodulator state. */
     void reset();
 
-    /** Selects the demodulator and resets. */
-    void setDemod(uint8_t demod);
+    /** Selects a profile (rate and demodulator) and resets. */
+    void setProfile(uint8_t profile);
 
     /**
-     * Feeds one decimated burst of standard I/Q samples at 250 kS/s.
+     * Feeds one decimated burst of standard I/Q samples at the profile rate.
      * New packets become available through packet().
      */
     void feed(const float* i, const float* q, int n, uint32_t nowMs);
 
+    uint8_t profile() const { return g_profile; }
     uint8_t demod() const { return g_demod; }
-    /** True while a packet is being collected after a sync word. */
+    /** True while a packet is being collected. */
     bool collecting() const { return g_collecting; }
     /** Complete bytes collected in the current packet. */
     int collectBytes() const { return g_bytePos; }
     /** Estimated bit rate in bits per second (0 until an edge is seen). */
-    float bitRate() const { return g_periodInit ? 250000.0f / g_bitPeriod : 0.0f; }
+    float bitRate() const { return g_periodInit ? g_sampleRate / g_bitPeriod : 0.0f; }
     /** Total packets saved since reset. */
     uint32_t packetEvents() const { return g_packetEvents; }
     /** Number of packets kept in the ring (up to MAX_PACKETS). */
@@ -64,12 +87,15 @@ class Decoder {
   private:
     void processSample(bool bit);
     void emitBit(bool bit);
-    void startCollect();
+    void startCollect(uint8_t kind);
     void finishCollect();
     void storePacket();
+    void fillBleInfo(Packet& p) const;
     void clampPeriod();
 
+    uint8_t g_profile = 0;
     uint8_t g_demod = DEMOD_OOK;
+    float g_sampleRate = 250000.0f;
 
     // Burst state.
     bool g_haveBurst = false;
@@ -92,9 +118,12 @@ class Decoder {
     float g_nextSample = 0.0f;
     int g_sinceEdge = 0;
 
-    // Sync matcher and packet assembly.
+    // Sync matchers and packet assembly.
     uint16_t g_syncReg = 0;
+    uint32_t g_lsbReg = 0;
     bool g_collecting = false;
+    uint8_t g_collectingKind = PKT_GENERIC;
+    uint8_t g_bleExpected = 0;
     uint8_t g_pktBuf[MAX_PACKET_BYTES] = {0};
     int g_bytePos = 0;
     uint8_t g_curByte = 0;
@@ -107,7 +136,5 @@ class Decoder {
     uint32_t g_packetEvents = 0;
     uint32_t g_lastBits = 0;
 };
-
-const char* demodLabel(uint8_t demod);
 
 }  // namespace decoder

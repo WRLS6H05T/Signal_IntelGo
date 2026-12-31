@@ -424,19 +424,24 @@ bool captureSpectrumInternal(uint32_t mhz, int8_t* out, int nBins) {
 }
 
 // Decoder capture: chain several 16 MS/s bursts and boxcar-decimate each to
-// 250 kS/s. Per-burst DC is removed and raw Q is negated (standard I/Q).
+// the requested profile rate. Per-burst DC is removed and raw Q is negated
+// (standard I/Q). One burst gives 16320/decim samples.
 bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSamples,
-                            int& outCount) {
+                            int& outCount, uint32_t decim, int maxBursts) {
     outCount = 0;
-    if (outI == nullptr || outQ == nullptr || maxSamples < sdr::DECODER_BURST_SAMPLES) {
+    if (outI == nullptr || outQ == nullptr || decim < 4u || decim > 128u ||
+        (decim % 4u) != 0u || maxBursts <= 0) {
         return false;
     }
+    const int perBurst = 16320 / (int)decim;
+    if (perBurst < 8) return false;
     if (!prepareRadio(mhz)) return false;
-    int bursts = maxSamples / sdr::DECODER_BURST_SAMPLES;
-    if (bursts > sdr::DECODER_BURSTS) bursts = sdr::DECODER_BURSTS;
+    int bursts = maxBursts;
+    if (bursts > maxSamples / perBurst) bursts = maxSamples / perBurst;
+    if (bursts <= 0) return false;
     int written = 0;
     for (int b = 0; b < bursts; b++) {
-        if (!captureRaw(sdr::DECODER_BURST_SAMPLES * sdr::DECODER_DECIM, false)) {
+        if (!captureRaw((uint32_t)(perBurst * (int)decim), false)) {
             if (b == 0) return false;
             break;
         }
@@ -444,11 +449,11 @@ bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSampl
         float* const dq = outQ + written;
         float sumI = 0.0f;
         float sumQ = 0.0f;
-        for (int g = 0; g < sdr::DECODER_BURST_SAMPLES; g++) {
+        for (int g = 0; g < perBurst; g++) {
             uint32_t ui = 0;
             uint32_t uq = 0;
-            const uint32_t base = (uint32_t)g * sdr::DECODER_DECIM;
-            for (uint32_t k = 0; k < sdr::DECODER_DECIM; k += 4) {
+            const uint32_t base = (uint32_t)g * decim;
+            for (uint32_t k = 0; k < decim; k += 4) {
                 const uint32_t w0 = g_bank[base + k];
                 const uint32_t w1 = g_bank[base + k + 1u];
                 const uint32_t w2 = g_bank[base + k + 2u];
@@ -462,13 +467,13 @@ bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSampl
             sumI += di[g];
             sumQ += dq[g];
         }
-        const float meanI = sumI / (float)sdr::DECODER_BURST_SAMPLES;
-        const float meanQ = sumQ / (float)sdr::DECODER_BURST_SAMPLES;
-        for (int g = 0; g < sdr::DECODER_BURST_SAMPLES; g++) {
+        const float meanI = sumI / (float)perBurst;
+        const float meanQ = sumQ / (float)perBurst;
+        for (int g = 0; g < perBurst; g++) {
             di[g] -= meanI;
             dq[g] = -(dq[g] - meanQ);
         }
-        written += sdr::DECODER_BURST_SAMPLES;
+        written += perBurst;
     }
     outCount = written;
     return written > 0;
@@ -726,8 +731,9 @@ bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins) {
     return captureSpectrumInternal(mhz, out, nBins);
 }
 
-bool captureDecoder(uint32_t mhz, float* outI, float* outQ, int maxSamples, int& outCount) {
-    return captureDecoderInternal(mhz, outI, outQ, maxSamples, outCount);
+bool captureDecoder(uint32_t mhz, float* outI, float* outQ, int maxSamples, int& outCount,
+                    uint32_t decim, int maxBursts) {
+    return captureDecoderInternal(mhz, outI, outQ, maxSamples, outCount, decim, maxBursts);
 }
 
 bool audioEnable(bool on) { return ::audioEnable(on); }

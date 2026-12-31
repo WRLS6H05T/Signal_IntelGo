@@ -16,6 +16,7 @@
 #include "oui.h"
 #include "phantom.h"
 #include "radio.h"
+#include "decoder.h"
 #include "sdr.h"
 #include "speaker.h"
 #include "storage.h"
@@ -526,7 +527,7 @@ FooterButton footerSpec(const UiView& v, int slot) {
         if (slot == 0) return FooterButton("MAIN", BTN_PRIMARY);
         if (slot == 1) return FooterButton(v.sdrDecoder ? "VISUAL" : "DECODER", BTN_NORMAL);
         if (v.sdrDecoder) {
-            if (slot == 2) return FooterButton(v.sdrDemod == 1 ? "FM/FSK" : "AM/OOK", BTN_NORMAL);
+            if (slot == 2) return FooterButton(decoder::profileShort(v.sdrProfile), BTN_NORMAL);
             return FooterButton(v.sdrListen ? "STOP" : "LISTEN", BTN_NORMAL);
         }
         return FooterButton(kZoomLabels[zoom], BTN_NORMAL);
@@ -2780,9 +2781,7 @@ void drawSdrDecoder(const UiView& v) {
     };
     char buf[DEC_COLS];
     const int cols = (w - 16) / 6;
-    snprintf(buf, sizeof buf, "DEMOD  %s  %u kS/s",
-             v.sdrDemod == 1 ? "FM/FSK" : "AM/OOK",
-             (unsigned)(sdr::DECODER_RATE / 1000u));
+    snprintf(buf, sizeof buf, "PROFILE  %s", decoder::profileLabel(v.sdrProfile));
     addLine(buf, kText);
     if (v.sdrBitRateX10 > 0) {
         snprintf(buf, sizeof buf, "BIT RATE  %u.%u kbps   PKTS %lu",
@@ -2798,7 +2797,9 @@ void drawSdrDecoder(const UiView& v) {
         snprintf(buf, sizeof buf, "SYNC  LOCKED  %u B", (unsigned)v.sdrCollect);
         addLine(buf, kGreen);
     } else {
-        addLine("SYNC  SEARCH 0xAA 0xAA", kAmber);
+        addLine(decoder::profileHighRate(v.sdrProfile) ? "SYNC SEARCH 0xAA / BLE AA"
+                                                       : "SYNC SEARCH 0xAA 0xAA",
+                kAmber);
     }
     {
         int p = 0;
@@ -2826,6 +2827,7 @@ void drawSdrDecoder(const UiView& v) {
             snprintf(buf, sizeof buf, "#%lu  %u bytes%s", num, (unsigned)total,
                      total > shown ? " (first 32)" : "");
             addLine(buf, kAmber);
+            if (v.sdrPktInfo[pi][0] != '\0') addLine(v.sdrPktInfo[pi], kGreen);
             // Hex bytes, wrapped to the screen width.
             char line[DEC_COLS];
             int len = 0;
@@ -2908,7 +2910,7 @@ void drawSdr(const UiView& v) {
                              g_sdrChrome.freq != (uint16_t)mhz ||
                              g_sdrChrome.zoom != (uint8_t)zoom ||
                              g_sdrChrome.decoder != (bool)v.sdrDecoder ||
-                             g_sdrChrome.demod != (uint8_t)v.sdrDemod ||
+                             g_sdrChrome.demod != (uint8_t)v.sdrProfile ||
                              g_sdrChrome.hold != (bool)v.sdrHold ||
                              g_sdrChrome.listen != (bool)v.sdrListen ||
                              g_sdrChrome.audioBad != (bool)v.sdrAudioBad ||
@@ -2940,7 +2942,7 @@ void drawSdr(const UiView& v) {
             if (fillW > 0) tft.fillRect(iconX + 2, iconY + 2, fillW, iconH - 4, battCol);
         }
         if (v.sdrDecoder) {
-            const char* const dm = v.sdrDemod == 1 ? "FSK" : "OOK";
+            const char* const dm = decoder::profileShort(v.sdrProfile);
             if (v.sdrListen && v.sdrAudioBad) {
                 text(1, hx0, iy + 20, RED, PANEL, "NO I2S");
             } else if (v.sdrListen && soundLvl == 0) {
@@ -3024,7 +3026,7 @@ void drawSdr(const UiView& v) {
         g_sdrChrome.zoom = (uint8_t)zoom;
         g_sdrChrome.soundLvl = soundLvl;
         g_sdrChrome.decoder = v.sdrDecoder;
-        g_sdrChrome.demod = v.sdrDemod;
+        g_sdrChrome.demod = v.sdrProfile;
         g_sdrChrome.hold = v.sdrHold;
         g_sdrChrome.listen = v.sdrListen;
         g_sdrChrome.audioBad = v.sdrAudioBad;

@@ -455,7 +455,7 @@ void serviceSdr() {
         g_view.sdrListen = false;
         g_view.sdrAudioBad = false;
         g_view.sdrDecoder = false;
-        g_view.sdrDemod = 0;
+        g_view.sdrProfile = 0;
         clearSdrDecoderView();
         g_decoderResetReq = true;
         hw::led(4);
@@ -579,7 +579,7 @@ void leaveSdrUi() {
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
     g_view.sdrDecoder = false;
-    g_view.sdrDemod = 0;
+    g_view.sdrProfile = 0;
     clearSdrDecoderView();
     g_decoderResetReq = true;
     g_lastSweep = millis();
@@ -595,7 +595,7 @@ void enterSdrTool() {
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
     g_view.sdrDecoder = false;
-    g_view.sdrDemod = 0;
+    g_view.sdrProfile = 0;
     g_view.sdrHold = false;
     clearSdrDecoderView();
     g_decoderResetReq = true;
@@ -634,6 +634,9 @@ void clearSdrDecoderView() {
     g_view.sdrPktCount = 0;
     g_view.sdrPktLen[0] = 0;
     g_view.sdrPktLen[1] = 0;
+    g_view.sdrPktKind[0] = 0;
+    g_view.sdrPktKind[1] = 0;
+    memset(g_view.sdrPktInfo, 0, sizeof g_view.sdrPktInfo);
     memset(g_view.sdrPktData, 0, sizeof g_view.sdrPktData);
     g_view.sdrBits = 0;
     g_view.sdrCollect = 0;
@@ -650,12 +653,12 @@ void toggleSdrMode() {
     g_dirty = true;
 }
 
-void cycleSdrDemod() {
+void cycleSdrProfile() {
     if (!g_view.sdrDecoder) return;
-    g_view.sdrDemod = (uint8_t)((g_view.sdrDemod + 1) & 1);
+    g_view.sdrProfile = (uint8_t)((g_view.sdrProfile + 1) % decoder::PROFILE_COUNT);
     clearSdrDecoderView();
     g_decoderResetReq = true;
-    if (g_view.sdrListen) sdr::audioSetMode(g_view.sdrDemod);
+    if (g_view.sdrListen) sdr::audioSetMode(decoder::profileDemod(g_view.sdrProfile));
     g_lastSdrRefresh = 0;
     g_dirty = true;
 }
@@ -669,7 +672,7 @@ void toggleSdrListen() {
     } else {
         // If sound was set to 0, turn it back on so listen is audible.
         if (ui::soundPct() == 0) ui::setSoundPct(70);
-        sdr::audioSetMode(g_view.sdrDemod);
+        sdr::audioSetMode(decoder::profileDemod(g_view.sdrProfile));
         if (sdr::audioEnable(true)) {
             g_view.sdrListen = true;
             g_view.sdrAudioBad = false;
@@ -985,7 +988,7 @@ void tapFooter(int slot) {
         } else if (slot == 1) {
             toggleSdrMode();
         } else if (g_view.sdrDecoder) {
-            if (slot == 2) cycleSdrDemod();
+            if (slot == 2) cycleSdrProfile();
             else if (slot == 3) toggleSdrListen();
         } else {
             cycleSdrZoom();
@@ -1413,10 +1416,10 @@ void handleButtons() {
             else if (up) setSdrFreqDelta(+1);
             else if (down) setSdrFreqDelta(-1);
             else if (left) {
-                if (g_view.sdrDecoder) cycleSdrDemod();
+                if (g_view.sdrDecoder) cycleSdrProfile();
                 else setSdrFreqDelta(-1);
             } else if (right) {
-                if (g_view.sdrDecoder) cycleSdrDemod();
+                if (g_view.sdrDecoder) cycleSdrProfile();
                 else setSdrFreqDelta(+1);
             } else if (act) {
                 if (g_view.sdrDecoder) toggleSdrListen();
@@ -1810,7 +1813,7 @@ void serviceSdrDecoder() {
     static uint32_t lastAudioMs = 0;
     if (g_decoderResetReq) {
         g_decoderResetReq = false;
-        g_decoder.setDemod(g_view.sdrDemod);
+        g_decoder.setProfile(g_view.sdrProfile);
         lastDecodeMs = 0;
         lastAudioMs = 0;
     }
@@ -1822,9 +1825,18 @@ void serviceSdrDecoder() {
     }
     if (now - lastDecodeMs < (g_view.sdrListen ? 250UL : 150UL)) return;
     lastDecodeMs = now;
+    uint32_t decim = 64;
+    int bursts = 8;
+    if (g_view.sdrProfile == 2) {
+        decim = 8;
+        bursts = 1;
+    } else if (g_view.sdrProfile == 3) {
+        decim = 4;
+        bursts = 1;
+    }
     int n = 0;
     const bool ok = sdr::captureDecoder((uint32_t)g_view.sdrFreqMhz, g_decI, g_decQ,
-                                        sdr::DECODER_MAX_SAMPLES, n);
+                                        sdr::DECODER_MAX_SAMPLES, n, decim, bursts);
     if (ok) g_decoder.feed(g_decI, g_decQ, n, now);
     lockState();
     g_view.sdrCaptureFail = ok ? 0 : 1;
@@ -1839,11 +1851,16 @@ void serviceSdrDecoder() {
     g_view.sdrPktCount = (uint8_t)count;
     for (int i = 0; i < 2; i++) {
         g_view.sdrPktLen[i] = 0;
+        g_view.sdrPktKind[i] = 0;
+        g_view.sdrPktInfo[i][0] = '\0';
         memset(g_view.sdrPktData[i], 0, sizeof g_view.sdrPktData[i]);
         if (i < count) {
             const decoder::Packet* const p = g_decoder.packet(i);
             if (p != nullptr) {
                 g_view.sdrPktLen[i] = p->len;
+                g_view.sdrPktKind[i] = p->kind;
+                strncpy(g_view.sdrPktInfo[i], p->info, sizeof g_view.sdrPktInfo[i] - 1);
+                g_view.sdrPktInfo[i][sizeof g_view.sdrPktInfo[i] - 1] = '\0';
                 const int copy = p->len > 32 ? 32 : p->len;
                 memcpy(g_view.sdrPktData[i], p->data, (size_t)copy);
             }

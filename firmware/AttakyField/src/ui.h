@@ -532,7 +532,7 @@ struct UiView {
     uint16_t sdrFreqMhz = ui::SDR_FREQ_DEFAULT;  // whole MHz, 2300..2600
     uint8_t sdrZoom = 0;   // 0=16 MHz, 1=8 MHz, 2=4 MHz, 3=2 MHz
     bool sdrDecoder = false;  // false = visualizer, true = decoder
-    uint8_t sdrDemod = 0;  // decoder: 0 = AM/OOK, 1 = FM/FSK
+    uint8_t sdrProfile = 0;  // decoder: 0 OOK 250k, 1 FSK 250k, 2 FSK 2M, 3 FSK 4M
     bool sdrHold = false;  // pause waterfall capture
     bool sdrListen = false;  // audio to the NS4168 speaker
     bool sdrAudioBad = false;  // I2S start failed
@@ -543,6 +543,8 @@ struct UiView {
     uint32_t sdrPkts = 0;  // packets since decoder reset
     uint8_t sdrPktCount = 0;  // stored packets shown (0..2)
     uint8_t sdrPktLen[2] = {0, 0};  // full packet length in bytes
+    uint8_t sdrPktKind[2] = {0, 0};  // 0 generic, 1 BLE
+    char sdrPktInfo[2][44] = {{0}, {0}};  // decoded label (BLE name / Remote ID)
     uint8_t sdrPktData[2][32] = {{0}, {0}};  // first 32 bytes of each
     uint32_t sdrBits = 0;  // last 32 demodulated bits
     uint8_t sdrCollect = 0;  // bytes collected in the open packet

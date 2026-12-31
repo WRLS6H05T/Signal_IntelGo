@@ -3,29 +3,53 @@
 #include "decoder.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace decoder {
 namespace {
 
-constexpr float SAMPLE_RATE = 250000.0f;
-constexpr float MIN_BIT_PERIOD = 4.0f;     // 62.5 kbps at 250 kS/s
-constexpr float MAX_BIT_PERIOD = 2000.0f;  // 125 bps at 250 kS/s
-constexpr float INIT_BIT_PERIOD = 16.0f;   // 15.6 kbps default
+struct ProfileDef {
+    const char* label;
+    const char* shortName;
+    uint8_t demod;
+    uint32_t rate;
+    bool highRate;
+};
 
-constexpr uint16_t SYNC_A = 0xAAAAu;  // 1010 1010 1010 1010 (0xAA 0xAA)
-constexpr uint16_t SYNC_B = 0x5555u;  // same preamble with inverted polarity
+const ProfileDef kProfiles[PROFILE_COUNT] = {
+    {"AM/OOK 250kS/s", "OOK 250", DEMOD_OOK, 250000u, false},
+    {"FM/FSK 250kS/s", "FSK 250", DEMOD_FSK, 250000u, false},
+    {"FM/FSK 2MS/s", "FSK 2M", DEMOD_FSK, 2000000u, true},
+    {"FM/FSK 4MS/s", "FSK 4M", DEMOD_FSK, 4000000u, true},
+};
+
+const ProfileDef& prof(uint8_t p) {
+    return kProfiles[p < PROFILE_COUNT ? p : 0];
+}
+
+constexpr uint32_t BLE_ACCESS_ADDRESS = 0x8E89BED6u;
+constexpr uint16_t SYNC_LOW_A = 0xAAAAu;  // 16-bit 0xAA 0xAA (250 kS/s)
+constexpr uint16_t SYNC_LOW_B = 0x5555u;  // same preamble, inverted polarity
+constexpr uint8_t SYNC_HIGH_A = 0xAAu;    // 8-bit 0xAA preamble (2/4 MS/s)
+constexpr uint8_t SYNC_HIGH_B = 0x55u;    // 8-bit 0x55 preamble
 constexpr int MIN_PACKET_BYTES = 2;
 constexpr float OOK_FAST_ALPHA = 0.5f;
 constexpr float OOK_SLOW_ALPHA = 0.002f;
 
 }  // namespace
 
-const char* demodLabel(uint8_t d) { return d == DEMOD_FSK ? "FM/FSK" : "AM/OOK"; }
+uint32_t profileRate(uint8_t profile) { return prof(profile).rate; }
+uint8_t profileDemod(uint8_t profile) { return prof(profile).demod; }
+bool profileHighRate(uint8_t profile) { return prof(profile).highRate; }
+const char* profileLabel(uint8_t profile) { return prof(profile).label; }
+const char* profileShort(uint8_t profile) { return prof(profile).shortName; }
 
 void Decoder::clampPeriod() {
-    if (g_bitPeriod < MIN_BIT_PERIOD) g_bitPeriod = MIN_BIT_PERIOD;
-    if (g_bitPeriod > MAX_BIT_PERIOD) g_bitPeriod = MAX_BIT_PERIOD;
+    const float minP = 2.0f;
+    const float maxP = g_sampleRate > 1000.0f ? g_sampleRate / 100.0f : 2000.0f;
+    if (g_bitPeriod < minP) g_bitPeriod = minP;
+    if (g_bitPeriod > maxP) g_bitPeriod = maxP;
 }
 
 void Decoder::reset() {
@@ -41,11 +65,14 @@ void Decoder::reset() {
     g_seenEdge = false;
     g_prevSym = false;
     g_periodInit = false;
-    g_bitPeriod = INIT_BIT_PERIOD;
+    g_bitPeriod = 16.0f;
     g_nextSample = 0.0f;
     g_sinceEdge = 0;
     g_syncReg = 0;
+    g_lsbReg = 0;
     g_collecting = false;
+    g_collectingKind = PKT_GENERIC;
+    g_bleExpected = 0;
     memset(g_pktBuf, 0, sizeof g_pktBuf);
     g_bytePos = 0;
     g_curByte = 0;
@@ -57,8 +84,11 @@ void Decoder::reset() {
     g_lastBits = 0;
 }
 
-void Decoder::setDemod(uint8_t demod) {
-    g_demod = (demod == DEMOD_FSK) ? DEMOD_FSK : DEMOD_OOK;
+void Decoder::setProfile(uint8_t profile) {
+    g_profile = profile < PROFILE_COUNT ? profile : 0;
+    const ProfileDef& pd = prof(g_profile);
+    g_demod = pd.demod;
+    g_sampleRate = (float)pd.rate;
     reset();
 }
 
@@ -69,19 +99,81 @@ const Packet* Decoder::packet(int newestIndex) const {
     return &g_packets[idx % MAX_PACKETS];
 }
 
-void Decoder::startCollect() {
+void Decoder::startCollect(uint8_t kind) {
     g_collecting = true;
+    g_collectingKind = kind;
     g_bytePos = 0;
     g_curByte = 0;
     g_bitFill = 0;
+    g_bleExpected = 0;
+}
+
+void Decoder::fillBleInfo(Packet& p) const {
+    strncpy(p.info, "BLE ADV", sizeof p.info - 1);
+    if (p.len < 2) return;
+    const uint8_t pduType = p.data[0] & 0x0Fu;
+    const uint8_t pduLen = p.data[1] & 0x3Fu;
+    int end = 2 + (int)pduLen;
+    if (end > (int)p.len) end = (int)p.len;
+    // Legacy advertising PDUs with AdvA carry 6 address bytes before AdvData.
+    const bool hasAdvA = (pduType == 0 || pduType == 1 || pduType == 2 ||
+                          pduType == 4 || pduType == 6);
+    int pos = hasAdvA ? 8 : 2;
+    bool hasName = false;
+    char name[24] = {0};
+    bool remoteId = false;
+    int ridMsg = -1;
+    while (pos + 2 <= end) {
+        const int alen = p.data[pos];
+        if (alen <= 0 || pos + 1 + alen > end) break;
+        const uint8_t atype = p.data[pos + 1];
+        const uint8_t* const ad = p.data + pos + 2;
+        const int dlen = alen - 1;
+        if ((atype == 0x08 || atype == 0x09) && dlen > 0) {
+            int n = 0;
+            for (int i = 0; i < dlen && n < 20; i++) {
+                const uint8_t c = ad[i];
+                if (c >= 32 && c <= 126) name[n++] = (char)c;
+                else name[n++] = '.';
+            }
+            name[n] = '\0';
+            hasName = true;
+        } else if (atype == 0x16 && dlen >= 4) {
+            const uint16_t uuid = (uint16_t)(ad[0] | ((uint16_t)ad[1] << 8));
+            if (uuid == 0xFFFAu) {
+                remoteId = true;
+                // Open Drone ID: [app 0x0D][counter][25-byte ODID message...]
+                if (ad[2] == 0x0Du && dlen >= 5) {
+                    ridMsg = (ad[4] >> 4) & 0x0F;
+                }
+            }
+        }
+        pos += 1 + alen;
+    }
+    char out[44];
+    if (remoteId) {
+        static const char* const kMsg[] = {"Basic ID", "Location", "Self ID",
+                                           "Auth", "System", "Operator ID"};
+        if (ridMsg >= 0 && ridMsg <= 5) snprintf(out, sizeof out, "REMOTE ID %s", kMsg[ridMsg]);
+        else if (ridMsg == 0x0F) snprintf(out, sizeof out, "REMOTE ID pack");
+        else snprintf(out, sizeof out, "REMOTE ID");
+    } else if (hasName && name[0] != '\0') {
+        snprintf(out, sizeof out, "BLE %s", name);
+    } else {
+        snprintf(out, sizeof out, "BLE ADV");
+    }
+    strncpy(p.info, out, sizeof p.info - 1);
+    p.info[sizeof p.info - 1] = '\0';
 }
 
 void Decoder::storePacket() {
     if (g_bytePos < MIN_PACKET_BYTES) return;
-    Packet& p = g_packets[g_pktHead];
-    memset(&p, 0, sizeof p);
+    Packet p;
     p.len = (uint8_t)g_bytePos;
+    p.kind = g_collectingKind;
     memcpy(p.data, g_pktBuf, (size_t)g_bytePos);
+    if (p.kind == PKT_BLE) fillBleInfo(p);
+    g_packets[g_pktHead] = p;
     g_pktHead = (g_pktHead + 1) % MAX_PACKETS;
     if (g_packetCount < MAX_PACKETS) g_packetCount++;
     g_packetEvents++;
@@ -93,12 +185,36 @@ void Decoder::finishCollect() {
     g_bytePos = 0;
     g_curByte = 0;
     g_bitFill = 0;
+    g_bleExpected = 0;
     g_syncReg = 0;
+    g_lsbReg = 0;
 }
 
 void Decoder::emitBit(bool bit) {
     g_lastBits = (g_lastBits << 1) | (bit ? 1u : 0u);
+    g_syncReg = (uint16_t)((g_syncReg << 1) | (bit ? 1u : 0u));
+    g_lsbReg = (g_lsbReg >> 1) | (bit ? 0x80000000u : 0u);
+
     if (g_collecting) {
+        if (g_collectingKind == PKT_BLE) {
+            // BLE sends each byte least-significant bit first.
+            g_curByte |= (uint8_t)((bit ? 1u : 0u) << g_bitFill);
+            if (++g_bitFill == 8) {
+                g_bitFill = 0;
+                if (g_bytePos < MAX_PACKET_BYTES) g_pktBuf[g_bytePos++] = g_curByte;
+                g_curByte = 0;
+                if (g_bytePos == 2) {
+                    const int total = 2 + (int)(g_pktBuf[1] & 0x3Fu) + 3;  // header + payload + CRC
+                    g_bleExpected = (uint8_t)(total > MAX_PACKET_BYTES ? MAX_PACKET_BYTES : total);
+                }
+                if (g_bytePos >= MAX_PACKET_BYTES ||
+                    (g_bleExpected != 0 && g_bytePos >= g_bleExpected)) {
+                    finishCollect();
+                }
+            }
+            return;
+        }
+        // Generic packets: bytes most-significant bit first.
         g_curByte = (uint8_t)((g_curByte << 1) | (bit ? 1u : 0u));
         if (++g_bitFill == 8) {
             g_bitFill = 0;
@@ -106,10 +222,23 @@ void Decoder::emitBit(bool bit) {
             g_curByte = 0;
             if (g_bytePos >= MAX_PACKET_BYTES) finishCollect();
         }
+        // A BLE packet can begin on a generic preamble match: switch when
+        // the 32-bit access address completes.
+        if (g_collecting && g_lsbReg == BLE_ACCESS_ADDRESS) startCollect(PKT_BLE);
         return;
     }
-    g_syncReg = (uint16_t)((g_syncReg << 1) | (bit ? 1u : 0u));
-    if (g_syncReg == SYNC_A || g_syncReg == SYNC_B) startCollect();
+
+    // Search for the BLE access address first; it is the most reliable frame.
+    if (g_lsbReg == BLE_ACCESS_ADDRESS) {
+        startCollect(PKT_BLE);
+        return;
+    }
+    if (prof(g_profile).highRate) {
+        const uint8_t b = (uint8_t)(g_syncReg & 0xFFu);
+        if (b == SYNC_HIGH_A || b == SYNC_HIGH_B) startCollect(PKT_GENERIC);
+    } else {
+        if (g_syncReg == SYNC_LOW_A || g_syncReg == SYNC_LOW_B) startCollect(PKT_GENERIC);
+    }
 }
 
 void Decoder::processSample(bool d) {
@@ -122,21 +251,20 @@ void Decoder::processSample(bool d) {
 
     if (d != g_prevSym) {
         const float interval = (float)(g_sinceEdge + 1);
-        if (g_seenEdge && interval >= MIN_BIT_PERIOD && interval <= MAX_BIT_PERIOD * 4.0f) {
+        const float minP = 2.0f;
+        const float maxP = g_sampleRate > 1000.0f ? g_sampleRate / 100.0f : 2000.0f;
+        if (g_seenEdge && interval >= minP && interval <= maxP * 4.0f) {
             if (!g_periodInit) {
                 g_bitPeriod = interval;
                 g_periodInit = true;
                 clampPeriod();
             } else if (interval < g_bitPeriod) {
-                // Shorter run: pull the estimate down toward one bit time.
                 g_bitPeriod = g_bitPeriod * 0.70f + interval * 0.30f;
                 clampPeriod();
             } else if (interval < g_bitPeriod * 1.35f) {
-                // Near one bit time: track small drift both ways.
                 g_bitPeriod = g_bitPeriod * 0.92f + interval * 0.08f;
                 clampPeriod();
             } else if (interval > g_bitPeriod * 1.6f && interval < g_bitPeriod * 2.6f) {
-                // Probably a two-bit run: pull gently toward half.
                 const float half = interval * 0.5f;
                 if (half < g_bitPeriod) {
                     g_bitPeriod = g_bitPeriod * 0.96f + half * 0.04f;
@@ -147,7 +275,6 @@ void Decoder::processSample(bool d) {
         g_prevSym = d;
         g_sinceEdge = 0;
         g_seenEdge = true;
-        // Re-align to the middle of the new bit and wait for the sample point.
         g_nextSample = g_bitPeriod * 0.5f;
         return;
     }
@@ -181,6 +308,7 @@ void Decoder::feed(const float* i, const float* q, int n, uint32_t nowMs) {
         g_sinceEdge = 0;
         g_ookInit = false;
         g_syncReg = 0;
+        g_lsbReg = 0;
     }
     g_lastFeedMs = nowMs;
     g_haveBurst = true;

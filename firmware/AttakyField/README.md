@@ -263,13 +263,23 @@ Visualizer controls:
 
 Decoder:
 
-- **Toggle:** footer **VISUAL** returns to the Visualizer. Footer **AM/OOK** or
-  **FM/FSK** cycles the demodulator; footer **LISTEN** turns audio on and
-  **STOP** turns it off. Core/Gamepad left/right also cycles the demodulator.
-  Up/down and swipes tune 1 MHz; tap tuning is Visualizer only.
-- **Decimation:** the radio task on core 0 captures eight back-to-back 16 MS/s
-  bursts and boxcar-decimates them 64:1 to 250 kS/s complex I/Q (about 8 ms of
-  signal per update). The UI task on core 1 draws the screen, so redraws do
+- **Toggle:** footer **VISUAL** returns to the Visualizer. Footer **OOK 250**,
+  **FSK 250**, **FSK 2M** or **FSK 4M** cycles the decoder profile; footer
+  **LISTEN** turns audio on and **STOP** turns it off. Core/Gamepad left/right
+  also cycles the profile. Up/down and swipes tune 1 MHz; tap tuning is
+  Visualizer only.
+- **Profiles:**
+
+  | Profile | Sample rate | Capture | Use |
+  |---|---|---|---|
+  | **OOK 250** | 250 kS/s | 8 bursts, ~8 ms | AM/OOK sensors, 2.4 GHz OOK remotes, microwave oven bursts |
+  | **FSK 250** | 250 kS/s | 8 bursts, ~8 ms | Narrowband FM/FSK remotes, telemetry, data links |
+  | **FSK 2M** | 2 MS/s | 1 burst, ~1 ms | BLE 1M advertising, nRF24 1 Mbps, 1 Mbps RC/telemetry |
+  | **FSK 4M** | 4 MS/s | 1 burst, ~1 ms | nRF24 2 Mbps, 2 Mbps RC/telemetry |
+
+- **Decimation:** the radio task on core 0 captures back-to-back 16 MS/s
+  bursts and boxcar-decimates them 64:1, 8:1 or 4:1 to 250 kS/s, 2 MS/s or
+  4 MS/s complex I/Q. The UI task on core 1 draws the screen, so redraws do
   not steal capture time.
 - **AM/OOK:** magnitude `sqrt(I*I + Q*Q)` with a fast envelope and a slow
   moving-average threshold extract 1s and 0s.
@@ -277,16 +287,38 @@ Decoder:
   `atan2(prevI*Q - prevQ*I, prevI*I + prevQ*Q)`, gives 1 for positive and 0 for
   negative.
 - **Bit clock and packets:** transitions set a simple bit clock whose period
-  estimate gives the shown bit rate. A sync-word matcher looks for `0xAA 0xAA`
-  (or its inverted polarity `0x55 0x55`), then stores up to 64 bytes per
-  packet. The screen shows the demodulator, estimated kbps, packet count, sync
-  state, the last 32 bits, and the newest two packets as hex and ASCII. A
-  packet ends after 24 bit periods without a transition, at 64 bytes, or at the
-  end of the capture frame.
-- **Limits:** the capture is snapshot data, not a continuous stream, so short
-  OOK/FSK bursts decode best. Packets longer than the capture window are cut at
-  the frame end. The first 32 bytes of each packet are shown; longer packets
-  are marked `(first 32)`.
+  estimate gives the shown bit rate. At 250 kS/s the sync word is 16-bit
+  `0xAA 0xAA` (or `0x55 0x55`). At 2/4 MS/s it is the 8-bit `0xAA`/`0x55`
+  preamble (nRF24, RC, generic GFSK), and the BLE advertising access address
+  `0x8E89BED6` is matched directly. Packets are stored up to 64 bytes and shown
+  as hex and ASCII. A packet ends after 24 bit periods without a transition, at
+  64 bytes, at the BLE length, or at the end of the capture frame.
+- **BLE advertising parser:** a matched BLE LEGACY ADV packet is decoded LSB
+  first. Its PDU length is checked, advertising data elements are parsed, and
+  the device name (AD types 0x08/0x09) or **REMOTE ID** service data is shown
+  above the raw hex. The screen label gives the BLE device name or the Remote
+  ID message type.
+- **Drone Remote ID (BLE):** Service Data AD type `0x16`, UUID `0xFFFA`, app
+  code `0x0D` (Open Drone ID / ASTM F3411) is recognized. The screen shows
+  `REMOTE ID Basic ID`, `Location`, `Self ID`, `System`, `Operator ID` or
+  `pack` from the 25-byte message header. Wi-Fi Beacon/NAN Remote ID frames
+  are not decoded here because this decoder does not demodulate Wi-Fi OFDM.
+- **Bands and limits:** the radio tunes 2300–2600 MHz only.
+  - **2.4 GHz ISM:** BLE advertising and BLE Remote ID work with **FSK 2M**;
+    nRF24 1 Mbps and 1 Mbps RC/telemetry with **FSK 2M**; nRF24 2 Mbps and
+    2 Mbps RC with **FSK 4M**; OOK remotes and microwave oven bursts with
+    **OOK 250**.
+  - **13 cm amateur (2.30–2.45 GHz):** narrowband AM/FM can be heard with
+    LISTEN on **OOK 250** or **FSK 250**; weak-signal digital modes need
+    external decoding of the raw ESP-SDR IQ stream.
+  - **2.5 GHz band:** the Visualizer shows energy spikes from nearby 2.5 GHz
+    cellular (Band 41/n41) and 2.45 GHz microwave ovens. Cellular LTE/5G and
+    Wi-Fi are wideband OFDM and encrypted or complex; this decoder does not
+    decode them. Zigbee O-QPSK is also not decoded by the simple FSK slicer.
+  - **Snapshot limit:** capture is snapshot data, not a continuous stream.
+    High-rate profiles capture one ~1 ms burst, so packets must fit inside
+    that window. The first 32 bytes of each packet are shown; longer packets
+    are marked `(first 32)`.
 - **Listen:** turns on best-effort AM envelope audio for **AM/OOK** and NFM
   discriminator audio for **FM/FSK** on the Media I/O NS4168 speaker amp over
   I2S at 32 kHz. The Attaky Core and Media I/O datasheets map NS4168 BCLK
