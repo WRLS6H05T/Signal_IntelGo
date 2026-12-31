@@ -1808,14 +1808,34 @@ void handleTouch(const hw::Touch& t) {
 // scan polling, honeypot, monitor/packet capture, BLE spam/phantom, the USB
 // console and the standalone sweep timer. The shared lock keeps the radio
 // table and UI state consistent with the UI task.
+void usbPrintDecoderPacket(const decoder::Packet& p, uint32_t rate) {
+    char hex[3 * decoder::MAX_PACKET_BYTES + 1];
+    char asc[decoder::MAX_PACKET_BYTES + 1];
+    int hp = 0;
+    int ap = 0;
+    for (int i = 0; i < p.len && i < decoder::MAX_PACKET_BYTES; i++) {
+        hp += snprintf(hex + hp, sizeof hex - (size_t)hp, "%02X", (unsigned)p.data[i]);
+        if (i + 1 < p.len) hex[hp++] = ' ';
+        const uint8_t c = p.data[i];
+        asc[ap++] = (c >= 32 && c < 127 && c != '"') ? (char)c : '.';
+    }
+    hex[hp] = '\0';
+    asc[ap] = '\0';
+    Serial.printf("ESP-SDR PKT %u %s rate=%lu len=%u kind=%u info=\"%s\" hex=%s ascii=\"%s\"\r\n",
+                  (unsigned)g_view.sdrFreqMhz, decoder::profileShort(g_view.sdrProfile),
+                  (unsigned long)rate, (unsigned)p.len, (unsigned)p.kind, p.info, hex, asc);
+}
+
 void serviceSdrDecoder() {
     static uint32_t lastDecodeMs = 0;
     static uint32_t lastAudioMs = 0;
+    static uint32_t lastUsbEvents = 0;
     if (g_decoderResetReq) {
         g_decoderResetReq = false;
         g_decoder.setProfile(g_view.sdrProfile);
         lastDecodeMs = 0;
         lastAudioMs = 0;
+        lastUsbEvents = 0;
     }
     if (!g_view.sdrDecoder || g_view.sdrHold) return;
     const uint32_t now = millis();
@@ -1838,6 +1858,17 @@ void serviceSdrDecoder() {
     const bool ok = sdr::captureDecoder((uint32_t)g_view.sdrFreqMhz, g_decI, g_decQ,
                                         sdr::DECODER_MAX_SAMPLES, n, decim, bursts);
     if (ok) g_decoder.feed(g_decI, g_decQ, n, now);
+    const uint32_t newEvents = g_decoder.packetEvents();
+    if (newEvents > lastUsbEvents) {
+        uint32_t fresh = newEvents - lastUsbEvents;
+        if (fresh > (uint32_t)decoder::MAX_PACKETS) fresh = (uint32_t)decoder::MAX_PACKETS;
+        const uint32_t rateBps = (uint32_t)(g_decoder.bitRate() + 0.5f);
+        for (int i = (int)fresh - 1; i >= 0; i--) {
+            const decoder::Packet* const pk = g_decoder.packet(i);
+            if (pk != nullptr) usbPrintDecoderPacket(*pk, rateBps);
+        }
+        lastUsbEvents = newEvents;
+    }
     lockState();
     g_view.sdrCaptureFail = ok ? 0 : 1;
     g_view.sdrLocked = g_decoder.collecting();

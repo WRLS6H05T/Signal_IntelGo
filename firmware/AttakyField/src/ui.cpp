@@ -179,7 +179,7 @@ struct ToolRow {
 constexpr int TOOL_COUNT = 19;
 constexpr int AUX_SORT_MAX = 48;
 const ToolRow kTools[TOOL_COUNT] = {
-    {"VISUALIZER", "2.4 GHz waterfall + decoder: AM/OOK, FM/FSK packets"},
+    {"ESP-SDR", "2.4 GHz waterfall + decoder; packets stream on USB"},
     {"HONEYPOT AP", "open bait SSID, portal, hits and clients"},
     {"CALCULATOR", "simple calculator: add, take, times and divide"},
     {"CHANNELS", "2.4 GHz frame rate, noise and BLE ads"},

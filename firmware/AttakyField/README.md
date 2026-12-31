@@ -293,6 +293,12 @@ Decoder:
   `0x8E89BED6` is matched directly. Packets are stored up to 64 bytes and shown
   as hex and ASCII. A packet ends after 24 bit periods without a transition, at
   64 bytes, at the BLE length, or at the end of the capture frame.
+- **USB output:** while Decoder is live on the **ESP-SDR** tool, each new packet is
+  sent on the USB serial port at 115200 as one line:
+  `ESP-SDR PKT <MHz> <profile> rate=<bps> len=<bytes> kind=<0|1> info="<label>" hex=<hex> ascii="<text>"`.
+  `kind=1` is a matched BLE packet. The USB ESP-SDR responder at 2 Mbaud is
+  still available at the same time: the Android app `SYNC` handshake stops the
+  local Decoder and streams raw IQ `DATA` frames over USB until `RELEASE`.
 - **BLE advertising parser:** a matched BLE LEGACY ADV packet is decoded LSB
   first. Its PDU length is checked, advertising data elements are parsed, and
   the device name (AD types 0x08/0x09) or **REMOTE ID** service data is shown
@@ -383,7 +389,7 @@ row 1, followed by the CYD tools:
 
 | Row | Tool | What it shows |
 |---|---|---|
-| 1 | VISUALIZER | Full-screen receive-only 2.4 GHz page with a **VISUALIZER / DECODER** toggle: waterfall with tap/step tuning, 16/8/4/2 MHz zoom and HOLD/RUN; Decoder with AM/OOK and FM/FSK demodulation, 250 kS/s decimation, 0xAA 0xAA sync-word packet slicing, hex/ASCII packet view and AM/NFM speaker listen |
+| 1 | ESP-SDR | Full-screen receive-only 2.4 GHz page with a **VISUALIZER / DECODER** toggle: waterfall with tap/step tuning, 16/8/4/2 MHz zoom and HOLD/RUN; Decoder with AM/OOK and FM/FSK demodulation, multi-rate profiles, BLE/Remote ID parsing, hex/ASCII packet view, AM/NFM speaker listen and USB packet lines |
 | 2 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count |
 | 3 | Probe watch | Clients that sent probe requests, by count and maker |
 | 4 | WPS survey | APs with WPS IE, locked/configured state, channel, maker |

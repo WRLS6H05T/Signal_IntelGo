@@ -1,5 +1,11 @@
 [
   {
+    "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.6.3-merged.bin",
+    "device": "Attaky CyberDeck Plus (merged)",
+    "offset": "0x0",
+    "size": 2332416
+  },
+  {
     "name": "SignalIntelGo-Attaky-MeshDeck-Junior-1.6.0-merged.bin",
     "device": "Attaky Mesh Deck Junior (merged)",
     "offset": "0x0",
@@ -10,12 +16,6 @@
     "device": "Attaky Mesh Deck Pager 1W 6X",
     "offset": "0x10000",
     "size": 2283056
-  },
-  {
-    "name": "SignalIntelGo-Attaky-CyberDeck-Plus-1.6.2-merged.bin",
-    "device": "Attaky CyberDeck Plus (merged)",
-    "offset": "0x0",
-    "size": 2332032
   },
   {
     "name": "SignalIntelGo-CYD-1.5.0.bin",

@@ -673,15 +673,17 @@ two games, and no accounts, ads or internet connection.
 
 ### 19 tools in one menu
 
-- **Visualizer / Decoder:** a receive-only 2.4 GHz page with two modes and a footer toggle.
+- **ESP-SDR:** a receive-only 2.4 GHz page with two modes and a footer toggle.
   **VISUALIZER** shows the spectrum and waterfall: tune from 2300 to 2600 MHz by tap or
   swipe, zoom to 16, 8, 4 or 2 MHz and hold the view, and use it to see 2.5 GHz cellular
   or microwave energy spikes. **DECODER** has four profiles: **OOK 250** and **FSK 250**
   for narrowband OOK/FSK remotes, sensors and data links, **FSK 2M** for BLE advertising,
   Drone Remote ID (BLE UUID `0xFFFA`), nRF24 1 Mbps and 1 Mbps RC, and **FSK 4M** for
   nRF24 2 Mbps and 2 Mbps RC. It shows packets as hex and ASCII, decodes BLE device
-  names and Remote ID message types, and can play AM/NFM audio on the speaker. Wi-Fi,
-  cellular LTE/5G and Zigbee OQPSK are not decoded by this decoder.
+  names and Remote ID message types, can play AM/NFM audio on the speaker, and sends
+  each decoded packet as an `ESP-SDR PKT` line over USB. The app can also use the
+  ESP-SDR USB protocol for raw IQ. Wi-Fi, cellular LTE/5G and Zigbee OQPSK are not
+  decoded by this decoder.
 - **Honeypot AP:** an open bait network with a local captive portal, a hit counter and a
   client list.
 - **Channels:** 2.4 GHz frame rate, noise and BLE advert count.
