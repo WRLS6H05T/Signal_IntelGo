@@ -50,6 +50,8 @@ uint8_t profileDemod(uint8_t profile);
 bool profileHighRate(uint8_t profile);
 const char* profileLabel(uint8_t profile);  // "FM/FSK 2MS/s"
 const char* profileShort(uint8_t profile);  // "FSK 2M"
+/** BLE channel index for an exact MHz tune, or -1 if not a BLE channel. */
+int bleChannelForMhz(uint32_t mhz);
 
 class Decoder {
   public:
@@ -65,7 +67,7 @@ class Decoder {
      * Feeds one decimated burst of standard I/Q samples at the profile rate.
      * New packets become available through packet().
      */
-    void feed(const float* i, const float* q, int n, uint32_t nowMs);
+    void feed(const int16_t* i, const int16_t* q, int n, uint32_t nowMs, int bleChannel = -1);
 
     uint8_t profile() const { return g_profile; }
     uint8_t demod() const { return g_demod; }
@@ -87,11 +89,15 @@ class Decoder {
   private:
     void processSample(bool bit);
     void emitBit(bool bit);
-    void startCollect(uint8_t kind);
+    void startCollect(uint8_t kind, bool invert = false);
     void finishCollect();
     void storePacket();
     void fillBleInfo(Packet& p) const;
     void clampPeriod();
+    void resetBleSampler();
+    void processBleSample(uint8_t phase, bool rawBit, uint8_t channel);
+    void finishBleStream(int idx, bool complete);
+    void storeBlePacket(const uint8_t* data, int len);
 
     uint8_t g_profile = 0;
     uint8_t g_demod = DEMOD_OOK;
@@ -123,6 +129,7 @@ class Decoder {
     uint32_t g_lsbReg = 0;
     bool g_collecting = false;
     uint8_t g_collectingKind = PKT_GENERIC;
+    bool g_bleInvert = false;
     uint8_t g_bleExpected = 0;
     uint8_t g_pktBuf[MAX_PACKET_BYTES] = {0};
     int g_bytePos = 0;
@@ -135,6 +142,20 @@ class Decoder {
     int g_packetCount = 0;
     uint32_t g_packetEvents = 0;
     uint32_t g_lastBits = 0;
+
+    // Parallel 1 Msym/s samplers for high-rate FSK profiles: 2 streams at
+    // 2 MS/s, 4 streams at 4 MS/s. Each stream searches for the BLE access
+    // address, then dewhitens and stores advertising packets.
+    static constexpr int BLE_STREAMS = 4;
+    uint32_t g_bleReg[BLE_STREAMS] = {};
+    bool g_bleActive[BLE_STREAMS] = {};
+    bool g_bleStreamInv[BLE_STREAMS] = {};
+    uint8_t g_bleWhite[BLE_STREAMS] = {};
+    uint8_t g_bleBuf[BLE_STREAMS][MAX_PACKET_BYTES] = {};
+    uint8_t g_blePos[BLE_STREAMS] = {};
+    uint8_t g_bleCur[BLE_STREAMS] = {};
+    uint8_t g_bleFill[BLE_STREAMS] = {};
+    uint8_t g_bleTotal[BLE_STREAMS] = {};
 };
 
 }  // namespace decoder

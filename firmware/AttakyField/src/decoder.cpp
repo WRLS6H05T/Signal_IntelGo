@@ -20,7 +20,8 @@ struct ProfileDef {
 const ProfileDef kProfiles[PROFILE_COUNT] = {
     {"AM/OOK 250kS/s", "OOK 250", DEMOD_OOK, 250000u, false},
     {"FM/FSK 250kS/s", "FSK 250", DEMOD_FSK, 250000u, false},
-    {"FM/FSK 2MS/s", "FSK 2M", DEMOD_FSK, 2000000u, true},
+    // Profile 2 oversamples at 4 MS/s so BLE 1M gets 4 symbol timing phases.
+    {"FM/FSK 2MS/s", "FSK 2M", DEMOD_FSK, 4000000u, true},
     {"FM/FSK 4MS/s", "FSK 4M", DEMOD_FSK, 4000000u, true},
 };
 
@@ -29,6 +30,7 @@ const ProfileDef& prof(uint8_t p) {
 }
 
 constexpr uint32_t BLE_ACCESS_ADDRESS = 0x8E89BED6u;
+constexpr uint32_t BLE_ACCESS_ADDRESS_INV = 0x71764129u;  // bit-inverted polarity
 constexpr uint16_t SYNC_LOW_A = 0xAAAAu;  // 16-bit 0xAA 0xAA (250 kS/s)
 constexpr uint16_t SYNC_LOW_B = 0x5555u;  // same preamble, inverted polarity
 constexpr uint8_t SYNC_HIGH_A = 0xAAu;    // 8-bit 0xAA preamble (2/4 MS/s)
@@ -36,6 +38,40 @@ constexpr uint8_t SYNC_HIGH_B = 0x55u;    // 8-bit 0x55 preamble
 constexpr int MIN_PACKET_BYTES = 2;
 constexpr float OOK_FAST_ALPHA = 0.5f;
 constexpr float OOK_SLOW_ALPHA = 0.002f;
+
+uint32_t bleCrc24(const uint8_t* pdu, int len) {
+    uint32_t r = 0x555555u;
+    for (int i = 0; i < len; i++) {
+        const uint8_t b = pdu[i];
+        for (int j = 0; j < 8; j++) {
+            const uint32_t fb = ((r >> 23) & 1u) ^ ((b >> j) & 1u);
+            r = (r << 1) & 0xFFFFFFu;
+            if (fb != 0) r ^= 0x00065Bu;
+        }
+    }
+    return r;
+}
+
+// BLE CRC is sent from position 23 down to position 0, LSB first per byte.
+uint8_t bleCrcWireByte(uint32_t r, int byteIndex) {
+    uint8_t out = 0;
+    for (int j = 0; j < 8; j++) {
+        const int bitPos = 23 - (byteIndex * 8 + j);
+        if (bitPos >= 0 && ((r >> bitPos) & 1u)) out |= (uint8_t)(1u << j);
+    }
+    return out;
+}
+
+bool bleHeaderOk(const uint8_t* data, int len) {
+    if (len < 2) return false;
+    const uint8_t h0 = data[0];
+    const uint8_t h1 = data[1];
+    const uint8_t type = h0 & 0x0Fu;
+    if (type > 6u || (h0 & 0x30u) != 0u || (h1 & 0xC0u) != 0u) return false;
+    const int payload = (int)(h1 & 0x3Fu);
+    if (payload < 6 || payload > 37) return false;
+    return len <= 2 + payload + 3;
+}
 
 }  // namespace
 
@@ -45,8 +81,19 @@ bool profileHighRate(uint8_t profile) { return prof(profile).highRate; }
 const char* profileLabel(uint8_t profile) { return prof(profile).label; }
 const char* profileShort(uint8_t profile) { return prof(profile).shortName; }
 
+int bleChannelForMhz(uint32_t mhz) {
+    if (mhz == 2402u) return 37;
+    if (mhz == 2426u) return 38;
+    if (mhz == 2480u) return 39;
+    if (mhz >= 2404u && mhz <= 2424u && (mhz & 1u) == 0u) return (int)((mhz - 2404u) / 2u);
+    if (mhz >= 2428u && mhz <= 2478u && (mhz & 1u) == 0u) return 11 + (int)((mhz - 2428u) / 2u);
+    return -1;
+}
+
 void Decoder::clampPeriod() {
-    const float minP = 2.0f;
+    // Profile 2 samples at 4 MS/s and targets 1 Mbps signals, so one bit is
+    // at least 4 samples. This rejects half-bit glitches in the estimator.
+    const float minP = (g_profile == 2u) ? 4.0f : 2.0f;
     const float maxP = g_sampleRate > 1000.0f ? g_sampleRate / 100.0f : 2000.0f;
     if (g_bitPeriod < minP) g_bitPeriod = minP;
     if (g_bitPeriod > maxP) g_bitPeriod = maxP;
@@ -72,6 +119,7 @@ void Decoder::reset() {
     g_lsbReg = 0;
     g_collecting = false;
     g_collectingKind = PKT_GENERIC;
+    g_bleInvert = false;
     g_bleExpected = 0;
     memset(g_pktBuf, 0, sizeof g_pktBuf);
     g_bytePos = 0;
@@ -82,6 +130,21 @@ void Decoder::reset() {
     g_packetCount = 0;
     g_packetEvents = 0;
     g_lastBits = 0;
+    resetBleSampler();
+}
+
+void Decoder::resetBleSampler() {
+    for (int i = 0; i < BLE_STREAMS; i++) {
+        g_bleReg[i] = 0;
+        g_bleActive[i] = false;
+        g_bleStreamInv[i] = false;
+        g_bleWhite[i] = 0;
+        g_bleBuf[i][0] = 0;
+        g_blePos[i] = 0;
+        g_bleCur[i] = 0;
+        g_bleFill[i] = 0;
+        g_bleTotal[i] = 0;
+    }
 }
 
 void Decoder::setProfile(uint8_t profile) {
@@ -99,9 +162,10 @@ const Packet* Decoder::packet(int newestIndex) const {
     return &g_packets[idx % MAX_PACKETS];
 }
 
-void Decoder::startCollect(uint8_t kind) {
+void Decoder::startCollect(uint8_t kind, bool invert) {
     g_collecting = true;
     g_collectingKind = kind;
+    g_bleInvert = invert;
     g_bytePos = 0;
     g_curByte = 0;
     g_bitFill = 0;
@@ -179,12 +243,97 @@ void Decoder::storePacket() {
     g_packetEvents++;
 }
 
+void Decoder::storeBlePacket(const uint8_t* data, int len) {
+    if (data == nullptr || len < 8 || len > MAX_PACKET_BYTES) return;
+    if (!bleHeaderOk(data, len)) return;
+    const int payload = (int)(data[1] & 0x3Fu);
+    const int total = 2 + payload + 3;
+    // Only complete packets with a valid CRC are real BLE packets.
+    if (len != total) return;
+    const uint32_t crc = bleCrc24(data, 2 + payload);
+    for (int k = 0; k < 3; k++) {
+        if (data[2 + payload + k] != bleCrcWireByte(crc, k)) return;
+    }
+    // Adjacent symbol timing phases can both see the same packet. Store one.
+    if (g_packetCount > 0) {
+        int last = g_pktHead - 1;
+        if (last < 0) last += MAX_PACKETS;
+        const Packet& prev = g_packets[last];
+        if (prev.kind == PKT_BLE && prev.len == len && memcmp(prev.data, data, (size_t)len) == 0) {
+            return;
+        }
+    }
+    Packet p;
+    p.len = (uint8_t)len;
+    p.kind = PKT_BLE;
+    memcpy(p.data, data, (size_t)len);
+    fillBleInfo(p);
+    g_packets[g_pktHead] = p;
+    g_pktHead = (g_pktHead + 1) % MAX_PACKETS;
+    if (g_packetCount < MAX_PACKETS) g_packetCount++;
+    g_packetEvents++;
+}
+
+void Decoder::finishBleStream(int idx, bool complete) {
+    if (!g_bleActive[idx]) return;
+    const int len = (int)g_blePos[idx];
+    if (complete && len >= 5) storeBlePacket(g_bleBuf[idx], len);
+    g_bleActive[idx] = false;
+    g_bleReg[idx] = 0;
+    g_blePos[idx] = 0;
+    g_bleCur[idx] = 0;
+    g_bleFill[idx] = 0;
+    g_bleTotal[idx] = 0;
+}
+
+void Decoder::processBleSample(uint8_t phase, bool rawBit, uint8_t channel) {
+    if (phase >= BLE_STREAMS) return;
+    const int idx = phase;
+    if (!g_bleActive[idx]) {
+        g_bleReg[idx] = (g_bleReg[idx] >> 1) | (rawBit ? 0x80000000u : 0u);
+        const uint32_t r = g_bleReg[idx];
+        if (r == BLE_ACCESS_ADDRESS || r == BLE_ACCESS_ADDRESS_INV) {
+            g_bleActive[idx] = true;
+            g_bleStreamInv[idx] = (r == BLE_ACCESS_ADDRESS_INV);
+            // Whiten LFSR: position 0 = 1, positions 1..6 = channel index MSB..LSB.
+            g_bleWhite[idx] = (uint8_t)((channel & 0x3Fu) | 0x40u);
+            g_blePos[idx] = 0;
+            g_bleCur[idx] = 0;
+            g_bleFill[idx] = 0;
+            g_bleTotal[idx] = 0;
+        }
+        return;
+    }
+
+    const uint8_t wb = (uint8_t)(g_bleWhite[idx] & 1u);
+    g_bleWhite[idx] >>= 1;
+    if (wb != 0) g_bleWhite[idx] ^= 0x44u;
+    const bool bit = rawBit ^ g_bleStreamInv[idx] ^ (wb != 0);
+    g_bleCur[idx] |= (uint8_t)((bit ? 1u : 0u) << g_bleFill[idx]);
+    if (++g_bleFill[idx] == 8) {
+        g_bleFill[idx] = 0;
+        if (g_blePos[idx] < MAX_PACKET_BYTES) {
+            g_bleBuf[idx][g_blePos[idx]++] = g_bleCur[idx];
+        }
+        g_bleCur[idx] = 0;
+        if (g_blePos[idx] == 2) {
+            const int total = 2 + (int)(g_bleBuf[idx][1] & 0x3Fu) + 3;
+            g_bleTotal[idx] = (uint8_t)(total > MAX_PACKET_BYTES ? MAX_PACKET_BYTES : total);
+        }
+        if (g_blePos[idx] >= MAX_PACKET_BYTES ||
+            (g_bleTotal[idx] != 0 && g_blePos[idx] >= g_bleTotal[idx])) {
+            finishBleStream(idx, true);
+        }
+    }
+}
+
 void Decoder::finishCollect() {
     if (g_collecting) storePacket();
     g_collecting = false;
     g_bytePos = 0;
     g_curByte = 0;
     g_bitFill = 0;
+    g_bleInvert = false;
     g_bleExpected = 0;
     g_syncReg = 0;
     g_lsbReg = 0;
@@ -198,7 +347,8 @@ void Decoder::emitBit(bool bit) {
     if (g_collecting) {
         if (g_collectingKind == PKT_BLE) {
             // BLE sends each byte least-significant bit first.
-            g_curByte |= (uint8_t)((bit ? 1u : 0u) << g_bitFill);
+            const bool bleBit = bit ^ g_bleInvert;
+            g_curByte |= (uint8_t)((bleBit ? 1u : 0u) << g_bitFill);
             if (++g_bitFill == 8) {
                 g_bitFill = 0;
                 if (g_bytePos < MAX_PACKET_BYTES) g_pktBuf[g_bytePos++] = g_curByte;
@@ -222,21 +372,23 @@ void Decoder::emitBit(bool bit) {
             g_curByte = 0;
             if (g_bytePos >= MAX_PACKET_BYTES) finishCollect();
         }
-        // A BLE packet can begin on a generic preamble match: switch when
-        // the 32-bit access address completes.
-        if (g_collecting && g_lsbReg == BLE_ACCESS_ADDRESS) startCollect(PKT_BLE);
         return;
     }
 
-    // Search for the BLE access address first; it is the most reliable frame.
-    if (g_lsbReg == BLE_ACCESS_ADDRESS) {
-        startCollect(PKT_BLE);
-        return;
-    }
+    // High-rate profiles use the parallel 1 MS/s samplers for BLE. The edge
+    // clock only looks for generic 16-bit preamble frames; at high rate this
+    // avoids classifying random edge noise as packets.
     if (prof(g_profile).highRate) {
-        const uint8_t b = (uint8_t)(g_syncReg & 0xFFu);
-        if (b == SYNC_HIGH_A || b == SYNC_HIGH_B) startCollect(PKT_GENERIC);
+        if (g_syncReg == SYNC_LOW_A || g_syncReg == SYNC_LOW_B) startCollect(PKT_GENERIC);
     } else {
+        if (g_lsbReg == BLE_ACCESS_ADDRESS) {
+            startCollect(PKT_BLE, false);
+            return;
+        }
+        if (g_lsbReg == BLE_ACCESS_ADDRESS_INV) {
+            startCollect(PKT_BLE, true);
+            return;
+        }
         if (g_syncReg == SYNC_LOW_A || g_syncReg == SYNC_LOW_B) startCollect(PKT_GENERIC);
     }
 }
@@ -251,7 +403,7 @@ void Decoder::processSample(bool d) {
 
     if (d != g_prevSym) {
         const float interval = (float)(g_sinceEdge + 1);
-        const float minP = 2.0f;
+        const float minP = (g_profile == 2u) ? 4.0f : 2.0f;
         const float maxP = g_sampleRate > 1000.0f ? g_sampleRate / 100.0f : 2000.0f;
         if (g_seenEdge && interval >= minP && interval <= maxP * 4.0f) {
             if (!g_periodInit) {
@@ -295,45 +447,82 @@ void Decoder::processSample(bool d) {
     }
 }
 
-void Decoder::feed(const float* i, const float* q, int n, uint32_t nowMs) {
+void Decoder::feed(const int16_t* i, const int16_t* q, int n, uint32_t nowMs, int bleChannel) {
     if (i == nullptr || q == nullptr || n <= 0) return;
 
-    // A new capture frame is a new phase snapshot: reset the burst state but
-    // keep the bit-period estimate so the clock locks faster.
-    if (!g_haveBurst || (uint32_t)(nowMs - g_lastFeedMs) > 25UL) {
-        g_havePrev = false;
-        g_haveSym = false;
-        g_seenEdge = false;
-        g_nextSample = 0.0f;
-        g_sinceEdge = 0;
-        g_ookInit = false;
-        g_syncReg = 0;
-        g_lsbReg = 0;
-    }
+    // Each capture frame is a separate snapshot: reset burst and BLE phase
+    // state, but keep the generic bit-period estimate so the clock locks faster.
+    g_havePrev = false;
+    g_haveSym = false;
+    g_seenEdge = false;
+    g_nextSample = 0.0f;
+    g_sinceEdge = 0;
+    g_ookInit = false;
+    g_syncReg = 0;
+    g_lsbReg = 0;
+    resetBleSampler();
     g_lastFeedMs = nowMs;
     g_haveBurst = true;
 
     if (g_demod == DEMOD_FSK) {
-        for (int k = 0; k < n; k++) {
-            if (!g_havePrev) {
-                g_prevI = i[k];
-                g_prevQ = q[k];
-                g_havePrev = true;
-                continue;
+        // Average discriminator removes the residual carrier offset from the
+        // FSK slicer threshold (BLE deviation is 250 kHz at 4 MS/s).
+        float dc = 0.0f;
+        int dcN = 0;
+        if (g_havePrev == false && i != nullptr && q != nullptr) {
+            // First pass only for the DC estimate.
+            float pi = (float)i[0];
+            float pq = (float)q[0];
+            for (int k = 1; k < n; k++) {
+                const float ci = (float)i[k];
+                const float cq = (float)q[k];
+                const float cr = pi * cq - pq * ci;
+                const float dt = pi * ci + pq * cq;
+                dc += atan2f(cr, dt);
+                dcN++;
+                pi = ci;
+                pq = cq;
             }
-            const float curI = i[k];
-            const float curQ = q[k];
+            if (dcN > 0) dc /= (float)dcN;
+        }
+        g_prevI = (float)i[0];
+        g_prevQ = (float)q[0];
+        g_havePrev = true;
+        const int period = (int)(g_sampleRate / 1000000.0f + 0.5f);
+        const bool bleSampler = prof(g_profile).highRate && bleChannel >= 0 && period >= 2 && period <= 4;
+        float hist[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        int hcount = 0;
+        for (int k = 1; k < n; k++) {
+            const float curI = (float)i[k];
+            const float curQ = (float)q[k];
             // Instantaneous phase difference: positive = 1, negative = 0.
             const float cross = g_prevI * curQ - g_prevQ * curI;
             const float dot = g_prevI * curI + g_prevQ * curQ;
-            const bool bit = atan2f(cross, dot) >= 0.0f;
+            const float ang = atan2f(cross, dot);
+            const bool bit = ang >= dc;
             g_prevI = curI;
             g_prevQ = curQ;
             processSample(bit);
+            if (bleSampler) {
+                // Sum one full symbol period (2 samples at 2 MS/s, 4 at
+                // 4 MS/s) for each possible symbol alignment.
+                for (int h = 3; h > 0; h--) hist[h] = hist[h - 1];
+                hist[0] = ang;
+                if (hcount < period) hcount++;
+                if (hcount >= period) {
+                    float sum = 0.0f;
+                    for (int h = 0; h < period; h++) sum += hist[h];
+                    int phase = (k - period + 1) % period;
+                    if (phase < 0) phase += period;
+                    processBleSample((uint8_t)phase, sum >= dc * (float)period, (uint8_t)bleChannel);
+                }
+            }
         }
     } else {
         for (int k = 0; k < n; k++) {
-            const float mag = sqrtf(i[k] * i[k] + q[k] * q[k]);
+            const float fi = (float)i[k];
+            const float fq = (float)q[k];
+            const float mag = sqrtf(fi * fi + fq * fq);
             if (!g_ookInit) {
                 g_fast = mag;
                 g_slow = mag;
@@ -345,9 +534,14 @@ void Decoder::feed(const float* i, const float* q, int n, uint32_t nowMs) {
         }
     }
 
-    // The snapshot ends here: keep any bytes collected so far and wait for
-    // the next capture frame.
+    // The snapshot ends here: keep generic bytes and complete/partial BLE
+    // frames, then wait for the next capture frame.
     if (g_collecting) finishCollect();
+    if (prof(g_profile).highRate) {
+        for (int idx = 0; idx < BLE_STREAMS; idx++) {
+            if (g_bleActive[idx]) finishBleStream(idx, false);
+        }
+    }
 }
 
 }  // namespace decoder

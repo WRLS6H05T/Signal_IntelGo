@@ -72,8 +72,8 @@ volatile bool g_sdrUiActive = false;
 // reads the snapshot copied into g_view under g_stateLock.
 decoder::Decoder g_decoder;
 volatile bool g_decoderResetReq = false;
-float g_decI[sdr::DECODER_MAX_SAMPLES];
-float g_decQ[sdr::DECODER_MAX_SAMPLES];
+int16_t g_decI[sdr::DECODER_MAX_SAMPLES];
+int16_t g_decQ[sdr::DECODER_MAX_SAMPLES];
 
 struct SdrDevEntry {
     char info[44];
@@ -98,6 +98,8 @@ void clearSdrDevices() {
 
 void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
     if (p.kind != decoder::PKT_BLE || p.len < 8) return;
+    const uint8_t pduType = p.data[0] & 0x0Fu;
+    if (!(pduType == 0 || pduType == 1 || pduType == 2 || pduType == 4 || pduType == 6)) return;
     uint8_t addr[6];
     for (int i = 0; i < 6; i++) addr[i] = p.data[7 - i];
     int found = -1;
@@ -1968,12 +1970,14 @@ void serviceSdrDecoder() {
         lastAudioMs = now;
         sdr::audioService((uint32_t)g_view.sdrFreqMhz);
     }
-    if (now - lastDecodeMs < (g_view.sdrListen ? 250UL : 150UL)) return;
+    // Capture much more often than before so short BLE adverts are caught.
+    const uint32_t decodeGap = g_view.sdrListen ? 250UL : 15UL;
+    if (now - lastDecodeMs < decodeGap) return;
     lastDecodeMs = now;
     uint32_t decim = 64;
     int bursts = 8;
     if (g_view.sdrProfile == 2) {
-        decim = 8;
+        decim = 4;
         bursts = 1;
     } else if (g_view.sdrProfile == 3) {
         decim = 4;
@@ -1982,7 +1986,7 @@ void serviceSdrDecoder() {
     int n = 0;
     const bool ok = sdr::captureDecoder((uint32_t)g_view.sdrFreqMhz, g_decI, g_decQ,
                                         sdr::DECODER_MAX_SAMPLES, n, decim, bursts);
-    if (ok) g_decoder.feed(g_decI, g_decQ, n, now);
+    if (ok) g_decoder.feed(g_decI, g_decQ, n, now, decoder::bleChannelForMhz((uint32_t)g_view.sdrFreqMhz));
     const uint32_t newEvents = g_decoder.packetEvents();
     if (newEvents > lastUsbEvents) {
         uint32_t fresh = newEvents - lastUsbEvents;

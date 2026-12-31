@@ -426,7 +426,7 @@ bool captureSpectrumInternal(uint32_t mhz, int8_t* out, int nBins) {
 // Decoder capture: chain several 16 MS/s bursts and boxcar-decimate each to
 // the requested profile rate. Per-burst DC is removed and raw Q is negated
 // (standard I/Q). One burst gives 16320/decim samples.
-bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSamples,
+bool captureDecoderInternal(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxSamples,
                             int& outCount, uint32_t decim, int maxBursts) {
     outCount = 0;
     if (outI == nullptr || outQ == nullptr || decim < 4u || decim > 128u ||
@@ -446,33 +446,100 @@ bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSampl
             if (b == 0) return false;
             break;
         }
-        float* const di = outI + written;
-        float* const dq = outQ + written;
-        float sumI = 0.0f;
-        float sumQ = 0.0f;
+        int16_t* const di = outI + written;
+        int16_t* const dq = outQ + written;
+        int32_t sumI = 0;
+        int32_t sumQ = 0;
+        // 16 MS/s -> 4 MS/s uses a 9-tap Hann-windowed sinc low-pass
+        // (cutoff 0.75 MHz, gain 512) then a 4-sample boxcar. This rejects
+        // adjacent Wi-Fi and out-of-band noise before the FSK slicer.
+        static const int32_t kFir[9] = {0, 17, 62, 111, 132, 111, 62, 17, 0};
+        const int rawCount = perBurst * (int)decim;
+        const int scaleShift = decim >= 64u ? 2 : 0;
         for (int g = 0; g < perBurst; g++) {
-            uint32_t ui = 0;
-            uint32_t uq = 0;
+            int32_t ui = 0;
+            int32_t uq = 0;
             const uint32_t base = (uint32_t)g * decim;
-            for (uint32_t k = 0; k < decim; k += 4) {
-                const uint32_t w0 = g_bank[base + k];
-                const uint32_t w1 = g_bank[base + k + 1u];
-                const uint32_t w2 = g_bank[base + k + 2u];
-                const uint32_t w3 = g_bank[base + k + 3u];
-                ui += (w0 & 0x3ffu) + (w1 & 0x3ffu) + (w2 & 0x3ffu) + (w3 & 0x3ffu);
-                uq += ((w0 >> 10) & 0x3ffu) + ((w1 >> 10) & 0x3ffu) +
-                      ((w2 >> 10) & 0x3ffu) + ((w3 >> 10) & 0x3ffu);
+            if (decim == 4u) {
+                int32_t accI = 0;
+                int32_t accQ = 0;
+                for (uint32_t j = 0; j < 4u; j++) {
+                    int32_t sI = 0;
+                    int32_t sQ = 0;
+                    const int center = (int)(base + j);
+                    if (center >= 4 && center <= rawCount - 5) {
+                        // Fast path: 7 non-zero taps, no bounds checks.
+                        const volatile uint32_t* const p = &g_bank[center - 3];
+                        const int32_t i0 = (int32_t)(p[0] & 0x3ffu) - 512;
+                        const int32_t i1 = (int32_t)(p[1] & 0x3ffu) - 512;
+                        const int32_t i2 = (int32_t)(p[2] & 0x3ffu) - 512;
+                        const int32_t i3 = (int32_t)(p[3] & 0x3ffu) - 512;
+                        const int32_t i4 = (int32_t)(p[4] & 0x3ffu) - 512;
+                        const int32_t i5 = (int32_t)(p[5] & 0x3ffu) - 512;
+                        const int32_t i6 = (int32_t)(p[6] & 0x3ffu) - 512;
+                        sI = i0 * 17 + i1 * 62 + i2 * 111 + i3 * 132 +
+                             i4 * 111 + i5 * 62 + i6 * 17;
+                        const int32_t q0 = (int32_t)((p[0] >> 10) & 0x3ffu) - 512;
+                        const int32_t q1 = (int32_t)((p[1] >> 10) & 0x3ffu) - 512;
+                        const int32_t q2 = (int32_t)((p[2] >> 10) & 0x3ffu) - 512;
+                        const int32_t q3 = (int32_t)((p[3] >> 10) & 0x3ffu) - 512;
+                        const int32_t q4 = (int32_t)((p[4] >> 10) & 0x3ffu) - 512;
+                        const int32_t q5 = (int32_t)((p[5] >> 10) & 0x3ffu) - 512;
+                        const int32_t q6 = (int32_t)((p[6] >> 10) & 0x3ffu) - 512;
+                        sQ = q0 * 17 + q1 * 62 + q2 * 111 + q3 * 132 +
+                             q4 * 111 + q5 * 62 + q6 * 17;
+                    } else {
+                        for (int t = 1; t < 8; t++) {
+                            int idx = center + t - 4;
+                            if (idx < 0) idx = 0;
+                            else if (idx >= rawCount) idx = rawCount - 1;
+                            const uint32_t w = g_bank[idx];
+                            const int32_t coeff = kFir[t];
+                            sI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
+                            sQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
+                        }
+                    }
+                    accI += sI;
+                    accQ += sQ;
+                }
+                ui = (accI + 256) >> 9;
+                uq = (accQ + 256) >> 9;
+            } else {
+                for (uint32_t k = 0; k < decim; k += 4) {
+                    const uint32_t w0 = g_bank[base + k];
+                    const uint32_t w1 = g_bank[base + k + 1u];
+                    const uint32_t w2 = g_bank[base + k + 2u];
+                    const uint32_t w3 = g_bank[base + k + 3u];
+                    ui += ((int32_t)(w0 & 0x3ffu) - 512) + ((int32_t)(w1 & 0x3ffu) - 512) +
+                          ((int32_t)(w2 & 0x3ffu) - 512) + ((int32_t)(w3 & 0x3ffu) - 512);
+                    uq += ((int32_t)((w0 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w1 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w2 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w3 >> 10) & 0x3ffu) - 512);
+                }
+                ui >>= scaleShift;
+                uq >>= scaleShift;
             }
-            di[g] = (float)ui;
-            dq[g] = (float)uq;
-            sumI += di[g];
-            sumQ += dq[g];
+            if (ui > 32000) ui = 32000;
+            if (ui < -32000) ui = -32000;
+            if (uq > 32000) uq = 32000;
+            if (uq < -32000) uq = -32000;
+            di[g] = (int16_t)ui;
+            dq[g] = (int16_t)uq;
+            sumI += ui;
+            sumQ += uq;
         }
-        const float meanI = sumI / (float)perBurst;
-        const float meanQ = sumQ / (float)perBurst;
+        const int32_t meanI = sumI / perBurst;
+        const int32_t meanQ = sumQ / perBurst;
         for (int g = 0; g < perBurst; g++) {
-            di[g] -= meanI;
-            dq[g] = -(dq[g] - meanQ);
+            int32_t vi = (int32_t)di[g] - meanI;
+            int32_t vq = (int32_t)dq[g] - meanQ;
+            if (vi > 32000) vi = 32000;
+            if (vi < -32000) vi = -32000;
+            if (vq > 32000) vq = 32000;
+            if (vq < -32000) vq = -32000;
+            di[g] = (int16_t)vi;
+            dq[g] = (int16_t)(-vq);
         }
         written += perBurst;
     }
@@ -749,7 +816,7 @@ bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins) {
     return captureSpectrumInternal(mhz, out, nBins);
 }
 
-bool captureDecoder(uint32_t mhz, float* outI, float* outQ, int maxSamples, int& outCount,
+bool captureDecoder(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxSamples, int& outCount,
                     uint32_t decim, int maxBursts) {
     return captureDecoderInternal(mhz, outI, outQ, maxSamples, outCount, decim, maxBursts);
 }
