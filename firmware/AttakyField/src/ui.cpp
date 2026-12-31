@@ -3014,7 +3014,9 @@ void drawSdr(const UiView& v) {
     // --- Frequency axis between spectrum and waterfall (static per state) ---
     const int ay = sy + sh + 1;
     const int ah = wy - ay;
-    if (chromeDirty) {
+    // The frequency axis belongs to the Visualizer only. The Decoder panel
+    // fills this whole area, so never redraw the axis over its text.
+    if (!v.sdrDecoder && chromeDirty) {
         tft.fillRect(sx, ay, sw, ah, kSpecBg);
         const int dec = tickStep < 0.25f ? 2 : (tickStep < 1.0f ? 1 : 0);
         for (int i = tick0; i <= tick1; i++) {
@@ -3024,20 +3026,24 @@ void drawSdr(const UiView& v) {
             const int x = sx + (int)((f - f0) / (float)span * (float)sw + 0.5f);
             if (x < sx || x >= sx + sw) continue;
             if (major) {
-                tft.fillRect(x, ay, 1, 5, kTickMajor);
+                tft.fillRect(x, ay, 1, 3, kTickMajor);
                 if (dec == 0) snprintf(buf, sizeof buf, "%d", (int)roundf(f));
                 else snprintf(buf, sizeof buf, "%.*f", dec, f);
                 int tx = x - (int)strlen(buf) * 3;
-                if (tx < sx + 1) tx = sx + 1;
-                if (tx + (int)strlen(buf) * 6 > sx + sw) tx = sx + sw - (int)strlen(buf) * 6;
-                text(1, tx, ay + 5, kAxisText, kSpecBg, buf);
+                if (tx < sx + 6) tx = sx + 6;
+                if (tx + (int)strlen(buf) * 6 > sx + sw - 6) {
+                    tx = sx + sw - 6 - (int)strlen(buf) * 6;
+                }
+                text(1, tx, ay + 4, kAxisText, kSpecBg, buf);
             } else {
                 tft.fillRect(x, ay, 1, 2, kTickMinor);
             }
         }
         // Orange tuned-frequency marker.
         tft.fillRect(sx + sw / 2 - 2, ay, 5, 1, kMarker);
-        tft.fillRect(sx + sw / 2, ay, 1, 4, kMarker);
+        tft.fillRect(sx + sw / 2, ay, 1, 3, kMarker);
+    }
+    if (chromeDirty) {
         g_sdrChrome.freq = (uint16_t)mhz;
         g_sdrChrome.zoom = (uint8_t)zoom;
         g_sdrChrome.soundLvl = soundLvl;
@@ -3279,6 +3285,10 @@ void renderSdr(const UiView& v) {
     if (g_sdrLastDecoder) {
         g_sdrLastDecoder = false;
         resetSdrDecoderUi();
+        // Remove the Decoder panel and its text before the Visualizer returns.
+        tft.fillRect(sdrSpecX(), sdrSpecY(), sdrSpecW(), sdrDecH(), PANEL);
+        g_sdrWaterCleared = false;
+        g_sdrChromeValid = false;
     }
     if (!ensureSdrBuffers()) {
         g_sdrError = true;
