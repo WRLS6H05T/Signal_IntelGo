@@ -433,7 +433,8 @@ bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSampl
         (decim % 4u) != 0u || maxBursts <= 0) {
         return false;
     }
-    const int perBurst = 16320 / (int)decim;
+    int perBurst = 16320 / (int)decim;
+    if (perBurst > maxSamples) perBurst = maxSamples;
     if (perBurst < 8) return false;
     if (!prepareRadio(mhz)) return false;
     int bursts = maxBursts;

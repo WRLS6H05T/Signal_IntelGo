@@ -1965,7 +1965,8 @@ void setup() {
     ui::render(g_view);
 
     // UI stays on the Arduino loop task (core 1). Radio gets its own task.
-    xTaskCreatePinnedToCore(radioTask, "radio", 10240, nullptr, 1, nullptr, 0);
+    const BaseType_t rb = xTaskCreatePinnedToCore(radioTask, "radio", 10240, nullptr, 1, nullptr, 0);
+    if (rb != pdPASS) Serial.println("[TASK] radio task failed");
     Serial.println("[TASK] UI core 1, radio core 0");
 
     Serial.printf("[APP] Attaky firmware booted in %lu ms, free heap %lu KB\r\n",

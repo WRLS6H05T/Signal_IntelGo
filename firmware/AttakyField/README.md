@@ -275,7 +275,7 @@ Decoder:
   | **OOK 250** | 250 kS/s | 8 bursts, ~8 ms | AM/OOK sensors, 2.4 GHz OOK remotes, microwave oven bursts |
   | **FSK 250** | 250 kS/s | 8 bursts, ~8 ms | Narrowband FM/FSK remotes, telemetry, data links |
   | **FSK 2M** | 2 MS/s | 1 burst, ~1 ms | BLE 1M advertising, nRF24 1 Mbps, 1 Mbps RC/telemetry |
-  | **FSK 4M** | 4 MS/s | 1 burst, ~1 ms | nRF24 2 Mbps, 2 Mbps RC/telemetry |
+  | **FSK 4M** | 4 MS/s | 1 burst, ~0.5 ms | nRF24 2 Mbps, 2 Mbps RC/telemetry |
 
 - **Decimation:** the radio task on core 0 captures back-to-back 16 MS/s
   bursts and boxcar-decimates them 64:1, 8:1 or 4:1 to 250 kS/s, 2 MS/s or
@@ -316,7 +316,7 @@ Decoder:
     Wi-Fi are wideband OFDM and encrypted or complex; this decoder does not
     decode them. Zigbee O-QPSK is also not decoded by the simple FSK slicer.
   - **Snapshot limit:** capture is snapshot data, not a continuous stream.
-    High-rate profiles capture one ~1 ms burst, so packets must fit inside
+    High-rate profiles capture one short burst (~1 ms at 2 MS/s, ~0.5 ms at 4 MS/s), so packets must fit inside
     that window. The first 32 bytes of each packet are shown; longer packets
     are marked `(first 32)`.
 - **Listen:** turns on best-effort AM envelope audio for **AM/OOK** and NFM
