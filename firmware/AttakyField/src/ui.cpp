@@ -2932,10 +2932,11 @@ void drawSdr(const UiView& v) {
     if (chromeDirty) {
         // Top row: frequency left, battery icon + percent right. LIVE/HOLD/AUDIO
         // sits on a small second line under it.
-        const int hx0 = PANEL_X + 32;
+        const int clearX = PANEL_X + 4;
+        const int hx0 = PANEL_X + 12;
         const int rEdge = PANEL_X + panelW() - (g_portrait ? 30 : 10);
-        tft.fillRect(hx0, iy - 1, rEdge - hx0 + 1, 19, PANEL);
-        tft.fillRect(hx0, iy + 20, rEdge - hx0 + 1, 10, PANEL);
+        tft.fillRect(clearX, iy - 1, rEdge - clearX + 1, 19, PANEL);
+        tft.fillRect(clearX, iy + 20, rEdge - clearX + 1, 10, PANEL);
         snprintf(buf, sizeof buf, "%u MHz", (unsigned)mhz);
         text(2, hx0, iy, FG, PANEL, buf);
         const int bpct = v.batteryPct;
