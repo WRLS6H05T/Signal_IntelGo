@@ -95,7 +95,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     val settings by c.settingsStore.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var radius by remember { mutableStateOf(BuildingSource.DEFAULT_RADIUS_M) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM
     var overlay by remember { mutableStateOf(0) } // 0 WALLS, 1 RF, 2 EVAC
@@ -106,14 +105,14 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     LaunchedEffect(observer) {
         val o = observer
         if (o != null && state.centre == null && !state.loading && !settings.offlineMode) {
-            c.urban.refresh(o, radius)
+            c.urban.refresh(o)
         }
     }
 
     val scan: () -> Unit = {
         val o = observer
         if (o != null && !settings.offlineMode) {
-            scope.launch { c.urban.refresh(o, radius, force = true) }
+            scope.launch { c.urban.refresh(o, force = true) }
         }
     }
 
@@ -151,12 +150,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
         if (sel == null) return@remember null
         val frame = LocalFrame(sel.centre.lat, sel.centre.lon)
         val list = state.buildings
-            .filter { b ->
-                b.id == sel.id ||
-                    Geo.distanceM(sel.centre.lat, sel.centre.lon, b.centre.lat, b.centre.lon) <= 240.0
-            }
             .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
-            .take(70)
         val rendered = list.map { b ->
             val poly = b.footprint.map { frame.toLocal(it.lat, it.lon) }
             val baseZ = ((b.baseElevM ?: refElev) - refElev).toFloat()
@@ -243,9 +237,12 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(400, 600, 1000).forEach { r ->
-                    UrbanChip("$r m", radius == r, enabled = true) { radius = r }
-                }
+                Text(
+                    "NEAREST ${BuildingSource.NEAREST_BUILDINGS}",
+                    color = Sky.textDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
                 Spacer(Modifier.weight(1f))
                 UrbanChip(
                     if (state.loading) "SCANNING..." else "SCAN HERE",
@@ -276,7 +273,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 "The scanner reads building footprints and tags (levels, height, roof shape, type) " +
                     "from OpenStreetMap through the Overpass API, with no key. Missing heights are " +
                     "estimated as levels x 3.2 m, or two levels when the map has neither tag. " +
-                    "Ground height comes from Open-Meteo. Tap SCAN HERE to load the area around you.",
+                    "Ground height comes from Open-Meteo. Tap SCAN HERE to load the nearest buildings.",
             )
         } else {
             // ---- Page selector ----------------------------------------------------
@@ -327,8 +324,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             }
                         }
                         Text(
-                            "Drag to orbit · +/- to zoom · ${state.buildings.size} buildings loaded · " +
-                                "showing ${scene?.buildings?.size ?: 0} near the pick" +
+                            "Drag to orbit · +/- to zoom · ${state.buildings.size} nearest buildings mapped" +
                                 (if (csiTop != null) " · Fresnel zone shown for CSI ${csiTop.bssid}" else ""),
                             color = Sky.textDim,
                             fontSize = 9.sp,

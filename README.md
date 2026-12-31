@@ -502,8 +502,9 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 ## 3D Urban Scanner
 
 The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
-It is keyless: one Overpass request (`way` and `relation` with `building`) returns footprints
-with `building`, `building:levels`, `height` and `roof:shape`, and Open-Meteo gives the ground
+It is keyless: one Overpass request (`way` and `relation` with `building`) finds candidate
+footprints with `building`, `building:levels`, `height` and `roof:shape`; the scanner sorts
+them by distance and maps only the nearest 24 around the phone. Open-Meteo gives the ground
 height at each building. Missing heights are estimated as levels x 3.2 m, or two levels when
 the map has neither tag; the card and the GeoJSON name that source. USA Structures (FEMA /
 ORNL) and Microsoft Global ML Building Footprints are bulk downloads rather than point

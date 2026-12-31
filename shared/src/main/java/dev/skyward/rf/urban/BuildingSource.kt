@@ -25,9 +25,10 @@ import kotlin.math.roundToInt
 /**
  * Reads building footprints around the phone from OpenStreetMap.
  *
- * The Overpass API is keyless, like the camera layer. One request asks for every building
- * way and multipolygon within [radiusM] and returns the geometry inline (`out geom`), with
- * the tags needed to place it: levels, height, roof shape and type. A second, keyless call
+ * The Overpass API is keyless, like the camera layer. One request finds building ways and
+ * multipolygons around the phone and returns the geometry inline (`out geom`), with the tags
+ * needed to place them: levels, height, roof shape and type. The answer is sorted by distance
+ * and only the nearest [NEAREST_BUILDINGS] are mapped. A second, keyless call
  * to Open-Meteo gives the ground height at each building, so a building on a slope sits on
  * its own ground instead of on a flat plane.
  *
@@ -41,15 +42,14 @@ class BuildingSource(http: OkHttpClient) {
     companion object {
         const val ENDPOINT = "https://overpass-api.de/api/interpreter"
         const val ELEVATION_ENDPOINT = "https://api.open-meteo.com/v1/elevation"
-        const val DEFAULT_RADIUS_M = 600
-        const val MAX_RADIUS_M = 1200
-        const val MAX_BUILDINGS = 180
+        const val SEARCH_RADIUS_M = 600
+        const val NEAREST_BUILDINGS = 24
         const val LEVEL_HEIGHT_M = 3.2
         const val DEFAULT_LEVELS = 2
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
 
         /** One Overpass request for building footprints and tags around a point. */
-        fun query(observer: LatLon, radiusM: Int = DEFAULT_RADIUS_M): String {
+        fun query(observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): String {
             val lat = String.format(Locale.US, "%.5f", observer.lat)
             val lon = String.format(Locale.US, "%.5f", observer.lon)
             return buildString {
@@ -109,10 +109,9 @@ class BuildingSource(http: OkHttpClient) {
     @Volatile
     private var inFlight = false
 
-    /** Fetches buildings and terrain height around [observer]. */
-    suspend fun refresh(observer: LatLon, radiusM: Int = DEFAULT_RADIUS_M, force: Boolean = false) {
+    /** Fetches the nearest buildings and their terrain height around [observer]. */
+    suspend fun refresh(observer: LatLon, force: Boolean = false) {
         if (inFlight) return
-        val r = radiusM.coerceIn(100, MAX_RADIUS_M)
         val prev = _state.value
         if (!force && prev.centre != null &&
             Geo.distanceM(prev.centre.lat, prev.centre.lon, observer.lat, observer.lon) < 30.0 &&
@@ -121,10 +120,10 @@ class BuildingSource(http: OkHttpClient) {
             return
         }
         inFlight = true
-        _state.value = prev.copy(loading = true, status = "Scanning buildings within $r m...")
+        _state.value = prev.copy(loading = true, status = "Scanning nearest buildings...")
         try {
             val url = ENDPOINT.toHttpUrl().newBuilder()
-                .addQueryParameter("data", query(observer, r))
+                .addQueryParameter("data", query(observer))
                 .build()
             val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
             withContext(Dispatchers.IO) {
@@ -137,21 +136,20 @@ class BuildingSource(http: OkHttpClient) {
                         )
                         return@use
                     }
-                    val parsed = parse(body, observer, r)
+                    val parsed = parse(body, observer)
                     if (parsed.status.startsWith("no ") || parsed.status.startsWith("Overpass")) {
                         _state.value = prev.copy(loading = false, status = parsed.status)
                         return@use
                     }
                     val withElev = addElevation(parsed.buildings, observer)
                     val status = when {
-                        withElev.isEmpty() -> "No mapped buildings within $r m"
-                        else -> "${withElev.size} buildings within $r m" +
+                        withElev.isEmpty() -> "No mapped buildings near you"
+                        else -> "${withElev.size} nearest buildings" +
                             (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
                     }
                     _state.value = UrbanState(
                         buildings = withElev,
                         centre = observer,
-                        radiusM = r,
                         loading = false,
                         status = status,
                         fetchedAt = System.currentTimeMillis(),
@@ -167,8 +165,8 @@ class BuildingSource(http: OkHttpClient) {
         }
     }
 
-    /** Parses one Overpass answer into buildings, nearest first, capped. */
-    internal fun parse(body: String, observer: LatLon, radiusM: Int = DEFAULT_RADIUS_M): UrbanState {
+    /** Parses one Overpass answer into the nearest buildings, sorted and capped. */
+    internal fun parse(body: String, observer: LatLon): UrbanState {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return UrbanState(status = "Overpass: bad answer")
         val elements = root["elements"] as? JsonArray
@@ -200,7 +198,7 @@ class BuildingSource(http: OkHttpClient) {
             val centroidLocal = Earcut.centroid(local)
             val centre = frame.toLatLon(centroidLocal)
             val dist = Geo.distanceM(observer.lat, observer.lon, centre.lat, centre.lon)
-            if (dist > radiusM + 150) continue
+            if (dist > SEARCH_RADIUS_M + 150) continue
 
             val heightTag = parseHeight(tags["height"])
             val levels = parseLevels(tags["building:levels"])
@@ -239,13 +237,13 @@ class BuildingSource(http: OkHttpClient) {
             )
         }
         out.sortBy { it.distanceM }
-        val kept = if (out.size > MAX_BUILDINGS) out.subList(0, MAX_BUILDINGS).toList() else out
+        val kept = if (out.size > NEAREST_BUILDINGS) out.subList(0, NEAREST_BUILDINGS).toList() else out
         val status = if (kept.isEmpty()) {
-            "No mapped buildings within $radiusM m"
+            "No mapped buildings near you"
         } else {
-            "${kept.size} buildings within $radiusM m"
+            "${kept.size} nearest buildings"
         }
-        return UrbanState(buildings = kept, centre = observer, radiusM = radiusM, status = status)
+        return UrbanState(buildings = kept, centre = observer, status = status)
     }
 
     /** Adds Open-Meteo ground elevation to each building in batches of 100 points. */

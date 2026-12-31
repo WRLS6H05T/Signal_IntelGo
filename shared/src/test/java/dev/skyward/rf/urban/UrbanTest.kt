@@ -123,6 +123,24 @@ class UrbanTest {
     }
 
     @Test
+    fun `only the nearest buildings are mapped`() {
+        val source = BuildingSource(OkHttpClient())
+        val elements = (1..30).map { i ->
+            val lat = 51.50000 + i * 0.0001
+            way(
+                i.toLong(),
+                """{"building":"yes"}""",
+                lat to -0.10010, lat to -0.09990,
+                (lat + 0.00004) to -0.09990, (lat + 0.00004) to -0.10010,
+            )
+        }.toTypedArray()
+        val state = source.parse(overpassBody(*elements), here)
+        assertEquals(BuildingSource.NEAREST_BUILDINGS, state.buildings.size)
+        assertEquals("way/1", state.buildings.first().id)
+        assertTrue(state.buildings.zipWithNext().all { (a, b) -> a.distanceM <= b.distanceM })
+    }
+
+    @Test
     fun `elevation answer is read in order`() {
         val source = BuildingSource(OkHttpClient())
         val values = source.parseElevation("""{"elevation":[12.5,13.2]}""", 2)

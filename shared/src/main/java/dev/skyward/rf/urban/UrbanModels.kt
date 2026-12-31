@@ -86,7 +86,6 @@ data class Building(
 data class UrbanState(
     val buildings: List<Building> = emptyList(),
     val centre: LatLon? = null,
-    val radiusM: Int = 0,
     val loading: Boolean = false,
     val status: String = "No scan yet. Tap SCAN HERE.",
     val fetchedAt: Long = 0L,
