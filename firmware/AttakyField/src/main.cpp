@@ -1821,8 +1821,9 @@ void usbPrintDecoderPacket(const decoder::Packet& p, uint32_t rate) {
     }
     hex[hp] = '\0';
     asc[ap] = '\0';
-    Serial.printf("ESP-SDR PKT %u %s rate=%lu len=%u kind=%u info=\"%s\" hex=%s ascii=\"%s\"\r\n",
-                  (unsigned)g_view.sdrFreqMhz, decoder::profileShort(g_view.sdrProfile),
+    const sdr::BandInfo band = sdr::bandInfo((uint32_t)g_view.sdrFreqMhz);
+    Serial.printf("ESP-SDR PKT %u %s band=\"%s\" rate=%lu len=%u kind=%u info=\"%s\" hex=%s ascii=\"%s\"\r\n",
+                  (unsigned)g_view.sdrFreqMhz, decoder::profileShort(g_view.sdrProfile), band.name,
                   (unsigned long)rate, (unsigned)p.len, (unsigned)p.kind, p.info, hex, asc);
 }
 
@@ -1830,14 +1831,22 @@ void serviceSdrDecoder() {
     static uint32_t lastDecodeMs = 0;
     static uint32_t lastAudioMs = 0;
     static uint32_t lastUsbEvents = 0;
+    static uint32_t lastBandMhz = 0;
     if (g_decoderResetReq) {
         g_decoderResetReq = false;
         g_decoder.setProfile(g_view.sdrProfile);
         lastDecodeMs = 0;
         lastAudioMs = 0;
         lastUsbEvents = 0;
+        lastBandMhz = 0;
     }
     if (!g_view.sdrDecoder || g_view.sdrHold) return;
+    if (lastBandMhz != (uint32_t)g_view.sdrFreqMhz) {
+        lastBandMhz = (uint32_t)g_view.sdrFreqMhz;
+        const sdr::BandInfo band = sdr::bandInfo(lastBandMhz);
+        Serial.printf("ESP-SDR BAND %lu \"%s\" uses=\"%s\"\r\n", (unsigned long)lastBandMhz,
+                      band.name, band.uses);
+    }
     const uint32_t now = millis();
     if (g_view.sdrListen && now - lastAudioMs >= 25UL) {
         lastAudioMs = now;

@@ -309,18 +309,28 @@ Decoder:
   `REMOTE ID Basic ID`, `Location`, `Self ID`, `System`, `Operator ID` or
   `pack` from the 25-byte message header. Wi-Fi Beacon/NAN Remote ID frames
   are not decoded here because this decoder does not demodulate Wi-Fi OFDM.
-- **Bands and limits:** the radio tunes 2300–2600 MHz only.
-  - **2.4 GHz ISM:** BLE advertising and BLE Remote ID work with **FSK 2M**;
-    nRF24 1 Mbps and 1 Mbps RC/telemetry with **FSK 2M**; nRF24 2 Mbps and
-    2 Mbps RC with **FSK 4M**; OOK remotes and microwave oven bursts with
-    **OOK 250**.
-  - **13 cm amateur (2.30–2.45 GHz):** narrowband AM/FM can be heard with
-    LISTEN on **OOK 250** or **FSK 250**; weak-signal digital modes need
-    external decoding of the raw ESP-SDR IQ stream.
-  - **2.5 GHz band:** the Visualizer shows energy spikes from nearby 2.5 GHz
-    cellular (Band 41/n41) and 2.45 GHz microwave ovens. Cellular LTE/5G and
-    Wi-Fi are wideband OFDM and encrypted or complex; this decoder does not
-    decode them. Zigbee O-QPSK is also not decoded by the simple FSK slicer.
+- **Microwave / 2.4 GHz Bands (1.84 GHz – 2.8 GHz via ESP32-S3):** the page
+  labels the tuned band in the status line and in the Decoder `BAND` row, and
+  sends the label on USB as `ESP-SDR BAND <MHz> "<band>" uses="<uses>"` and as
+  `band="<band>"` on every `ESP-SDR PKT` line.
+  - **2.4 GHz (2.400–2.4835 GHz) ISM Band:** Wi-Fi, Bluetooth/BLE, Drone
+    Remote ID, nRF24L01+ modules, RC controllers, Zigbee, and wireless
+    cameras/audio. BLE and Remote ID work with **FSK 2M**; nRF24 1 Mbps and
+    1 Mbps RC/telemetry with **FSK 2M**; nRF24 2 Mbps and 2 Mbps RC with
+    **FSK 4M**; OOK remotes and oven bursts with **OOK 250**.
+  - **13-Centimeter Amateur Radio (2.30–2.45 GHz):** Ham radio satellites
+    (like QO-100), weak-signal modes, and custom data links. Narrowband AM/FM
+    can be heard with LISTEN on **OOK 250** or **FSK 250**; weak-signal digital
+    modes need external decoding of the raw ESP-SDR IQ stream. Frequencies
+    2.400–2.450 GHz show both labels: `2.4 GHz ISM / 13 cm Amateur`.
+  - **2.5 GHz Band (2.5–2.8 GHz):** Raw spectrum/interference visibility, for
+    example the energy spikes of nearby 2.5 GHz cellular towers or microwave
+    ovens. Cellular LTE/5G and Wi-Fi are wideband OFDM and encrypted or
+    complex; this decoder does not decode them. Zigbee O-QPSK is also not
+    decoded by the simple FSK slicer.
+  - **Tuning range:** this build tunes 2300–2600 MHz. The ESP32-S3 radio range
+    is labelled 1.84–2.8 GHz; the editable tune range stays inside the
+    calibrated 2300–2600 MHz window.
   - **Snapshot limit:** capture is snapshot data, not a continuous stream.
     High-rate profiles capture one short burst (~1 ms at 2 MS/s, ~0.5 ms at 4 MS/s), so packets must fit inside
     that window. The first 32 bytes of each packet are shown; longer packets

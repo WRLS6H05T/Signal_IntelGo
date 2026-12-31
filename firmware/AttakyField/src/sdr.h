@@ -12,6 +12,14 @@
 
 namespace sdr {
 
+/** Band labels for the ESP-SDR page and USB output. */
+struct BandInfo {
+    const char* name;       // full band label
+    const char* shortName;  // compact label for the status line
+    const char* uses;       // signals and uses in this band
+};
+BandInfo bandInfo(uint32_t mhz);
+
 /** Arms the UART0 RX edge detector. Call once after console::begin(). */
 void begin();
 

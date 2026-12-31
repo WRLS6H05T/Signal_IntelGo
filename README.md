@@ -673,7 +673,14 @@ two games, and no accounts, ads or internet connection.
 
 ### 19 tools in one menu
 
-- **ESP-SDR:** a receive-only 2.4 GHz page with two modes and a footer toggle.
+- **ESP-SDR — Microwave / 2.4 GHz Bands (1.84 GHz – 2.8 GHz via ESP32-S3):**
+  a receive-only page with two modes and a footer toggle. The status line, Decoder
+  `BAND` row and USB output label the tuned band:
+  - **2.4 GHz (2.400–2.4835 GHz) ISM Band:** Wi-Fi, Bluetooth/BLE, Drone Remote ID,
+    nRF24L01+ modules, RC controllers, Zigbee, and wireless cameras/audio.
+  - **13-Centimeter Amateur Radio (2.30–2.45 GHz):** Ham radio satellites (like
+    QO-100), weak-signal modes, and custom data links.
+  - **2.5 GHz Band (2.5–2.8 GHz):** Raw spectrum/interference visibility.
   **VISUALIZER** shows the spectrum and waterfall: tune from 2300 to 2600 MHz by tap or
   swipe, zoom to 16, 8, 4 or 2 MHz and hold the view, and use it to see 2.5 GHz cellular
   or microwave energy spikes. **DECODER** has four profiles: **OOK 250** and **FSK 250**

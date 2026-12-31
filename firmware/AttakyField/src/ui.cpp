@@ -179,7 +179,7 @@ struct ToolRow {
 constexpr int TOOL_COUNT = 19;
 constexpr int AUX_SORT_MAX = 48;
 const ToolRow kTools[TOOL_COUNT] = {
-    {"ESP-SDR", "2.4 GHz waterfall + decoder; packets stream on USB"},
+    {"ESP-SDR", "Microwave / 2.4 GHz bands: ISM, 13 cm ham, 2.5 GHz raw"},
     {"HONEYPOT AP", "open bait SSID, portal, hits and clients"},
     {"CALCULATOR", "simple calculator: add, take, times and divide"},
     {"CHANNELS", "2.4 GHz frame rate, noise and BLE ads"},
@@ -1802,7 +1802,7 @@ const char* auxTitle(int screen) {
         case UI_OPENAPS: return "OPEN WIFI";
         case UI_TWINS: return "SSID TWINS";
         case UI_TERMEDIT: return "SHELL TEXT";
-        case UI_SDR: return "VISUALIZER / DECODER";
+        case UI_SDR: return "ESP-SDR";
         default: return "";
     }
 }
@@ -2781,6 +2781,9 @@ void drawSdrDecoder(const UiView& v) {
     };
     char buf[DEC_COLS];
     const int cols = (w - 16) / 6;
+    const sdr::BandInfo band = sdr::bandInfo((uint32_t)v.sdrFreqMhz);
+    snprintf(buf, sizeof buf, "BAND  %s", band.name);
+    addLine(buf, kText);
     snprintf(buf, sizeof buf, "PROFILE  %s", decoder::profileLabel(v.sdrProfile));
     addLine(buf, kText);
     if (v.sdrBitRateX10 > 0) {
@@ -2904,6 +2907,7 @@ void drawSdr(const UiView& v) {
     const int sx = sdrSpecX();
     const int sw = sdrSpecW();
     const int iy = sdrInfoY();
+    const char* const bandShort = sdr::bandInfo((uint32_t)mhz).shortName;
 
     const uint8_t soundLvl = g_soundPct;
     const bool chromeDirty = !g_sdrChromeValid ||
@@ -2948,10 +2952,11 @@ void drawSdr(const UiView& v) {
             } else if (v.sdrListen && soundLvl == 0) {
                 text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
             } else if (v.sdrListen) {
-                snprintf(buf, sizeof buf, "DECODER AUDIO %s", dm);
+                snprintf(buf, sizeof buf, "DECODER AUDIO %s [%s]", dm, bandShort);
                 text(1, hx0, iy + 20, GREEN, PANEL, buf);
             } else {
-                snprintf(buf, sizeof buf, "%s DECODER %s", v.sdrHold ? "HOLD" : "LIVE", dm);
+                snprintf(buf, sizeof buf, "%s DECODER %s [%s]", v.sdrHold ? "HOLD" : "LIVE", dm,
+                         bandShort);
                 text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
             }
         } else if (v.sdrListen && v.sdrAudioBad) {
@@ -2959,10 +2964,12 @@ void drawSdr(const UiView& v) {
         } else if (v.sdrListen && soundLvl == 0) {
             text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
         } else if (v.sdrListen) {
-            snprintf(buf, sizeof buf, "VISUALIZER AUDIO %dM%s", span, v.sdrHold ? " H" : "");
+            snprintf(buf, sizeof buf, "VISUALIZER AUDIO %dM%s [%s]", span, v.sdrHold ? " H" : "",
+                     bandShort);
             text(1, hx0, iy + 20, GREEN, PANEL, buf);
         } else {
-            snprintf(buf, sizeof buf, "VISUALIZER %s %dMHz", v.sdrHold ? "HOLD" : "LIVE", span);
+            snprintf(buf, sizeof buf, "VISUALIZER %s %dMHz [%s]", v.sdrHold ? "HOLD" : "LIVE", span,
+                     bandShort);
             text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
         }
     }

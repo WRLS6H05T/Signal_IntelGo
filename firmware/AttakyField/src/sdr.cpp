@@ -704,6 +704,23 @@ bool playLine(char* raw) {
 
 namespace sdr {
 
+BandInfo bandInfo(uint32_t mhz) {
+    if (mhz >= 2400u && mhz <= 2450u) {
+        return {"2.4 GHz ISM / 13 cm Amateur", "2.4G+13CM",
+                "Wi-Fi, Bluetooth/BLE, Drone Remote ID, nRF24L01+, RC, Zigbee, cameras/audio; ham weak-signal and custom links"};
+    }
+    if (mhz > 2450u && mhz <= 2483u) {
+        return {"2.4 GHz ISM", "2.4G ISM",
+                "Wi-Fi, Bluetooth/BLE, Drone Remote ID, nRF24L01+, RC, Zigbee, cameras/audio"};
+    }
+    if (mhz >= 2300u && mhz < 2400u) {
+        return {"13 cm Amateur", "13CM",
+                "Ham radio satellites like QO-100, weak-signal modes, custom data links"};
+    }
+    return {"2.5 GHz Band", "2.5GHZ",
+            "Raw spectrum/interference: 2.5 GHz cellular towers, microwave ovens"};
+}
+
 void begin() {
     if (g_state != 0) return;
     gpio_install_isr_service(0);  // ignore ESP_ERR_INVALID_STATE if already installed
