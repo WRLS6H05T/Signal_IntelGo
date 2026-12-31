@@ -96,12 +96,7 @@ void clearSdrDevices() {
     memset(g_view.sdrDevProfile, 0, sizeof g_view.sdrDevProfile);
 }
 
-void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
-    if (p.kind != decoder::PKT_BLE || p.len < 8) return;
-    const uint8_t pduType = p.data[0] & 0x0Fu;
-    if (!(pduType == 0 || pduType == 1 || pduType == 2 || pduType == 4 || pduType == 6)) return;
-    uint8_t addr[6];
-    for (int i = 0; i < 6; i++) addr[i] = p.data[7 - i];
+void recordSdrDeviceInfo(const uint8_t addr[6], const char* info, uint32_t mhz, uint8_t profile) {
     int found = -1;
     for (int i = 0; i < g_sdrDevCount; i++) {
         if (memcmp(g_sdrDevs[i].addr, addr, 6) == 0) {
@@ -112,10 +107,10 @@ void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
     SdrDevEntry e = {};
     if (found >= 0) e = g_sdrDevs[found];
     memcpy(e.addr, addr, 6);
-    if (p.info[0] != '\0' &&
+    if (info != nullptr && info[0] != '\0' &&
         (e.info[0] == '\0' || strcmp(e.info, "BLE ADV") == 0 ||
-         strlen(p.info) > strlen(e.info))) {
-        strncpy(e.info, p.info, sizeof e.info - 1);
+         strlen(info) > strlen(e.info))) {
+        strncpy(e.info, info, sizeof e.info - 1);
         e.info[sizeof e.info - 1] = '\0';
     }
     if (e.info[0] == '\0') strncpy(e.info, "BLE ADV", sizeof e.info - 1);
@@ -132,6 +127,19 @@ void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
     for (int i = count - 1; i > 0; i--) g_sdrDevs[i] = g_sdrDevs[i - 1];
     g_sdrDevs[0] = e;
     g_sdrDevCount = count;
+}
+
+void recordSdrDevice(const decoder::Packet& p, uint32_t mhz, uint8_t profile) {
+    if (p.kind != decoder::PKT_BLE || p.len < 8) return;
+    const uint8_t pduType = p.data[0] & 0x0Fu;
+    if (!(pduType == 0 || pduType == 1 || pduType == 2 || pduType == 4 || pduType == 6)) return;
+    uint8_t addr[6];
+    for (int i = 0; i < 6; i++) addr[i] = p.data[7 - i];
+    recordSdrDeviceInfo(addr, p.info, mhz, profile);
+}
+
+void recordSdrDeviceHint(const decoder::BleDeviceHint& h, uint32_t mhz, uint8_t profile) {
+    recordSdrDeviceInfo(h.addr, "BLE ADV", mhz, profile);
 }
 
 // One lock guards the shared radio table and UI state. The UI task (core 1)
@@ -1949,6 +1957,7 @@ void serviceSdrDecoder() {
     static uint32_t lastDecodeMs = 0;
     static uint32_t lastAudioMs = 0;
     static uint32_t lastUsbEvents = 0;
+    static uint32_t lastDevEvents = 0;
     static uint32_t lastBandMhz = 0;
     if (g_decoderResetReq) {
         g_decoderResetReq = false;
@@ -1956,6 +1965,7 @@ void serviceSdrDecoder() {
         lastDecodeMs = 0;
         lastAudioMs = 0;
         lastUsbEvents = 0;
+        lastDevEvents = 0;
         lastBandMhz = 0;
     }
     if (!g_view.sdrDecoder || g_view.sdrHold) return;
@@ -1971,7 +1981,9 @@ void serviceSdrDecoder() {
         sdr::audioService((uint32_t)g_view.sdrFreqMhz);
     }
     // Capture much more often than before so short BLE adverts are caught.
-    const uint32_t decodeGap = g_view.sdrListen ? 250UL : 15UL;
+    // High-rate profiles run back-to-back: their processing time is the gap.
+    const uint32_t decodeGap = g_view.sdrListen ? 250UL
+                               : (g_view.sdrProfile >= 2 ? 0UL : 15UL);
     if (now - lastDecodeMs < decodeGap) return;
     lastDecodeMs = now;
     uint32_t decim = 64;
@@ -2000,6 +2012,18 @@ void serviceSdrDecoder() {
             }
         }
         lastUsbEvents = newEvents;
+    }
+    const uint32_t newDevEvents = g_decoder.deviceEvents();
+    if (newDevEvents > lastDevEvents) {
+        uint32_t fresh = newDevEvents - lastDevEvents;
+        if (fresh > 4u) fresh = 4u;
+        for (int i = (int)fresh - 1; i >= 0; i--) {
+            decoder::BleDeviceHint h;
+            if (g_decoder.deviceHint(i, h)) {
+                recordSdrDeviceHint(h, (uint32_t)g_view.sdrFreqMhz, g_view.sdrProfile);
+            }
+        }
+        lastDevEvents = newDevEvents;
     }
     lockState();
     g_view.sdrCaptureFail = ok ? 0 : 1;
@@ -2094,7 +2118,7 @@ void radioTask(void* arg) {
         } else if (g_sdrUiActive && !sdr::requested() && g_view.screen == UI_SDR) {
             serviceSdrDecoder();
         }
-        delay(4);
+        delay((g_sdrUiActive && g_view.screen == UI_SDR && g_view.sdrDecoder) ? 1 : 4);
     }
 }
 

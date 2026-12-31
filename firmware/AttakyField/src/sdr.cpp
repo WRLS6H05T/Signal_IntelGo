@@ -461,46 +461,32 @@ bool captureDecoderInternal(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxS
             int32_t uq = 0;
             const uint32_t base = (uint32_t)g * decim;
             if (decim == 4u) {
+                // Combine the 9-tap FIR and 4-sample boxcar into one 10-tap
+                // filter. This gives the same result with fewer loads and
+                // multiplies, so more BLE capture windows fit in each second.
+                static const int32_t kComb[10] = {17, 79, 190, 322, 416, 416, 322, 190, 79, 17};
                 int32_t accI = 0;
                 int32_t accQ = 0;
-                for (uint32_t j = 0; j < 4u; j++) {
-                    int32_t sI = 0;
-                    int32_t sQ = 0;
-                    const int center = (int)(base + j);
-                    if (center >= 4 && center <= rawCount - 5) {
-                        // Fast path: 7 non-zero taps, no bounds checks.
-                        const volatile uint32_t* const p = &g_bank[center - 3];
-                        const int32_t i0 = (int32_t)(p[0] & 0x3ffu) - 512;
-                        const int32_t i1 = (int32_t)(p[1] & 0x3ffu) - 512;
-                        const int32_t i2 = (int32_t)(p[2] & 0x3ffu) - 512;
-                        const int32_t i3 = (int32_t)(p[3] & 0x3ffu) - 512;
-                        const int32_t i4 = (int32_t)(p[4] & 0x3ffu) - 512;
-                        const int32_t i5 = (int32_t)(p[5] & 0x3ffu) - 512;
-                        const int32_t i6 = (int32_t)(p[6] & 0x3ffu) - 512;
-                        sI = i0 * 17 + i1 * 62 + i2 * 111 + i3 * 132 +
-                             i4 * 111 + i5 * 62 + i6 * 17;
-                        const int32_t q0 = (int32_t)((p[0] >> 10) & 0x3ffu) - 512;
-                        const int32_t q1 = (int32_t)((p[1] >> 10) & 0x3ffu) - 512;
-                        const int32_t q2 = (int32_t)((p[2] >> 10) & 0x3ffu) - 512;
-                        const int32_t q3 = (int32_t)((p[3] >> 10) & 0x3ffu) - 512;
-                        const int32_t q4 = (int32_t)((p[4] >> 10) & 0x3ffu) - 512;
-                        const int32_t q5 = (int32_t)((p[5] >> 10) & 0x3ffu) - 512;
-                        const int32_t q6 = (int32_t)((p[6] >> 10) & 0x3ffu) - 512;
-                        sQ = q0 * 17 + q1 * 62 + q2 * 111 + q3 * 132 +
-                             q4 * 111 + q5 * 62 + q6 * 17;
-                    } else {
-                        for (int t = 1; t < 8; t++) {
-                            int idx = center + t - 4;
-                            if (idx < 0) idx = 0;
-                            else if (idx >= rawCount) idx = rawCount - 1;
-                            const uint32_t w = g_bank[idx];
-                            const int32_t coeff = kFir[t];
-                            sI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
-                            sQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
-                        }
+                const int start = (int)base - 3;
+                if (start >= 0 && start + 9 < rawCount) {
+                    const volatile uint32_t* const p = &g_bank[start];
+#pragma GCC unroll 10
+                    for (int t = 0; t < 10; t++) {
+                        const uint32_t w = p[t];
+                        const int32_t coeff = kComb[t];
+                        accI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
+                        accQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
                     }
-                    accI += sI;
-                    accQ += sQ;
+                } else {
+                    for (int t = 0; t < 10; t++) {
+                        int idx = start + t;
+                        if (idx < 0) idx = 0;
+                        else if (idx >= rawCount) idx = rawCount - 1;
+                        const uint32_t w = g_bank[idx];
+                        const int32_t coeff = kComb[t];
+                        accI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
+                        accQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
+                    }
                 }
                 ui = (accI + 256) >> 9;
                 uq = (accQ + 256) >> 9;

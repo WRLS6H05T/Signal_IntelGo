@@ -683,14 +683,16 @@ two games, and no accounts, ads or internet connection.
   - **2.5 GHz Band (2.5–2.8 GHz):** Raw spectrum/interference visibility.
   **VISUALIZER** shows the spectrum and waterfall: tune from 2300 to 2600 MHz by tap or
   swipe, zoom to 16, 8, 4 or 2 MHz and hold the view, and use it to see 2.5 GHz cellular
-  or microwave energy spikes. **DECODER** has four profiles: **OOK 250** and **FSK 250**
-  for narrowband OOK/FSK remotes, sensors and data links, **FSK 2M** for BLE advertising,
-  Drone Remote ID (BLE UUID `0xFFFA`), nRF24 1 Mbps and 1 Mbps RC, and **FSK 4M** for
-  nRF24 2 Mbps and 2 Mbps RC. It shows packets as hex and ASCII, decodes BLE device
-  names and Remote ID message types, can play AM/NFM audio on the speaker, and sends
-  each decoded packet as an `ESP-SDR PKT` line over USB. The app can also use the
-  ESP-SDR USB protocol for raw IQ. Wi-Fi, cellular LTE/5G and Zigbee OQPSK are not
-  decoded by this decoder.
+  or microwave energy spikes.   **DECODER** has four profiles. **OOK 250** and **FSK 250** use the narrowband
+  250 kS/s path for OOK/AM and slow FSK signals (sensors, simple remotes and slow
+  telemetry). They do not decode BLE or wideband links. **FSK 2M** and **FSK 4M** use the
+  high-rate 4 MS/s path for BLE advertising, Drone Remote ID (BLE UUID `0xFFFA`), nRF24
+  1/2 Mbps and 1/2 Mbps RC. It shows packets as hex and ASCII and sends each decoded
+  packet as an `ESP-SDR PKT` line over USB. BLE labels show a device name only when a
+  captured packet has a name field. Many devices send their name only in a scan
+  response, so their address stays labelled `BLE ADV` until a scan response is captured.
+  It can also play AM/NFM audio on the speaker. The app can use the ESP-SDR USB protocol
+  for raw IQ. Wi-Fi, cellular LTE/5G and Zigbee OQPSK are not decoded by this decoder.
 - **Honeypot AP:** an open bait network with a local captive portal, a hit counter and a
   client list.
 - **Channels:** 2.4 GHz frame rate, noise and BLE advert count.

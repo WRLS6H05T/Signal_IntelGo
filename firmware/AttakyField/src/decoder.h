@@ -2,16 +2,19 @@
 //
 // Works on decimated complex I/Q samples from sdr::captureDecoder(). Each
 // profile selects the sample rate and demodulator:
-//   0  AM/OOK 250 kS/s  narrowband OOK/ASK sensors, remotes, oven bursts
-//   1  FM/FSK 250 kS/s  narrowband FSK remotes, telemetry, audio
-//   2  FM/FSK 2 MS/s    BLE 1M, nRF24 1M, 500 kbps-1 Mbps RC/telemetry
-//   3  FM/FSK 4 MS/s    nRF24 2M, 2 Mbps RC/telemetry
+//   0  OOK 250 kS/s narrowband: OOK/AM only (sensors, remotes, oven bursts)
+//   1  slow FSK 250 kS/s narrowband: slow FSK remotes, telemetry, NFM audio
+//   2  high-rate FSK 2M at 4 MS/s capture: BLE 1M, Remote ID, nRF24 1M, RC
+//   3  high-rate FSK 4M at 4 MS/s capture: BLE, nRF24 2M, RC
 //
-// A simple edge-timed bit clock feeds sync detection. Low-rate profiles look
+// A simple edge-timed bit clock feeds sync detection. Narrowband profiles look
 // for a 16-bit 0xAA 0xAA preamble (or 0x55 0x55). High-rate profiles look for
 // an 8-bit 0xAA/0x55 preamble and the BLE advertising access address
 // 0x8E89BED6. BLE advertising payloads are parsed for device names and
 // ASTM F3411 Drone Remote ID service data (UUID 0xFFFA, app code 0x0D).
+// BLE names appear only when a captured packet has AD type 0x08/0x09. A
+// device that sends its name only in a scan response stays "BLE ADV" until
+// a scan response is captured.
 //
 // Pure math: no Arduino calls, so the radio task can run it on core 0 while
 // the UI task draws the result on core 1.
@@ -44,11 +47,18 @@ struct Packet {
     uint8_t data[MAX_PACKET_BYTES] = {0};
 };
 
+// Address seen in a BLE advertising header, even when the rest of the frame
+// is incomplete or fails CRC. Used so the Devices list can show the address.
+struct BleDeviceHint {
+    uint8_t pduType = 0;
+    uint8_t addr[6] = {0};
+};
+
 /** Decoder profile properties. Out-of-range profiles fall back to profile 0. */
 uint32_t profileRate(uint8_t profile);
 uint8_t profileDemod(uint8_t profile);
 bool profileHighRate(uint8_t profile);
-const char* profileLabel(uint8_t profile);  // "FM/FSK 2MS/s"
+const char* profileLabel(uint8_t profile);  // "FSK 2M 4MS/s (BLE)"
 const char* profileShort(uint8_t profile);  // "FSK 2M"
 /** BLE channel index for an exact MHz tune, or -1 if not a BLE channel. */
 int bleChannelForMhz(uint32_t mhz);
@@ -83,6 +93,10 @@ class Decoder {
     int packetCount() const { return g_packetCount; }
     /** 0 = newest packet, 1 = previous. Null when out of range. */
     const Packet* packet(int newestIndex) const;
+    /** Total BLE address hints since reset. */
+    uint32_t deviceEvents() const { return g_deviceEvents; }
+    /** 0 = newest hint. False when out of range. */
+    bool deviceHint(int newestIndex, BleDeviceHint& out) const;
     /** Last 32 demodulated bits, newest in bit 0. */
     uint32_t lastBits() const { return g_lastBits; }
 
@@ -97,7 +111,8 @@ class Decoder {
     void resetBleSampler();
     void processBleSample(uint8_t phase, bool rawBit, uint8_t channel);
     void finishBleStream(int idx, bool complete);
-    void storeBlePacket(const uint8_t* data, int len);
+    bool storeBlePacket(const uint8_t* data, int len);
+    void storeBleHint(const uint8_t* data, int len);
 
     uint8_t g_profile = 0;
     uint8_t g_demod = DEMOD_OOK;
@@ -142,10 +157,15 @@ class Decoder {
     int g_packetCount = 0;
     uint32_t g_packetEvents = 0;
     uint32_t g_lastBits = 0;
+    static constexpr int MAX_HINTS = 4;
+    BleDeviceHint g_hints[MAX_HINTS] = {};
+    int g_hintHead = 0;
+    int g_hintCount = 0;
+    uint32_t g_deviceEvents = 0;
 
-    // Parallel 1 Msym/s samplers for high-rate FSK profiles: 2 streams at
-    // 2 MS/s, 4 streams at 4 MS/s. Each stream searches for the BLE access
-    // address, then dewhitens and stores advertising packets.
+    // Parallel 1 Msym/s samplers for high-rate FSK profiles at 4 MS/s:
+    // 4 streams, one per symbol timing phase. Each stream searches for the
+    // BLE access address, then dewhitens and stores advertising packets.
     static constexpr int BLE_STREAMS = 4;
     uint32_t g_bleReg[BLE_STREAMS] = {};
     bool g_bleActive[BLE_STREAMS] = {};

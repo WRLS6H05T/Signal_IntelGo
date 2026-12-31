@@ -270,23 +270,26 @@ Decoder:
   Core/Gamepad left/right also cycles the profile. Up/down and swipes tune
   1 MHz; tap tuning is Visualizer only.
 - **Devices list:** footer **DEVICES** opens the list of decoded devices, like
-  the ESPsoup finds list. Each row shows the BLE name or Remote ID message,
-  the 6-byte address, hit count, frequency and profile. Up/down scrolls, and
-  **BACK** returns to Decoder. **MAIN** returns to Signal IntelGo. The list
-  holds the newest 6 BLE devices until the ESP-SDR tool is closed.
+  the ESPsoup finds list. Each row shows `BLE ADV` for an address with no
+  captured name, a BLE name from a captured packet, or a Remote ID message,
+  followed by the 6-byte address, hit count, frequency and profile. Up/down
+  scrolls, and **BACK** returns to Decoder. **MAIN** returns to Signal IntelGo.
+  The list holds the newest 6 BLE devices until the ESP-SDR tool is closed.
 - **Profiles:**
 
   | Profile | Sample rate | Capture | Use |
   |---|---|---|---|
-  | **OOK 250** | 250 kS/s | 8 bursts, ~8 ms | AM/OOK sensors, 2.4 GHz OOK remotes, microwave oven bursts |
-  | **FSK 250** | 250 kS/s | 8 bursts, ~8 ms | Narrowband FM/FSK remotes, telemetry, data links |
-  | **FSK 2M** | 2 MS/s | 1 burst, ~1 ms | BLE 1M advertising, nRF24 1 Mbps, 1 Mbps RC/telemetry |
-  | **FSK 4M** | 4 MS/s | 1 burst, ~0.5 ms | nRF24 2 Mbps, 2 Mbps RC/telemetry |
+  | **OOK 250** | 250 kS/s | 8 bursts, ~8 ms | Narrowband OOK/AM only: sensors, 2.4 GHz OOK remotes, microwave oven bursts. No BLE. |
+  | **FSK 250** | 250 kS/s | 8 bursts, ~8 ms | Narrowband slow FSK only: slow FSK remotes, telemetry and NFM audio. No BLE. |
+  | **FSK 2M** | 4 MS/s | 1 burst, ~1 ms | High-rate FSK: BLE advertising (1M), Remote ID, nRF24 1 Mbps, 1 Mbps RC |
+  | **FSK 4M** | 4 MS/s | 1 burst, ~1 ms | High-rate FSK: BLE advertising, nRF24 2 Mbps, 2 Mbps RC |
 
 - **Decimation:** the radio task on core 0 captures back-to-back 16 MS/s
-  bursts and boxcar-decimates them 64:1, 8:1 or 4:1 to 250 kS/s, 2 MS/s or
-  4 MS/s complex I/Q. The UI task on core 1 draws the screen, so redraws do
-  not steal capture time.
+  bursts. The 250 kS/s profiles boxcar-decimate 64:1. Both high-rate profiles
+  use a 9-tap low-pass filter and 4:1 boxcar decimation to 4 MS/s complex I/Q.
+  The narrowband path covers OOK and slow FSK only. The high-rate path covers
+  BLE. The UI task on core 1 draws the screen, so redraws do not steal capture
+  time.
 - **AM/OOK:** magnitude `sqrt(I*I + Q*Q)` with a fast envelope and a slow
   moving-average threshold extract 1s and 0s.
 - **FM/FSK:** the phase difference between samples,
@@ -309,7 +312,12 @@ Decoder:
   first. Its PDU length is checked, advertising data elements are parsed, and
   the device name (AD types 0x08/0x09) or **REMOTE ID** service data is shown
   above the raw hex. The screen label gives the BLE device name or the Remote
-  ID message type.
+  ID message type. **BLE names appear only when a captured packet contains a
+  name field.** Many devices, such as scan-response-only beacons, send the
+  name only in a scan response. The passive decoder does not send scan
+  requests. Such a device stays `BLE ADV` with its address until an active
+  scanner nearby causes a scan response and the decoder captures that
+  response.
 - **Drone Remote ID (BLE):** Service Data AD type `0x16`, UUID `0xFFFA`, app
   code `0x0D` (Open Drone ID / ASTM F3411) is recognized. The screen shows
   `REMOTE ID Basic ID`, `Location`, `Self ID`, `System`, `Operator ID` or
@@ -321,9 +329,11 @@ Decoder:
   `band="<band>"` on every `ESP-SDR PKT` line.
   - **2.4 GHz (2.400–2.4835 GHz) ISM Band:** Wi-Fi, Bluetooth/BLE, Drone
     Remote ID, nRF24L01+ modules, RC controllers, Zigbee, and wireless
-    cameras/audio. BLE and Remote ID work with **FSK 2M**; nRF24 1 Mbps and
-    1 Mbps RC/telemetry with **FSK 2M**; nRF24 2 Mbps and 2 Mbps RC with
-    **FSK 4M**; OOK remotes and oven bursts with **OOK 250**.
+    cameras/audio. The narrowband **OOK 250** profile covers OOK/AM, and
+    **FSK 250** covers slow FSK only. The high-rate **FSK 2M** and **FSK 4M**
+    profiles capture at 4 MS/s and cover BLE advertising and Remote ID, plus
+    nRF24 and RC links (1 Mbps and 2 Mbps). OOK remotes and oven bursts use
+    **OOK 250**.
   - **13-Centimeter Amateur Radio (2.30–2.45 GHz):** Ham radio satellites
     (like QO-100), weak-signal modes, and custom data links. Narrowband AM/FM
     can be heard with LISTEN on **OOK 250** or **FSK 250**; weak-signal digital
@@ -338,9 +348,9 @@ Decoder:
     is labelled 1.84–2.8 GHz; the editable tune range stays inside the
     calibrated 2300–2600 MHz window.
   - **Snapshot limit:** capture is snapshot data, not a continuous stream.
-    High-rate profiles capture one short burst (~1 ms at 2 MS/s, ~0.5 ms at 4 MS/s), so packets must fit inside
-    that window. The first 32 bytes of each packet are shown; longer packets
-    are marked `(first 32)`.
+    Both high-rate profiles capture one short burst (~1 ms at 4 MS/s), so
+    packets and scan responses must fit inside that window. The first 32 bytes
+    of each packet are shown; longer packets are marked `(first 32)`.
 - **Listen:** turns on best-effort AM envelope audio for **AM/OOK** and NFM
   discriminator audio for **FM/FSK** on the Media I/O NS4168 speaker amp over
   I2S at 32 kHz. The Attaky Core and Media I/O datasheets map NS4168 BCLK
@@ -405,7 +415,7 @@ row 1, followed by the CYD tools:
 
 | Row | Tool | What it shows |
 |---|---|---|
-| 1 | ESP-SDR | Full-screen receive-only 2.4 GHz page with a **VISUALIZER / DECODER** toggle: waterfall with tap/step tuning, 16/8/4/2 MHz zoom and HOLD/RUN; Decoder with AM/OOK and FM/FSK demodulation, multi-rate profiles, BLE/Remote ID parsing, hex/ASCII packet view, AM/NFM speaker listen and USB packet lines |
+| 1 | ESP-SDR | Full-screen receive-only 2.4 GHz page with a **VISUALIZER / DECODER** toggle: waterfall with tap/step tuning, 16/8/4/2 MHz zoom and HOLD/RUN; Decoder with narrowband OOK/slow FSK profiles and high-rate 4 MS/s FSK 2M/4M profiles for BLE/Remote ID parsing, scan-response names, hex/ASCII packet view, AM/NFM speaker listen and USB packet lines |
 | 2 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count |
 | 3 | Probe watch | Clients that sent probe requests, by count and maker |
 | 4 | WPS survey | APs with WPS IE, locked/configured state, channel, maker |

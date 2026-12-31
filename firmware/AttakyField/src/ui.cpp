@@ -2829,7 +2829,9 @@ void drawSdrDecoder(const UiView& v) {
 
     if (v.sdrPktCount == 0) {
         addLine("NO PACKETS YET", kText);
-        addLine("LOOK FOR SYNC 0xAA 0xAA", kText);
+        const bool highRate = decoder::profileHighRate(v.sdrProfile);
+        addLine(highRate ? "LOOK FOR BLE AA / 0xAA" : "NARROWBAND OOK / SLOW FSK", kText);
+        addLine(highRate ? "NAMES NEED A SCAN RESPONSE" : "LOOK FOR SYNC 0xAA 0xAA", kText);
     } else {
         for (int pi = 0; pi < v.sdrPktCount && pi < 2; pi++) {
             const uint8_t total = v.sdrPktLen[pi];
@@ -3219,15 +3221,15 @@ void drawSdrDevices(const UiView& v) {
     text(2, 12, 6, FG, PANEL, "ESP-SDR DEVICES");
     snprintf(buf, sizeof buf, "%u FOUND", (unsigned)v.sdrDevCount);
     textRight(1, screenW() - 12, 10, GREEN, PANEL, buf);
-    text(1, 12, 24, DIM, PANEL, "BLE adverts, names and Drone Remote ID");
+    text(1, 12, 24, DIM, PANEL, "BLE adverts, scan names, Remote ID");
     int maxTop = v.sdrDevCount > rows ? v.sdrDevCount - rows : 0;
     int first = v.toolTop;
     if (first > maxTop) first = maxTop;
     if (first < 0) first = 0;
     if (v.sdrDevCount == 0) {
         text(1, 12, top + 8, DIM, PANEL, "NO BLE DEVICES YET");
-        text(1, 12, top + 24, DIM, PANEL, "USE FSK 2M ON BLE CHANNEL 37/38/39");
-        text(1, 12, top + 40, DIM, PANEL, "REMOTE ID AND BLE NAMES APPEAR HERE");
+        text(1, 12, top + 24, DIM, PANEL, "USE FSK 2M/4M ON BLE 37/38/39");
+        text(1, 12, top + 40, DIM, PANEL, "NAMES NEED A SCAN RESPONSE");
         return;
     }
     int y = top;
