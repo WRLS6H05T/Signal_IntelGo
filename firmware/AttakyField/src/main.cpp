@@ -20,6 +20,7 @@
 #include "blephantom.h"
 #include "blespam.h"
 #include "console.h"
+#include "decoder.h"
 #include "hw.h"
 #include "phantom.h"
 #include "radio.h"
@@ -67,6 +68,13 @@ bool g_lastSpotted = false;
 int g_gameDragDir = 0;  // live drag direction while steering GHOAZE
 volatile bool g_sdrUiActive = false;
 
+// Decoder capture and demod run on the radio task (core 0); the UI task only
+// reads the snapshot copied into g_view under g_stateLock.
+decoder::Decoder g_decoder;
+volatile bool g_decoderResetReq = false;
+float g_decI[sdr::DECODER_MAX_SAMPLES];
+float g_decQ[sdr::DECODER_MAX_SAMPLES];
+
 // One lock guards the shared radio table and UI state. The UI task (core 1)
 // and the radio task (core 0) never read or change the table at the same time.
 SemaphoreHandle_t g_stateLock = nullptr;
@@ -95,6 +103,8 @@ uint8_t g_pmMac[6] = {0};
 uint8_t g_pmChan = 1;
 
 void clampToolSelection();
+void clearSdrDecoderView();
+void toggleSdrListen();
 
 void clampSelection() {
     const int n = radio::orderCount();
@@ -444,6 +454,10 @@ void serviceSdr() {
         sdr::stopMonitor();
         g_view.sdrListen = false;
         g_view.sdrAudioBad = false;
+        g_view.sdrDecoder = false;
+        g_view.sdrDemod = 0;
+        clearSdrDecoderView();
+        g_decoderResetReq = true;
         hw::led(4);
     } else {
         // The SDR host is gone: bring the sensor radio and console back.
@@ -558,11 +572,16 @@ void openToolScreen(UiScreen screen) {
 
 void leaveSdrUi() {
     sdr::stopMonitor();
+    sdr::audioEnable(false);
     if (g_sdrUiActive || g_view.screen == UI_SDR) radio::begin();
     console::resetInput();
     g_sdrUiActive = false;
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
+    g_view.sdrDecoder = false;
+    g_view.sdrDemod = 0;
+    clearSdrDecoderView();
+    g_decoderResetReq = true;
     g_lastSweep = millis();
     hw::led(1);
     g_dirty = true;
@@ -575,7 +594,11 @@ void enterSdrTool() {
     g_sdrUiActive = true;
     g_view.sdrListen = false;
     g_view.sdrAudioBad = false;
+    g_view.sdrDecoder = false;
+    g_view.sdrDemod = 0;
     g_view.sdrHold = false;
+    clearSdrDecoderView();
+    g_decoderResetReq = true;
     hw::led(4);
     openToolScreen(UI_SDR);
     g_lastSdrRefresh = 0;
@@ -603,14 +626,50 @@ void cycleSdrZoom() {
     g_dirty = true;
 }
 
+void clearSdrDecoderView() {
+    g_view.sdrLocked = false;
+    g_view.sdrCaptureFail = 0;
+    g_view.sdrBitRateX10 = 0;
+    g_view.sdrPkts = 0;
+    g_view.sdrPktCount = 0;
+    g_view.sdrPktLen[0] = 0;
+    g_view.sdrPktLen[1] = 0;
+    memset(g_view.sdrPktData, 0, sizeof g_view.sdrPktData);
+    g_view.sdrBits = 0;
+    g_view.sdrCollect = 0;
+}
+
+void toggleSdrMode() {
+    g_view.sdrDecoder = !g_view.sdrDecoder;
+    if (!g_view.sdrDecoder && g_view.sdrListen) toggleSdrListen();
+    g_view.sdrHold = false;
+    g_view.sdrAudioBad = false;
+    clearSdrDecoderView();
+    g_decoderResetReq = true;
+    g_lastSdrRefresh = 0;
+    g_dirty = true;
+}
+
+void cycleSdrDemod() {
+    if (!g_view.sdrDecoder) return;
+    g_view.sdrDemod = (uint8_t)((g_view.sdrDemod + 1) & 1);
+    clearSdrDecoderView();
+    g_decoderResetReq = true;
+    if (g_view.sdrListen) sdr::audioSetMode(g_view.sdrDemod);
+    g_lastSdrRefresh = 0;
+    g_dirty = true;
+}
+
 void toggleSdrListen() {
+    if (!g_view.sdrDecoder) return;
     if (g_view.sdrListen) {
         g_view.sdrListen = false;
         g_view.sdrAudioBad = false;
         sdr::audioEnable(false);
     } else {
-        // PWR is the SDR audio key: if sound was set to 0, turn it back on.
+        // If sound was set to 0, turn it back on so listen is audible.
         if (ui::soundPct() == 0) ui::setSoundPct(70);
+        sdr::audioSetMode(g_view.sdrDemod);
         if (sdr::audioEnable(true)) {
             g_view.sdrListen = true;
             g_view.sdrAudioBad = false;
@@ -923,6 +982,11 @@ void tapFooter(int slot) {
             g_view.screen = UI_LIST;
             leaveSdrUi();
             refreshFilter();
+        } else if (slot == 1) {
+            toggleSdrMode();
+        } else if (g_view.sdrDecoder) {
+            if (slot == 2) cycleSdrDemod();
+            else if (slot == 3) toggleSdrListen();
         } else {
             cycleSdrZoom();
         }
@@ -1342,14 +1406,22 @@ void handleButtons() {
             }
             break;
         case UI_SDR:
-            // Core SELECT/ENTER toggles HOLD (the on-screen row is removed).
-            // Up/down and left/right both step the tuned frequency by 1 MHz.
+            // SELECT toggles HOLD. Up/down tunes 1 MHz. In Visualizer,
+            // left/right tunes; in Decoder, left/right cycles AM/OOK and
+            // FM/FSK and the context key toggles LISTEN.
             if (ok) toggleSdrHold();
             else if (up) setSdrFreqDelta(+1);
             else if (down) setSdrFreqDelta(-1);
-            else if (left) setSdrFreqDelta(-1);
-            else if (right) setSdrFreqDelta(+1);
-            else if (act) toggleSdrHold();
+            else if (left) {
+                if (g_view.sdrDecoder) cycleSdrDemod();
+                else setSdrFreqDelta(-1);
+            } else if (right) {
+                if (g_view.sdrDecoder) cycleSdrDemod();
+                else setSdrFreqDelta(+1);
+            } else if (act) {
+                if (g_view.sdrDecoder) toggleSdrListen();
+                else toggleSdrHold();
+            }
             break;
         case UI_ENUM: {
             const int pages = ui::enumPages(g_view.enumText);
@@ -1608,8 +1680,9 @@ void handleTouch(const hw::Touch& t) {
         }
         default: break;
     }
-    if (g_view.screen == UI_SDR) {
-        // Bottom row is the footer (MAIN gold, Z 16M). Sound is the PWR button.
+    if (g_view.screen == UI_SDR && !g_view.sdrDecoder) {
+        // Visualizer: tap the spectrum or waterfall to tune. Decoder has no
+        // frequency axis; swipes and up/down tune instead.
         if (ui::sdrTapZone(t.x, t.y) != 0) {
             setSdrFreq(ui::sdrTapFreq(t.x, g_view.sdrFreqMhz, g_view.sdrZoom));
             return;
@@ -1732,6 +1805,54 @@ void handleTouch(const hw::Touch& t) {
 // scan polling, honeypot, monitor/packet capture, BLE spam/phantom, the USB
 // console and the standalone sweep timer. The shared lock keeps the radio
 // table and UI state consistent with the UI task.
+void serviceSdrDecoder() {
+    static uint32_t lastDecodeMs = 0;
+    static uint32_t lastAudioMs = 0;
+    if (g_decoderResetReq) {
+        g_decoderResetReq = false;
+        g_decoder.setDemod(g_view.sdrDemod);
+        lastDecodeMs = 0;
+        lastAudioMs = 0;
+    }
+    if (!g_view.sdrDecoder || g_view.sdrHold) return;
+    const uint32_t now = millis();
+    if (g_view.sdrListen && now - lastAudioMs >= 25UL) {
+        lastAudioMs = now;
+        sdr::audioService((uint32_t)g_view.sdrFreqMhz);
+    }
+    if (now - lastDecodeMs < (g_view.sdrListen ? 250UL : 150UL)) return;
+    lastDecodeMs = now;
+    int n = 0;
+    const bool ok = sdr::captureDecoder((uint32_t)g_view.sdrFreqMhz, g_decI, g_decQ,
+                                        sdr::DECODER_MAX_SAMPLES, n);
+    if (ok) g_decoder.feed(g_decI, g_decQ, n, now);
+    lockState();
+    g_view.sdrCaptureFail = ok ? 0 : 1;
+    g_view.sdrLocked = g_decoder.collecting();
+    g_view.sdrCollect = (uint8_t)g_decoder.collectBytes();
+    g_view.sdrBits = g_decoder.lastBits();
+    const float rate = g_decoder.bitRate();
+    g_view.sdrBitRateX10 = (uint16_t)(rate * 10.0f + 0.5f);
+    g_view.sdrPkts = g_decoder.packetEvents();
+    int count = g_decoder.packetCount();
+    if (count > 2) count = 2;
+    g_view.sdrPktCount = (uint8_t)count;
+    for (int i = 0; i < 2; i++) {
+        g_view.sdrPktLen[i] = 0;
+        memset(g_view.sdrPktData[i], 0, sizeof g_view.sdrPktData[i]);
+        if (i < count) {
+            const decoder::Packet* const p = g_decoder.packet(i);
+            if (p != nullptr) {
+                g_view.sdrPktLen[i] = p->len;
+                const int copy = p->len > 32 ? 32 : p->len;
+                memcpy(g_view.sdrPktData[i], p->data, (size_t)copy);
+            }
+        }
+    }
+    unlockState();
+    g_dirty = true;
+}
+
 void radioTask(void* arg) {
     (void)arg;
     for (;;) {
@@ -1773,6 +1894,8 @@ void radioTask(void* arg) {
                 }
             }
             unlockState();
+        } else if (g_sdrUiActive && !sdr::requested() && g_view.screen == UI_SDR) {
+            serviceSdrDecoder();
         }
         delay(4);
     }

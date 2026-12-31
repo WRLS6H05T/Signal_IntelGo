@@ -423,7 +423,58 @@ bool captureSpectrumInternal(uint32_t mhz, int8_t* out, int nBins) {
     return true;
 }
 
-// --- local NFM listen path: shared NS4168 speaker amp (Media I/O) ---
+// Decoder capture: chain several 16 MS/s bursts and boxcar-decimate each to
+// 250 kS/s. Per-burst DC is removed and raw Q is negated (standard I/Q).
+bool captureDecoderInternal(uint32_t mhz, float* outI, float* outQ, int maxSamples,
+                            int& outCount) {
+    outCount = 0;
+    if (outI == nullptr || outQ == nullptr || maxSamples < sdr::DECODER_BURST_SAMPLES) {
+        return false;
+    }
+    if (!prepareRadio(mhz)) return false;
+    int bursts = maxSamples / sdr::DECODER_BURST_SAMPLES;
+    if (bursts > sdr::DECODER_BURSTS) bursts = sdr::DECODER_BURSTS;
+    int written = 0;
+    for (int b = 0; b < bursts; b++) {
+        if (!captureRaw(sdr::DECODER_BURST_SAMPLES * sdr::DECODER_DECIM, false)) {
+            if (b == 0) return false;
+            break;
+        }
+        float* const di = outI + written;
+        float* const dq = outQ + written;
+        float sumI = 0.0f;
+        float sumQ = 0.0f;
+        for (int g = 0; g < sdr::DECODER_BURST_SAMPLES; g++) {
+            uint32_t ui = 0;
+            uint32_t uq = 0;
+            const uint32_t base = (uint32_t)g * sdr::DECODER_DECIM;
+            for (uint32_t k = 0; k < sdr::DECODER_DECIM; k += 4) {
+                const uint32_t w0 = g_bank[base + k];
+                const uint32_t w1 = g_bank[base + k + 1u];
+                const uint32_t w2 = g_bank[base + k + 2u];
+                const uint32_t w3 = g_bank[base + k + 3u];
+                ui += (w0 & 0x3ffu) + (w1 & 0x3ffu) + (w2 & 0x3ffu) + (w3 & 0x3ffu);
+                uq += ((w0 >> 10) & 0x3ffu) + ((w1 >> 10) & 0x3ffu) +
+                      ((w2 >> 10) & 0x3ffu) + ((w3 >> 10) & 0x3ffu);
+            }
+            di[g] = (float)ui;
+            dq[g] = (float)uq;
+            sumI += di[g];
+            sumQ += dq[g];
+        }
+        const float meanI = sumI / (float)sdr::DECODER_BURST_SAMPLES;
+        const float meanQ = sumQ / (float)sdr::DECODER_BURST_SAMPLES;
+        for (int g = 0; g < sdr::DECODER_BURST_SAMPLES; g++) {
+            di[g] -= meanI;
+            dq[g] = -(dq[g] - meanQ);
+        }
+        written += sdr::DECODER_BURST_SAMPLES;
+    }
+    outCount = written;
+    return written > 0;
+}
+
+// --- local NFM/AM listen path: shared NS4168 speaker amp (Media I/O) ---
 // The amplifier uses the legacy I2S setup in speaker.cpp (same pins and
 // format as the working Attaky Core audio path). This part only makes the
 // decimated NFM PCM and feeds it to the speaker module.
@@ -434,6 +485,7 @@ constexpr uint32_t AUDIO_OUT = AUDIO_GROUPS - 1u;          // 30 mono samples pe
 constexpr uint32_t AUDIO_DMA_FRAMES = 180u;                // PCM frames per write
 
 bool g_audioOn = false;
+uint8_t g_audioMode = 0;  // 0 = AM/OOK envelope, 1 = FM/FSK NFM
 float g_audioLp = 0.0f;
 uint32_t g_audioMhz = 0;
 uint32_t g_audioPending = 0;  // mono frames waiting in g_audioPcm
@@ -455,10 +507,16 @@ bool audioEnable(bool on) {
     g_audioLp = 0.0f;
     g_audioMhz = 0;
     g_audioPending = 0;
-    Serial.printf("[SDR] audio on: NS4168 I2S 16 kHz NFM, volume %u%%\n",
-                  (unsigned)speaker::volume());
+    Serial.printf("[SDR] audio on: NS4168 I2S 32 kHz %s, volume %u%%\n",
+                  g_audioMode == 0 ? "AM" : "NFM", (unsigned)speaker::volume());
     speaker::beepStart();
     return true;
+}
+
+void audioSetModeInternal(uint8_t mode) {
+    g_audioMode = (mode == 1) ? 1u : 0u;
+    g_audioLp = 0.0f;
+    g_audioPending = 0;
 }
 
 void audioService(uint32_t mhz) {
@@ -505,24 +563,47 @@ void audioService(uint32_t mhz) {
     const float meanI = sumI / (float)AUDIO_GROUPS;
     const float meanQ = sumQ / (float)AUDIO_GROUPS;
 
-    // FM discriminator (phase difference), one-pole audio low-pass and a
-    // software volume scale. The first sample of every burst is skipped so
-    // the snapshot phase jump is not heard as a click.
+    // One-pole audio low-pass and a software volume scale. The first sample
+    // of every burst is skipped so the snapshot jump is not heard as a click.
     const float gain = (float)volume * 70.0f;  // linear volume scale
-    for (uint32_t g = 0; g + 1u < AUDIO_GROUPS; g++) {
-        // Standard I/Q has Q negated relative to the raw dump.
-        const float a = gi[g] - meanI;
-        const float b = -(gq[g] - meanQ);
-        const float c = gi[g + 1u] - meanI;
-        const float d = -(gq[g + 1u] - meanQ);
-        const float ang = atan2f(a * d - b * c, a * c + b * d);
-        g_audioLp += 0.65f * (ang - g_audioLp);
-        int32_t s = (int32_t)(g_audioLp * gain);
-        if (s > 32767) s = 32767;
-        if (s < -32768) s = -32768;
-        g_audioPcm[2u * g_audioPending] = (int16_t)s;
-        g_audioPcm[2u * g_audioPending + 1u] = (int16_t)s;
-        g_audioPending++;
+    if (g_audioMode == 0) {
+        // AM/OOK: envelope magnitude with the burst mean removed.
+        float mag[AUDIO_GROUPS];
+        float sumMag = 0.0f;
+        for (uint32_t g = 0; g < AUDIO_GROUPS; g++) {
+            const float a = gi[g] - meanI;
+            const float b = -(gq[g] - meanQ);
+            mag[g] = sqrtf(a * a + b * b);
+            sumMag += mag[g];
+        }
+        const float meanMag = sumMag / (float)AUDIO_GROUPS;
+        for (uint32_t g = 0; g + 1u < AUDIO_GROUPS; g++) {
+            const float am = meanMag > 1.0f ? (mag[g] - meanMag) / meanMag : 0.0f;
+            g_audioLp += 0.65f * (am - g_audioLp);
+            int32_t s = (int32_t)(g_audioLp * gain * 2.0f);
+            if (s > 32767) s = 32767;
+            if (s < -32768) s = -32768;
+            g_audioPcm[2u * g_audioPending] = (int16_t)s;
+            g_audioPcm[2u * g_audioPending + 1u] = (int16_t)s;
+            g_audioPending++;
+        }
+    } else {
+        // FM/FSK discriminator: phase difference between samples.
+        for (uint32_t g = 0; g + 1u < AUDIO_GROUPS; g++) {
+            // Standard I/Q has Q negated relative to the raw dump.
+            const float a = gi[g] - meanI;
+            const float b = -(gq[g] - meanQ);
+            const float c = gi[g + 1u] - meanI;
+            const float d = -(gq[g + 1u] - meanQ);
+            const float ang = atan2f(a * d - b * c, a * c + b * d);
+            g_audioLp += 0.65f * (ang - g_audioLp);
+            int32_t s = (int32_t)(g_audioLp * gain);
+            if (s > 32767) s = 32767;
+            if (s < -32768) s = -32768;
+            g_audioPcm[2u * g_audioPending] = (int16_t)s;
+            g_audioPcm[2u * g_audioPending + 1u] = (int16_t)s;
+            g_audioPending++;
+        }
     }
     // Send on whole buffers through the shared speaker module.
     if (g_audioPending >= AUDIO_DMA_FRAMES) {
@@ -645,7 +726,13 @@ bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins) {
     return captureSpectrumInternal(mhz, out, nBins);
 }
 
+bool captureDecoder(uint32_t mhz, float* outI, float* outQ, int maxSamples, int& outCount) {
+    return captureDecoderInternal(mhz, outI, outQ, maxSamples, outCount);
+}
+
 bool audioEnable(bool on) { return ::audioEnable(on); }
+
+void audioSetMode(uint8_t mode) { audioSetModeInternal(mode); }
 
 void audioService(uint32_t mhz) { ::audioService(mhz); }
 

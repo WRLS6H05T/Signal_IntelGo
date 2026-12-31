@@ -184,9 +184,12 @@ TFT_eSPI 2.5.43 and the ST7789 pin map above.
    measures the app image, selects an app partition (repartitioning when
    needed), writes the bin at `0x10000` and reboots into it.
 
-`firmware/AttakyField` does not write a merged flash image. If a board has no
-Attaky bootloader or partition table at all, restore the Attaky image first,
-then install this bin from the launcher.
+The release also includes the merged image
+`SignalIntelGo-Attaky-CyberDeck-Plus-<version>-merged.bin` for USB flashing at
+`0x0` with esptool, the Attaky store or the browser flasher. It contains the
+launcher bootloader at `0x0`, the 4 MB app partition table at `0x8000` and the
+same app at `0x10000`. The app-only bin at `0x10000` is only for the Attaky
+launcher.
 
 ## The phone app
 
@@ -218,13 +221,16 @@ BLE for scans, GATT enumeration, BLE spam and BLE Phantom, but those features
 never share the console transcript with the app. The Attaky build has no
 Bluedroid dependency.
 
-## ESP-SDR receiver
+## Visualizer and Decoder (ESP-SDR)
 
 The Attaky Core also runs as a receive-only ESP-SDR for the app's SDR switch,
-over the same CH340X USB cable. Selecting ESP-SDR in the Tools list stops every
-Wi-Fi/BLE scan and monitor, deinitialises BLE, and shows a local live 2.4 GHz
-spectrum and waterfall on the screen. ESP-SDR is the first row in the Tools
-list. Its page is full screen with no app header. The screen uses the same
+over the same CH340X USB cable. Tools row 1 is **VISUALIZER**. The page is full
+screen with no app header and has two modes, **VISUALIZER** and **DECODER**.
+The footer button between **MAIN** and the right-hand button switches modes:
+it reads **DECODER** in Visualizer and **VISUAL** in Decoder. The header status
+line names the current mode. Selecting VISUALIZER stops every Wi-Fi/BLE scan
+and monitor, deinitialises BLE, and shows the live 2.4 GHz spectrum and
+waterfall. The screen uses the same
 16 MS/s raw IQ path as the SDR app, with a 1024-point FFT and 256 waterfall
 columns. The spectrum, frequency axis and waterfall match the ESP-WebSDR page
 (`https://espargos.net/espsdr/app/`): newest row on top, peak per display
@@ -238,39 +244,69 @@ pushed in 16-row strips with the shared strip buffer and the waterfall is
 updated in place without clearing it first, so the SDR page does not flash
 on each update and the SDR keeps enough free heap for capture.
 
-Local controls:
+Visualizer controls:
 
-  - **Tune:** tap the spectrum or waterfall to retune to the nearest whole MHz
-    (2300..2600 MHz), or swipe left/right to step 1 MHz per swipe. Core or
-    Gamepad up/down and left/right also step by 1 MHz. Up and right add 1 MHz;
-    down and left subtract 1 MHz.
-- **Zoom:** only the footer **Z 16M** button cycles the displayed span through
+- **Tune:** tap the spectrum or waterfall to retune to the nearest whole MHz
+  (2300..2600 MHz), or swipe left/right to step 1 MHz per swipe. Core or
+  Gamepad up/down and left/right also step by 1 MHz. Up and right add 1 MHz;
+  down and left subtract 1 MHz.
+- **Zoom:** the right footer button (**Z 16M**) cycles the displayed span through
   16, 8, 4 and 2 MHz and crops/zooms the same live spectrum and waterfall around
   the tuned frequency. The RF capture span stays 16 MS/s.
-- **Battery:** the SDR header shows a battery icon and percent on the top right,
-  next to the tuned frequency. The status line (`LIVE`/`HOLD`/`AUDIO`) sits
+- **Decoder toggle:** footer **DECODER** opens Decoder mode.
+- **Battery:** the header shows a battery icon and percent on the top right,
+  next to the tuned frequency. The status line (`LIVE`/`HOLD`, mode name) sits
   under it.
-- **HOLD/RUN:** there are no control buttons above the SDR chart now. Press
-  the Core **SELECT/ENTER** button (P02) to pause or resume the waterfall.
-- **Sound:** the shared speaker sound setting is in Settings. Tap the **SND**
-  button to cycle `SND OFF` and `SND 10%` through `SND 100%` in 10 % steps
-  (default 70 %). The setting is saved and applies to SDR listen and alert
-  beeps.
-- **Listen:** footer **LISTEN** turns on best-effort NFM demodulation of the
-  16 MS/s IQ bursts and plays it on the Media I/O NS4168 speaker amp over I2S
-  at 32 kHz. The Attaky Core and Media I/O datasheets map NS4168 BCLK
+- **HOLD/RUN:** press Core **SELECT/ENTER** (P02), Gamepad A, or **Y/POWER** to
+  pause or resume the waterfall.
+- **MAIN UI:** returns to Signal IntelGo and restores scanning and BLE.
+
+Decoder:
+
+- **Toggle:** footer **VISUAL** returns to the Visualizer. Footer **AM/OOK** or
+  **FM/FSK** cycles the demodulator; footer **LISTEN** turns audio on and
+  **STOP** turns it off. Core/Gamepad left/right also cycles the demodulator.
+  Up/down and swipes tune 1 MHz; tap tuning is Visualizer only.
+- **Decimation:** the radio task on core 0 captures eight back-to-back 16 MS/s
+  bursts and boxcar-decimates them 64:1 to 250 kS/s complex I/Q (about 8 ms of
+  signal per update). The UI task on core 1 draws the screen, so redraws do
+  not steal capture time.
+- **AM/OOK:** magnitude `sqrt(I*I + Q*Q)` with a fast envelope and a slow
+  moving-average threshold extract 1s and 0s.
+- **FM/FSK:** the phase difference between samples,
+  `atan2(prevI*Q - prevQ*I, prevI*I + prevQ*Q)`, gives 1 for positive and 0 for
+  negative.
+- **Bit clock and packets:** transitions set a simple bit clock whose period
+  estimate gives the shown bit rate. A sync-word matcher looks for `0xAA 0xAA`
+  (or its inverted polarity `0x55 0x55`), then stores up to 64 bytes per
+  packet. The screen shows the demodulator, estimated kbps, packet count, sync
+  state, the last 32 bits, and the newest two packets as hex and ASCII. A
+  packet ends after 24 bit periods without a transition, at 64 bytes, or at the
+  end of the capture frame.
+- **Limits:** the capture is snapshot data, not a continuous stream, so short
+  OOK/FSK bursts decode best. Packets longer than the capture window are cut at
+  the frame end. The first 32 bytes of each packet are shown; longer packets
+  are marked `(first 32)`.
+- **Listen:** turns on best-effort AM envelope audio for **AM/OOK** and NFM
+  discriminator audio for **FM/FSK** on the Media I/O NS4168 speaker amp over
+  I2S at 32 kHz. The Attaky Core and Media I/O datasheets map NS4168 BCLK
   (M-BTB31), SDATA (M-BTB32) and LRCLK (M-BTB39) to F-BTB45/44/37 = GPIO17,
   GPIO18 and GPIO21. The shared speaker code uses the ESP-IDF 5 standard I2S
   driver recommended by the Attaky hardware catalog, with Philips stereo
   16-bit frames and DMA 8 x 480. Mono PCM goes to both slots because the amp's
   CTRL pin is strapped on the module. LISTEN starts with a short 80 ms 1 kHz
   beep to confirm the speaker path. This is snapshot audio, not a gapless
-  continuous stream; **STOP** turns it off. The status line shows NFM,
-  `SOUND OFF`, or `NO I2S` if the I2S driver cannot start.
-- **MAIN UI:** returns to Signal IntelGo and restores scanning and BLE.
+  continuous stream; **STOP** turns it off. The status line shows `SOUND OFF`,
+  or `NO I2S` if the I2S driver cannot start.
+- **Sound:** the shared speaker sound setting is in Settings. Tap the **SND**
+  button to cycle `SND OFF` and `SND 10%` through `SND 100%` in 10 % steps
+  (default 70 %). The setting is saved and applies to SDR listen and alert
+  beeps.
 
-Gamepad/Core keys on this page: up/down and left/right tune, SELECT / ENTER or
-L1/X HOLD/RUN, Y/POWER scan, B/R1 goes to MAIN UI. Zoom is the footer button. Alert hits
+Gamepad/Core keys on this page: up/down tunes, left/right tunes in Visualizer
+and cycles the demodulator in Decoder, SELECT / ENTER or Y/POWER holds/runs,
+L1/X toggles LISTEN in Decoder (HOLD in Visualizer), B/R1 goes to MAIN UI.
+Footer buttons handle zoom, mode toggle, demodulator and listen. Alert hits
 also make a short two-tone speaker beep when the sound setting is not OFF.
 Scanning and BLE return when MAIN UI is pressed. The normal sensor console is
 115200 8N1; when
@@ -315,7 +351,7 @@ row 1, followed by the CYD tools:
 
 | Row | Tool | What it shows |
 |---|---|---|
-| 1 | ESP-SDR | Full-screen receive-only 2.4 GHz waterfall with tap/step tuning, 16/8/4/2 MHz zoom, Core SELECT HOLD/RUN, NFM speaker listen using the Settings sound percent, and MAIN UI |
+| 1 | VISUALIZER | Full-screen receive-only 2.4 GHz page with a **VISUALIZER / DECODER** toggle: waterfall with tap/step tuning, 16/8/4/2 MHz zoom and HOLD/RUN; Decoder with AM/OOK and FM/FSK demodulation, 250 kS/s decimation, 0xAA 0xAA sync-word packet slicing, hex/ASCII packet view and AM/NFM speaker listen |
 | 2 | Channels | 2.4 GHz frame rate bars, AP marker, BLE ad count |
 | 3 | Probe watch | Clients that sent probe requests, by count and maker |
 | 4 | WPS survey | APs with WPS IE, locked/configured state, channel, maker |

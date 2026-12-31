@@ -478,8 +478,11 @@ inline int sdrInfoY() { return sdrPanelY() + 6; }
 inline int sdrSpecY() { return sdrPanelY() + 40; }
 inline int sdrSpecH() { return g_portrait ? 76 : 38; }
 inline int sdrWaterY() { return sdrSpecY() + sdrSpecH() + 16; }
-/** SDR bottom row is the footer only: MAIN (gold) and Z 16M. PWR toggles HOLD. */
+/** SDR bottom row is the footer only. PWR toggles HOLD. */
 inline int sdrWaterH() { return sdrPanelY() + sdrPanelH() - 4 - sdrWaterY(); }
+/** Decoder body: same rectangle as the spectrum, axis and waterfall together. */
+inline int sdrDecY() { return sdrSpecY(); }
+inline int sdrDecH() { return sdrWaterY() + sdrWaterH() - sdrDecY(); }
 /** 0 = no tuning zone, 1 = spectrum, 2 = waterfall. */
 inline int sdrTapZone(int x, int y) {
     if (x < sdrSpecX() || x >= sdrSpecX() + sdrSpecW()) return 0;
@@ -528,9 +531,21 @@ struct UiView {
     int spamSel = 0;   // selected mode on the BLE Spam screen
     uint16_t sdrFreqMhz = ui::SDR_FREQ_DEFAULT;  // whole MHz, 2300..2600
     uint8_t sdrZoom = 0;   // 0=16 MHz, 1=8 MHz, 2=4 MHz, 3=2 MHz
+    bool sdrDecoder = false;  // false = visualizer, true = decoder
+    uint8_t sdrDemod = 0;  // decoder: 0 = AM/OOK, 1 = FM/FSK
     bool sdrHold = false;  // pause waterfall capture
-    bool sdrListen = false;  // NFM audio to the NS4168 speaker
+    bool sdrListen = false;  // audio to the NS4168 speaker
     bool sdrAudioBad = false;  // I2S start failed
+    // Decoder snapshot filled by the radio task on core 0.
+    bool sdrLocked = false;  // sync word found, collecting packet
+    uint8_t sdrCaptureFail = 0;  // last decoder capture failed
+    uint16_t sdrBitRateX10 = 0;  // estimated kbps * 10
+    uint32_t sdrPkts = 0;  // packets since decoder reset
+    uint8_t sdrPktCount = 0;  // stored packets shown (0..2)
+    uint8_t sdrPktLen[2] = {0, 0};  // full packet length in bytes
+    uint8_t sdrPktData[2][32] = {{0}, {0}};  // first 32 bytes of each
+    uint32_t sdrBits = 0;  // last 32 demodulated bits
+    uint8_t sdrCollect = 0;  // bytes collected in the open packet
     char notice[48] = {0};
     uint8_t enumType = 0;
     uint8_t enumMac[6] = {0};

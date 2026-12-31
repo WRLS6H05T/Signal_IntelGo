@@ -673,9 +673,11 @@ two games, and no accounts, ads or internet connection.
 
 ### 19 tools in one menu
 
-- **ESP-SDR:** a receive-only 2.4 GHz spectrum and waterfall. Tune from 2300 to 2600 MHz by
-  tap or swipe, zoom to 16, 8, 4 or 2 MHz, hold the view, and listen to FM audio on the
-  speaker.
+- **Visualizer / Decoder:** a receive-only 2.4 GHz page with two modes and a footer toggle.
+  **VISUALIZER** shows the spectrum and waterfall: tune from 2300 to 2600 MHz by tap or
+  swipe, zoom to 16, 8, 4 or 2 MHz and hold the view. **DECODER** decimates the I/Q bursts
+  to 250 kS/s, demodulates **AM/OOK** and **FM/FSK**, finds packets with a `0xAA 0xAA` sync
+  word, shows the packet bytes as hex and ASCII, and can play AM/NFM audio on the speaker.
 - **Honeypot AP:** an open bait network with a local captive portal, a hit counter and a
   client list.
 - **Channels:** 2.4 GHz frame rate, noise and BLE advert count.
@@ -752,7 +754,8 @@ recon tools as the CYD build, with the link to the app and desktop over USB only
   app-only bin at `0x10000` only works from the Attaky launcher.
 - **Same field tools:** Wi-Fi and BLE sweeps, filters, detail pages, HUNT, MON, BLE GATT
   enumeration through NimBLE, channels, probes, WPS, security, alerts, Phantom honeypot,
-  CSV export, USB PCAP, packet monitor, BLE spam, BLE Phantom, calculator and games.
+  CSV export, USB PCAP, packet monitor, BLE spam, BLE Phantom, calculator, games, and the
+  Visualizer / Decoder 2.4 GHz page.
 
 Build with PlatformIO:
 

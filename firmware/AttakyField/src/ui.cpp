@@ -178,7 +178,7 @@ struct ToolRow {
 constexpr int TOOL_COUNT = 19;
 constexpr int AUX_SORT_MAX = 48;
 const ToolRow kTools[TOOL_COUNT] = {
-    {"ESP-SDR", "waterfall, 2300-2600 MHz tuning, zoom + NFM listen"},
+    {"VISUALIZER", "2.4 GHz waterfall + decoder: AM/OOK, FM/FSK packets"},
     {"HONEYPOT AP", "open bait SSID, portal, hits and clients"},
     {"CALCULATOR", "simple calculator: add, take, times and divide"},
     {"CHANNELS", "2.4 GHz frame rate, noise and BLE ads"},
@@ -518,11 +518,17 @@ FooterButton footerSpec(const UiView& v, int slot) {
     }
 
     if (v.screen == UI_SDR) {
-        // One bottom row: MAIN (gold) and the zoom label. PWR toggles HOLD.
+        // One bottom row: MAIN, the Visualizer/Decoder toggle, then the zoom
+        // label in Visualizer or the demodulator and LISTEN in Decoder.
         static const char* const kZoomLabels[SDR_ZOOM_COUNT] = {"Z 16M", "Z 8M", "Z 4M", "Z 2M"};
         int zoom = v.sdrZoom;
         if (zoom < 0 || zoom >= SDR_ZOOM_COUNT) zoom = 0;
         if (slot == 0) return FooterButton("MAIN", BTN_PRIMARY);
+        if (slot == 1) return FooterButton(v.sdrDecoder ? "VISUAL" : "DECODER", BTN_NORMAL);
+        if (v.sdrDecoder) {
+            if (slot == 2) return FooterButton(v.sdrDemod == 1 ? "FM/FSK" : "AM/OOK", BTN_NORMAL);
+            return FooterButton(v.sdrListen ? "STOP" : "LISTEN", BTN_NORMAL);
+        }
         return FooterButton(kZoomLabels[zoom], BTN_NORMAL);
     }
 
@@ -1512,12 +1518,25 @@ struct SdrChromeState {
     uint16_t freq;
     uint8_t zoom;
     uint8_t soundLvl;
+    bool decoder;
+    uint8_t demod;
     bool hold;
     bool listen;
     bool audioBad;
     int8_t batt;
 };
 SdrChromeState g_sdrChrome = {};
+
+// Decoder text cache: only changed lines are redrawn, like the SDR chrome.
+constexpr int DEC_LINES = 22;
+constexpr int DEC_COLS = 64;
+char g_decLines[DEC_LINES][DEC_COLS] = {{0}};
+uint16_t g_decLineCols[DEC_LINES] = {0};
+char g_decNew[DEC_LINES][DEC_COLS];
+uint16_t g_decNewCols[DEC_LINES];
+bool g_decValid = false;
+bool g_sdrLastDecoder = false;
+int g_decMaxLines = 0;
 
 // ESP-WebSDR waterfall palette (app.js), weakest to strongest. Build the
 // 256-entry LUT with the same rounding as the website.
@@ -1563,6 +1582,11 @@ bool ensureSdrBuffers() {
     return true;
 }
 
+void resetSdrDecoderUi() {
+    g_decValid = false;
+    g_decMaxLines = 0;
+}
+
 void invalidateSdrDraw() {
     g_sdrRowGen++;
     g_sdrSpecGen = 0xFFFFFFFFu;
@@ -1571,6 +1595,7 @@ void invalidateSdrDraw() {
     g_sdrChromeValid = false;
     g_sdrSpecErrShown = false;
     g_sdrWaterErrShown = false;
+    resetSdrDecoderUi();
 }
 
 void resetSdrHistory() {
@@ -1776,7 +1801,7 @@ const char* auxTitle(int screen) {
         case UI_OPENAPS: return "OPEN WIFI";
         case UI_TWINS: return "SSID TWINS";
         case UI_TERMEDIT: return "SHELL TEXT";
-        case UI_SDR: return "ESP-SDR";
+        case UI_SDR: return "VISUALIZER / DECODER";
         default: return "";
     }
 }
@@ -2723,6 +2748,148 @@ void sdrTickStep(int spanMhz, int width, float& step, float& minor) {
 
 inline uint16_t sdrSwap16(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 
+void drawSdrDecoder(const UiView& v) {
+    const int x = sdrSpecX();
+    const int w = sdrSpecW();
+    const int y = sdrDecY();
+    const int h = sdrDecH();
+    const uint16_t kBg = rgb565(17, 25, 30);     // #11191e
+    const uint16_t kBorder = rgb565(57, 67, 72);
+    const uint16_t kText = rgb565(192, 201, 205);
+    const uint16_t kGreen = rgb565(55, 201, 100);
+    const uint16_t kAmber = rgb565(224, 160, 64);
+    const uint16_t kCyan = rgb565(103, 215, 235);
+    const int maxLines = (h - 14) / 11;
+    if (!g_decValid || g_decMaxLines != maxLines) {
+        drawBezelPanel(x, y, w, h, 9, 9, kBg, kBorder);
+        for (int i = 0; i < DEC_LINES; i++) {
+            g_decLines[i][0] = '\0';
+            g_decLineCols[i] = 0;
+        }
+        g_decMaxLines = maxLines;
+        g_decValid = true;
+    }
+
+    int n = 0;
+    auto addLine = [&](const char* s, uint16_t col) {
+        if (n >= maxLines || n >= DEC_LINES) return;
+        strncpy(g_decNew[n], s, DEC_COLS - 1);
+        g_decNew[n][DEC_COLS - 1] = '\0';
+        g_decNewCols[n] = col;
+        n++;
+    };
+    char buf[DEC_COLS];
+    const int cols = (w - 16) / 6;
+    snprintf(buf, sizeof buf, "DEMOD  %s  %u kS/s",
+             v.sdrDemod == 1 ? "FM/FSK" : "AM/OOK",
+             (unsigned)(sdr::DECODER_RATE / 1000u));
+    addLine(buf, kText);
+    if (v.sdrBitRateX10 > 0) {
+        snprintf(buf, sizeof buf, "BIT RATE  %u.%u kbps   PKTS %lu",
+                 (unsigned)(v.sdrBitRateX10 / 10), (unsigned)(v.sdrBitRateX10 % 10),
+                 (unsigned long)v.sdrPkts);
+    } else {
+        snprintf(buf, sizeof buf, "BIT RATE  --   PKTS %lu", (unsigned long)v.sdrPkts);
+    }
+    addLine(buf, kText);
+    if (v.sdrCaptureFail) {
+        addLine("CAPTURE FAILED", kAmber);
+    } else if (v.sdrLocked) {
+        snprintf(buf, sizeof buf, "SYNC  LOCKED  %u B", (unsigned)v.sdrCollect);
+        addLine(buf, kGreen);
+    } else {
+        addLine("SYNC  SEARCH 0xAA 0xAA", kAmber);
+    }
+    {
+        int p = 0;
+        const char* prefix = "BITS  ";
+        while (prefix[p] != '\0' && p < DEC_COLS - 1) {
+            buf[p] = prefix[p];
+            p++;
+        }
+        for (int bit = 31; bit >= 0 && p < DEC_COLS - 1; bit--) {
+            buf[p++] = ((v.sdrBits >> bit) & 1u) ? '1' : '0';
+        }
+        buf[p] = '\0';
+        addLine(buf, kGreen);
+    }
+    addLine("", kText);
+
+    if (v.sdrPktCount == 0) {
+        addLine("NO PACKETS YET", kText);
+        addLine("LOOK FOR SYNC 0xAA 0xAA", kText);
+    } else {
+        for (int pi = 0; pi < v.sdrPktCount && pi < 2; pi++) {
+            const uint8_t total = v.sdrPktLen[pi];
+            const int shown = total > 32 ? 32 : total;
+            const unsigned long num = (unsigned long)(v.sdrPkts - (uint32_t)pi);
+            snprintf(buf, sizeof buf, "#%lu  %u bytes%s", num, (unsigned)total,
+                     total > shown ? " (first 32)" : "");
+            addLine(buf, kAmber);
+            // Hex bytes, wrapped to the screen width.
+            char line[DEC_COLS];
+            int len = 0;
+            line[0] = '\0';
+            for (int j = 0; j < shown; j++) {
+                char hx[4];
+                snprintf(hx, sizeof hx, "%02X", (unsigned)v.sdrPktData[pi][j]);
+                const int need = (len > 0 ? 1 : 0) + 2;
+                if (len + need > cols - 1 && len > 0) {
+                    addLine(line, kText);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                if (len > 0 && len < DEC_COLS - 1) line[len++] = ' ';
+                if (len < DEC_COLS - 1) line[len++] = hx[0];
+                if (len < DEC_COLS - 1) line[len++] = hx[1];
+                line[len] = '\0';
+            }
+            if (total > shown) {
+                if (len + 3 > cols - 1 && len > 0) {
+                    addLine(line, kText);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                if (len > 0 && len < DEC_COLS - 1) line[len++] = ' ';
+                if (len < DEC_COLS - 1) line[len++] = '.';
+                if (len < DEC_COLS - 1) line[len++] = '.';
+                line[len] = '\0';
+            }
+            if (len > 0) addLine(line, kText);
+            // ASCII view, wrapped.
+            len = 0;
+            line[0] = '\0';
+            for (int j = 0; j < shown; j++) {
+                const uint8_t b = v.sdrPktData[pi][j];
+                if (len >= cols - 1) {
+                    addLine(line, kCyan);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                line[len++] = (b >= 32 && b <= 126) ? (char)b : '.';
+                line[len] = '\0';
+            }
+            if (len > 0) addLine(line, kCyan);
+        }
+    }
+
+    for (int i = 0; i < DEC_LINES; i++) {
+        const char* const nv = (i < n) ? g_decNew[i] : "";
+        const uint16_t nc = (i < n) ? g_decNewCols[i] : kText;
+        const bool changed =
+            strcmp(nv, g_decLines[i]) != 0 || (nv[0] != '\0' && nc != g_decLineCols[i]);
+        if (!changed) continue;
+        const int ly = y + 8 + i * 11;
+        if (ly + 8 <= y + h - 4) {
+            tft.fillRect(x + 8, ly, w - 16, 10, kBg);
+            if (nv[0] != '\0') text(1, x + 8, ly + 1, nc, kBg, nv);
+        }
+        strncpy(g_decLines[i], nv, DEC_COLS - 1);
+        g_decLines[i][DEC_COLS - 1] = '\0';
+        g_decLineCols[i] = nc;
+    }
+}
+
 void drawSdr(const UiView& v) {
     int mhz = v.sdrFreqMhz;
     if (mhz < SDR_FREQ_MIN) mhz = SDR_FREQ_MIN;
@@ -2740,6 +2907,8 @@ void drawSdr(const UiView& v) {
     const bool chromeDirty = !g_sdrChromeValid ||
                              g_sdrChrome.freq != (uint16_t)mhz ||
                              g_sdrChrome.zoom != (uint8_t)zoom ||
+                             g_sdrChrome.decoder != (bool)v.sdrDecoder ||
+                             g_sdrChrome.demod != (uint8_t)v.sdrDemod ||
                              g_sdrChrome.hold != (bool)v.sdrHold ||
                              g_sdrChrome.listen != (bool)v.sdrListen ||
                              g_sdrChrome.audioBad != (bool)v.sdrAudioBad ||
@@ -2770,15 +2939,28 @@ void drawSdr(const UiView& v) {
             const int fillW = (iconW - 4) * bpct / 100;
             if (fillW > 0) tft.fillRect(iconX + 2, iconY + 2, fillW, iconH - 4, battCol);
         }
-        if (v.sdrListen && v.sdrAudioBad) {
+        if (v.sdrDecoder) {
+            const char* const dm = v.sdrDemod == 1 ? "FSK" : "OOK";
+            if (v.sdrListen && v.sdrAudioBad) {
+                text(1, hx0, iy + 20, RED, PANEL, "NO I2S");
+            } else if (v.sdrListen && soundLvl == 0) {
+                text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
+            } else if (v.sdrListen) {
+                snprintf(buf, sizeof buf, "DECODER AUDIO %s", dm);
+                text(1, hx0, iy + 20, GREEN, PANEL, buf);
+            } else {
+                snprintf(buf, sizeof buf, "%s DECODER %s", v.sdrHold ? "HOLD" : "LIVE", dm);
+                text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
+            }
+        } else if (v.sdrListen && v.sdrAudioBad) {
             text(1, hx0, iy + 20, RED, PANEL, "NO I2S");
         } else if (v.sdrListen && soundLvl == 0) {
             text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
         } else if (v.sdrListen) {
-            snprintf(buf, sizeof buf, "AUDIO %dM%s", span, v.sdrHold ? " H" : "");
+            snprintf(buf, sizeof buf, "VISUALIZER AUDIO %dM%s", span, v.sdrHold ? " H" : "");
             text(1, hx0, iy + 20, GREEN, PANEL, buf);
         } else {
-            snprintf(buf, sizeof buf, "%s  %dMHz", v.sdrHold ? "HOLD" : "LIVE", span);
+            snprintf(buf, sizeof buf, "VISUALIZER %s %dMHz", v.sdrHold ? "HOLD" : "LIVE", span);
             text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
         }
     }
@@ -2841,11 +3023,17 @@ void drawSdr(const UiView& v) {
         g_sdrChrome.freq = (uint16_t)mhz;
         g_sdrChrome.zoom = (uint8_t)zoom;
         g_sdrChrome.soundLvl = soundLvl;
+        g_sdrChrome.decoder = v.sdrDecoder;
+        g_sdrChrome.demod = v.sdrDemod;
         g_sdrChrome.hold = v.sdrHold;
         g_sdrChrome.listen = v.sdrListen;
         g_sdrChrome.audioBad = v.sdrAudioBad;
         g_sdrChrome.batt = (int8_t)v.batteryPct;
         g_sdrChromeValid = true;
+    }
+    if (v.sdrDecoder) {
+        drawSdrDecoder(v);
+        return;
     }
 
     // --- Spectrum plot: build the chart in horizontal strips in the shared
@@ -2985,6 +3173,24 @@ void renderSdr(const UiView& v) {
     int mhz = v.sdrFreqMhz;
     if (mhz < SDR_FREQ_MIN) mhz = SDR_FREQ_MIN;
     if (mhz > SDR_FREQ_MAX) mhz = SDR_FREQ_MAX;
+    if (v.sdrDecoder) {
+        // The radio task on core 0 captures and demodulates; the UI only
+        // draws the snapshot and redraws changed lines.
+        if (!g_sdrLastDecoder) {
+            g_sdrLastDecoder = true;
+            resetSdrDecoderUi();
+        }
+        if ((uint32_t)mhz != g_sdrFreq) {
+            g_sdrFreq = mhz;
+            resetSdrDecoderUi();
+        }
+        drawSdr(v);
+        return;
+    }
+    if (g_sdrLastDecoder) {
+        g_sdrLastDecoder = false;
+        resetSdrDecoderUi();
+    }
     if (!ensureSdrBuffers()) {
         g_sdrError = true;
         drawSdr(v);
@@ -6184,6 +6390,7 @@ void render(const UiView& v) {
     }
     int fc = 2;
     if (v.screen == UI_HUNT) fc = 3;
+    if (v.screen == UI_SDR) fc = v.sdrDecoder ? 4 : 3;
     if (fullGame) fc = 0;
     g_footCount = fc;
 

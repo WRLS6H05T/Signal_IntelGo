@@ -40,8 +40,26 @@ void stopMonitor();
  */
 bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins);
 
-/** Turns the NS4168 speaker NFM output on or off. Returns false if I2S fails. */
+// Decoder capture: up to DECODER_BURSTS back-to-back 16 MS/s bursts, boxcar
+// decimated by DECODER_DECIM to 250 kS/s standard I/Q.
+constexpr uint32_t DECODER_RATE = 250000u;
+constexpr uint32_t DECODER_DECIM = 64u;
+constexpr int DECODER_BURST_SAMPLES = 255;  // (16380 / 64)
+constexpr int DECODER_BURSTS = 8;
+constexpr int DECODER_MAX_SAMPLES = DECODER_BURST_SAMPLES * DECODER_BURSTS;
+
+/**
+ * Captures up to DECODER_BURSTS bursts at [mhz], boxcar decimates them to
+ * 250 kS/s and fills outI/outQ (per-burst DC removed, raw Q negated to
+ * standard I/Q). Returns false when no burst could be captured.
+ */
+bool captureDecoder(uint32_t mhz, float* outI, float* outQ, int maxSamples, int& outCount);
+
+/** Turns the NS4168 speaker NFM/AM output on or off. Returns false if I2S fails. */
 bool audioEnable(bool on);
+
+/** Selects the audio demodulator: 0 = AM/OOK envelope, 1 = FM/FSK NFM. */
+void audioSetMode(uint8_t mode);
 
 /**
  * Captures and demodulates one burst as NFM, then queues the PCM to the
