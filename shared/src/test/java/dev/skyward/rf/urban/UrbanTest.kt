@@ -1,0 +1,334 @@
+package dev.skyward.rf.urban
+
+import dev.skyward.rf.core.LatLon
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class UrbanTest {
+
+    private val here = LatLon(51.50000, -0.10000)
+
+    // ---- Overpass parsing -------------------------------------------------------------
+
+    private fun overpassBody(vararg elements: String) =
+        """{"version":0.6,"elements":[${elements.joinToString(",")}]}"""
+
+    private fun way(id: Long, tags: String, vararg pts: Pair<Double, Double>): String {
+        val geom = pts.joinToString(",") { """{"lat":${it.first},"lon":${it.second}}""" }
+        return """{"type":"way","id":$id,"geometry":[$geom],"tags":$tags}"""
+    }
+
+    @Test
+    fun `height and levels tags are read with units`() {
+        assertEquals(12.0, BuildingSource.parseHeight("12 m")!!, 0.001)
+        assertEquals(12.5, BuildingSource.parseHeight("12.5")!!, 0.001)
+        assertEquals(12.192, BuildingSource.parseHeight("40 ft")!!, 0.001)
+        assertNull(BuildingSource.parseHeight(""))
+        assertNull(BuildingSource.parseHeight("tall"))
+        assertEquals(3, BuildingSource.parseLevels("3"))
+        assertEquals(2, BuildingSource.parseLevels("2;4"))
+        assertNull(BuildingSource.parseLevels("-1"))
+    }
+
+    @Test
+    fun `a building way becomes a footprint with height, roof and type`() {
+        val source = BuildingSource(OkHttpClient())
+        // ~22 m x 11 m rectangle just north of the observer.
+        val body = overpassBody(
+            way(
+                1,
+                """{"building":"apartments","building:levels":"3","roof:shape":"gabled","name":"Elm Court"}""",
+                51.50010 to -0.10010, 51.50010 to -0.09990,
+                51.50020 to -0.09990, 51.50020 to -0.10010,
+            ),
+        )
+        val state = source.parse(body, here)
+        assertEquals(1, state.buildings.size)
+        val b = state.buildings[0]
+        assertEquals("way/1", b.id)
+        assertEquals("apartments", b.kind)
+        assertEquals("Elm Court", b.name)
+        assertEquals(3, b.levels)
+        assertEquals(9.6, b.heightM, 0.001)
+        assertEquals("levels x 3.2 m", b.heightSource)
+        assertEquals("gabled", b.roofShape)
+        assertTrue("area ${b.areaM2}", b.areaM2 > 150.0)
+        assertTrue("dist ${b.distanceM}", b.distanceM in 10.0..40.0)
+    }
+
+    @Test
+    fun `an explicit height tag wins, and a building with no tags gets two levels`() {
+        val source = BuildingSource(OkHttpClient())
+        val body = overpassBody(
+            way(
+                2,
+                """{"building":"house","height":"18 m"}""",
+                51.50010 to -0.10010, 51.50010 to -0.09990,
+                51.50020 to -0.09990, 51.50020 to -0.10010,
+            ),
+            way(
+                3,
+                """{"building":"yes"}""",
+                51.50030 to -0.10010, 51.50030 to -0.09990,
+                51.50040 to -0.09990, 51.50040 to -0.10010,
+            ),
+        )
+        val state = source.parse(body, here)
+        assertEquals(2, state.buildings.size)
+        assertEquals(18.0, state.buildings[0].heightM, 0.001)
+        assertEquals("height tag", state.buildings[0].heightSource)
+        assertEquals(6.4, state.buildings[1].heightM, 0.001)
+        assertEquals("default 2 levels", state.buildings[1].heightSource)
+    }
+
+    @Test
+    fun `a building multipolygon keeps its largest outer ring`() {
+        val source = BuildingSource(OkHttpClient())
+        val outer = """[{"lat":51.50010,"lon":-0.10010},{"lat":51.50010,"lon":-0.09990},""" +
+            """{"lat":51.50020,"lon":-0.09990},{"lat":51.50020,"lon":-0.10010}]"""
+        val inner = """[{"lat":51.50012,"lon":-0.10008},{"lat":51.50012,"lon":-0.09992},""" +
+            """{"lat":51.50018,"lon":-0.09992},{"lat":51.50018,"lon":-0.10008}]"""
+        val rel = """{"type":"relation","id":9,"members":[""" +
+            """{"type":"way","ref":1,"role":"outer","geometry":$outer},""" +
+            """{"type":"way","ref":2,"role":"inner","geometry":$inner}],"tags":{"building":"commercial"}}"""
+        val state = source.parse(overpassBody(rel), here)
+        assertEquals(1, state.buildings.size)
+        assertEquals(4, state.buildings[0].footprint.size)
+        assertTrue("area ${state.buildings[0].areaM2}", state.buildings[0].areaM2 > 100.0)
+    }
+
+    @Test
+    fun `building equals no and tiny sheds are skipped`() {
+        val source = BuildingSource(OkHttpClient())
+        val body = overpassBody(
+            way(4, """{"building":"no"}""", 51.50010 to -0.10010, 51.50010 to -0.09990, 51.50020 to -0.09990),
+            way(5, """{"building":"yes"}""", 51.50010 to -0.10010, 51.50010 to -0.10009, 51.50011 to -0.10010),
+        )
+        val state = source.parse(body, here)
+        assertTrue(state.buildings.isEmpty())
+    }
+
+    @Test
+    fun `the query asks for buildings and inline geometry`() {
+        val q = BuildingSource.query(here, 500)
+        assertTrue(q.contains("""way(around:500,51.50000,-0.10000)["building"]"""))
+        assertTrue(q.contains("""relation(around:500,51.50000,-0.10000)["building"]"""))
+        assertTrue(q.contains("out geom;"))
+    }
+
+    @Test
+    fun `elevation answer is read in order`() {
+        val source = BuildingSource(OkHttpClient())
+        val values = source.parseElevation("""{"elevation":[12.5,13.2]}""", 2)
+        assertEquals(12.5, values[0]!!, 0.001)
+        assertEquals(13.2, values[1]!!, 0.001)
+        val missing = source.parseElevation("oops", 2)
+        assertEquals(2, missing.size)
+        assertNull(missing[0])
+    }
+
+    // ---- Mesh -------------------------------------------------------------------------
+
+    @Test
+    fun `ear clipping fills an L-shaped footprint with the same area`() {
+        val poly = listOf(
+            Vec2(0f, 0f), Vec2(10f, 0f), Vec2(10f, 4f),
+            Vec2(4f, 4f), Vec2(4f, 10f), Vec2(0f, 10f),
+        )
+        val tris = Earcut.triangulate(poly)
+        assertEquals(4, tris.size)
+        var sum = 0f
+        for (t in tris) {
+            sum += abs(Earcut.cross2(poly[t.first], poly[t.second], poly[t.third])) / 2f
+        }
+        assertEquals(Earcut.area(poly), sum, 0.01f)
+    }
+
+    @Test
+    fun `a flat roof mesh has wall quads and a triangulated roof`() {
+        val poly = listOf(Vec2(0f, 0f), Vec2(20f, 0f), Vec2(20f, 10f), Vec2(0f, 10f))
+        val mesh = BuildingMeshBuilder.build(poly, 9.0f, "flat")
+        assertEquals(9.0f, mesh.topZ, 0.001f)
+        val wallTris = mesh.triangles.count { it.part == PART_WALL }
+        val roofTris = mesh.triangles.count { it.part == PART_ROOF }
+        assertEquals(8, wallTris)
+        assertEquals(2, roofTris)
+    }
+
+    @Test
+    fun `gabled and hipped roofs rise above the wall top`() {
+        val poly = listOf(Vec2(0f, 0f), Vec2(20f, 0f), Vec2(20f, 10f), Vec2(0f, 10f))
+        for (shape in listOf("gabled", "hipped", "pyramidal")) {
+            val mesh = BuildingMeshBuilder.build(poly, 6.0f, shape)
+            val top = mesh.vertices.maxOf { it.z }
+            assertTrue("$shape top $top", top > 6.5f)
+            assertTrue(mesh.triangles.any { it.part == PART_ROOF })
+        }
+    }
+
+    // ---- Floor plan and simulations ---------------------------------------------------
+
+    private fun bigBuilding(kind: String = "office"): Building {
+        val frame = LocalFrame(51.5, -0.1)
+        // 40 m x 14 m rectangle, 4 levels.
+        val corners = listOf(
+            Vec2(-20f, -7f), Vec2(20f, -7f), Vec2(20f, 7f), Vec2(-20f, 7f),
+        )
+        val foot = corners.map { frame.toLatLon(it) }
+        return Building(
+            id = "way/1", footprint = foot, levels = 4, heightM = 12.8,
+            heightSource = "levels x 3.2 m", roofShape = "flat", kind = kind,
+            name = "Test Hall", baseElevM = 10.0, distanceM = 20.0,
+            centre = LatLon(51.5, -0.1), areaM2 = 560.0,
+        )
+    }
+
+    @Test
+    fun `floor plan has a corridor, rooms, doors, exits and a connected graph`() {
+        val plan = FloorPlanBuilder.build(bigBuilding("office"))
+        assertTrue("corridor", plan.corridor.size >= 3)
+        assertTrue("rooms ${plan.rooms.size}", plan.rooms.size >= 4)
+        assertEquals(plan.rooms.size, plan.doors.size)
+        assertTrue(plan.exits.isNotEmpty())
+        assertEquals(2, plan.exits.size)
+        for (r in plan.rooms) {
+            assertTrue("room ${r.label} area ${r.areaM2}", r.areaM2 >= 1.0f)
+            // Every room has a node and an edge to the graph.
+            assertTrue(plan.edges.any { it.a == r.id || it.b == r.id })
+        }
+        assertTrue(plan.nodes.any { it.kind == "exit" })
+        assertTrue(plan.walls.size >= 4)
+    }
+
+    @Test
+    fun `a small shed becomes one room with one exit`() {
+        val frame = LocalFrame(51.5, -0.1)
+        val foot = listOf(Vec2(-2f, -1.5f), Vec2(2f, -1.5f), Vec2(2f, 1.5f), Vec2(-2f, 1.5f))
+            .map { frame.toLatLon(it) }
+        val b = Building(
+            "way/2", foot, null, 3.2, "default 2 levels", "flat", "shed", "", null, 5.0,
+            LatLon(51.5, -0.1), 12.0,
+        )
+        val plan = FloorPlanBuilder.build(b)
+        assertEquals(1, plan.rooms.size)
+        assertEquals(1, plan.exits.size)
+        val evac = UrbanSim.simulateEvacuation(plan)
+        assertTrue(evac.totalTimeS in 1..30)
+        assertEquals(0, evac.unreachableRooms)
+    }
+
+    @Test
+    fun `evacuation runs every room to an exit within a finite time`() {
+        val plan = FloorPlanBuilder.build(bigBuilding("office"))
+        val evac = UrbanSim.simulateEvacuation(plan)
+        assertEquals(0, evac.unreachableRooms)
+        assertTrue("occupants ${evac.occupants}", evac.occupants >= plan.rooms.size)
+        assertTrue("time ${evac.totalTimeS}", evac.totalTimeS in 1..7200)
+        assertEquals(plan.rooms.size, evac.routes.size)
+        val exitPoints = plan.exits.toSet()
+        for (route in evac.routes) {
+            assertTrue("route ends at exit", route.isNotEmpty())
+        }
+        // At least one route reaches an exit node position.
+        assertTrue(evac.routes.any { it.last() in exitPoints })
+    }
+
+    @Test
+    fun `a warehouse subdivides into fewer, larger rooms than an office`() {
+        val office = FloorPlanBuilder.build(bigBuilding("office"))
+        val warehouse = FloorPlanBuilder.build(bigBuilding("warehouse"))
+        assertTrue("office ${office.rooms.size} vs warehouse ${warehouse.rooms.size}",
+            warehouse.rooms.size <= office.rooms.size)
+    }
+
+    @Test
+    fun `RF link loses free space and a wall adds the wall loss`() {
+        val walls = listOf(WallSeg(Vec2(5f, -5f), Vec2(5f, 5f), 10.0))
+        val open = UrbanSim.rfLink(walls, Vec2(0f, 0f), Vec2(10f, 0f))
+        assertEquals(1, open.walls)
+        assertTrue(open.wallLossDb >= 10.0)
+        assertEquals(20.0 - open.freeSpaceDb - 10.0, open.rssiDbm, 0.01)
+        assertTrue("rssi ${open.rssiDbm}", open.rssiDbm in -80.0..0.0)
+
+        val clear = UrbanSim.rfLink(emptyList(), Vec2(0f, 0f), Vec2(10f, 0f))
+        assertEquals(0, clear.walls)
+        assertTrue(clear.rssiDbm > open.rssiDbm)
+    }
+
+    @Test
+    fun `RF heatmap covers the plan and peaks near the transmitter`() {
+        val plan = FloorPlanBuilder.build(bigBuilding("office"))
+        val tx = plan.rooms.first().centroid
+        val grid = UrbanSim.rfHeatmap(plan, tx, stepM = 1.5f)
+        assertTrue(grid.cols > 5 && grid.rows > 3)
+        assertEquals(grid.cols * grid.rows, grid.rssi.size)
+        val maxIdx = grid.rssi.indices.maxByOrNull { grid.rssi[it] }!!
+        assertTrue(grid.rssi[maxIdx] > -85f)
+        assertTrue(grid.rssi.minOrNull()!! < grid.rssi.maxOrNull()!!)
+    }
+
+    @Test
+    fun `line of sight is blocked by a wall at the right height and clear above it`() {
+        val wall = listOf(Wall3D(Vec2(5f, -5f), Vec2(5f, 5f), 0f, 10f, "way/1"))
+        val blocked = UrbanSim.lineOfSight(Vec3(0f, 0f, 1.7f), Vec3(10f, 0f, 1.7f), wall)
+        assertFalse(blocked.clear)
+        assertEquals("way/1", blocked.blockerId)
+        assertEquals(0.5f, blocked.atFraction!!, 0.001f)
+
+        val over = UrbanSim.lineOfSight(Vec3(0f, 0f, 12f), Vec3(10f, 0f, 12f), wall)
+        assertTrue(over.clear)
+
+        val beside = UrbanSim.lineOfSight(Vec3(0f, 6f, 1.7f), Vec3(10f, 6f, 1.7f), wall)
+        assertTrue(beside.clear)
+    }
+
+    @Test
+    fun `line of sight to a building checks the other buildings`() {
+        val frame = LocalFrame(51.5, -0.1)
+        fun box(cx: Float, cy: Float, w: Float, h: Float, kind: String = "office"): Building {
+            val foot = listOf(
+                Vec2(cx - w / 2, cy - h / 2), Vec2(cx + w / 2, cy - h / 2),
+                Vec2(cx + w / 2, cy + h / 2), Vec2(cx - w / 2, cy + h / 2),
+            ).map { frame.toLatLon(it) }
+            return Building(
+                "way/${cx.toInt()}_${cy.toInt()}", foot, 3, 9.6, "levels x 3.2 m", "flat", kind, "",
+                0.0, 0.0, frame.toLatLon(Vec2(cx, cy)), (w * h).toDouble(),
+            )
+        }
+        // Observer at the origin; target at x=40; a tall blocker at x=20 across the line.
+        val target = box(40f, 0f, 8f, 8f)
+        val blocker = box(20f, 0f, 8f, 20f)
+        val hit = UrbanSim.losToBuilding(LatLon(51.5, -0.1), 0.0, target, listOf(target, blocker))
+        assertFalse(hit.clear)
+        assertEquals(blocker.id, hit.blockerId)
+        val open = UrbanSim.losToBuilding(LatLon(51.5, -0.1), 0.0, target, listOf(target))
+        assertTrue(open.clear)
+    }
+
+    // ---- Exports ----------------------------------------------------------------------
+
+    @Test
+    fun `exports write GeoJSON, OBJ and DXF`() {
+        val b = bigBuilding("office")
+        val plan = FloorPlanBuilder.build(b)
+        val frame = LocalFrame(b.centre.lat, b.centre.lon)
+        val mesh = BuildingMeshBuilder.build(b.footprint.map { frame.toLocal(it) }, b.heightM.toFloat(), b.roofShape)
+        val geo = UrbanExport.geoJson(listOf(b), plan, b)
+        assertTrue(geo.contains("\"FeatureCollection\""))
+        assertTrue(geo.contains("\"height_m\":12.80"))
+        assertTrue(geo.contains("\"part\":\"room\""))
+        val obj = UrbanExport.obj(b, mesh)
+        assertTrue(obj.contains("\nv "))
+        assertTrue(obj.contains("\nf "))
+        val dxf = UrbanExport.dxf(plan, b.name)
+        assertTrue(dxf.contains("ENTITIES"))
+        assertTrue(dxf.contains("\nLINE\n8\nROOM"))
+        assertTrue(dxf.contains("EOF"))
+    }
+}

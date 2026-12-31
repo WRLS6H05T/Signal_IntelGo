@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
@@ -129,6 +130,7 @@ fun AppRoot(c: Container) {
         Triple("Log", Icons.Filled.List, 2),
         Triple("Setup", Icons.Filled.Settings, 3),
         Triple("SDR", Icons.Filled.SettingsInputAntenna, 4),
+        Triple("3D", Icons.Filled.Apartment, 5),
     )
     val current = tabs[tab.coerceIn(0, tabs.lastIndex)]
 
@@ -143,7 +145,8 @@ fun AppRoot(c: Container) {
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
                 3 -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
-                else -> SdrScreen(c, Modifier.fillMaxSize())
+                4 -> SdrScreen(c, Modifier.fillMaxSize())
+                else -> UrbanScreen(c, Modifier.fillMaxSize())
             }
 
             // The Watcher's status box is not here: it lives under the clock in the map's

@@ -28,5 +28,35 @@
     "device": "Waveshare S3 AMOLED 2.06 (merged)",
     "offset": "0x0",
     "size": 2404560
+  },
+  {
+    "name": "SignalIntelGo-Watch-1.5.1.bin",
+    "device": "Waveshare S3 AMOLED 2.06 (merged, Decoder)",
+    "offset": "0x0",
+    "size": 2420944
+  },
+  {
+    "name": "SignalIntelGo-SignalSensor-C3-1.5.6.bin",
+    "device": "ESP32-C3 SignalSensor host (merged, CSI + ESP-SDR)",
+    "offset": "0x0",
+    "size": 1103056
+  },
+  {
+    "name": "SignalIntelGo-SignalSensor-C3-ble-1.5.6.bin",
+    "device": "ESP32-C3 SignalSensor BLE-only (merged)",
+    "offset": "0x0",
+    "size": 527744
+  },
+  {
+    "name": "SignalIntelGo-SignalSensor-C5-1.5.6.bin",
+    "device": "ESP32-C5 SignalSensor standalone dual-band (merged, CSI + ESP-SDR)",
+    "offset": "0x0",
+    "size": 1326352
+  },
+  {
+    "name": "SignalIntelGo-SignalSensor-C5-radio-1.5.6.bin",
+    "device": "ESP32-C5 SignalSensor radio for the two-chip rig (merged, ESP-SDR)",
+    "offset": "0x0",
+    "size": 963536
   }
 ]

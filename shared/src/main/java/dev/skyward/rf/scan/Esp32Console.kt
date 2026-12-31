@@ -1,5 +1,8 @@
 package dev.skyward.rf.scan
 
+import dev.skyward.rf.csi.CsiFrame
+import dev.skyward.rf.csi.CsiParser
+
 /**
  * What a wired board says on its own console.
  *
@@ -107,11 +110,14 @@ object Esp32Console {
         val subGhz: List<SubGhz> = emptyList(),
         /** Drones broadcasting Remote ID that the board heard. */
         val rids: List<Rid> = emptyList(),
+        /** Channel state information summaries: `CSI <bssid> <ch> ...` lines. */
+        val csi: List<CsiFrame> = emptyList(),
     ) {
         val isEmpty: Boolean
-            get() = aps.isEmpty() && devices.isEmpty() && subGhz.isEmpty() && rids.isEmpty()
+            get() = aps.isEmpty() && devices.isEmpty() && subGhz.isEmpty() && rids.isEmpty() &&
+                csi.isEmpty()
 
-        val total: Int get() = aps.size + devices.size + subGhz.size + rids.size
+        val total: Int get() = aps.size + devices.size + subGhz.size + rids.size + csi.size
     }
 
     /**
@@ -368,6 +374,9 @@ object Esp32Console {
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.length > 240) continue
+            // A CSI summary also carries an address and a level; it is read by CsiParser, not
+            // as an advertiser.
+            if (CsiParser.isCsiLine(line)) continue
             // A Remote ID line has an address and a level like a device, but it names a drone:
             // it is taken before the MAC pass, which would otherwise file it as an advertiser.
             val drone = ridOf(line)
@@ -399,6 +408,7 @@ object Esp32Console {
             devices = devices.values.toList(),
             subGhz = sub.values.toList(),
             rids = rids.values.toList(),
+            csi = CsiParser.parse(text),
         )
     }
 

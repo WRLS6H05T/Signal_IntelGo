@@ -18,6 +18,7 @@
 #include "oui.h"
 #include "phantom.h"
 #include "radio.h"
+#include "decoder.h"
 #include "sdr.h"
 #include "speaker.h"
 #include "storage.h"
@@ -26,6 +27,9 @@ namespace ui {
 bool g_portrait = true;
 bool g_flip = false;
 int g_footCount = 4;
+int g_footRoundSlot = -1;
+bool g_footSdr = false;
+int g_footFont = 2;  // one text size for all footer buttons on the screen
 }
 
 namespace {
@@ -416,10 +420,29 @@ bool sameButton(const FooterButton& a, const FooterButton& b) {
            strcmp(a.label, b.label) == 0;
 }
 
+// Pick the largest text font that fits inside the button width.
+int fitFont(const char* s, int availW) {
+    if (s == nullptr) return 2;
+    tft.setTextFont(2);
+    return tft.textWidth(s) <= availW ? 2 : 1;
+}
+
+// Copy the label clipped so it stays inside availW pixels at font 1.
+void fitLabel(char* dst, size_t cap, const char* src, int availW) {
+    if (dst == nullptr || cap == 0) return;
+    dst[0] = '\0';
+    if (src == nullptr) return;
+    int maxLen = availW / 6;
+    if (maxLen < 1) maxLen = 1;
+    if (maxLen >= (int)cap) maxLen = (int)cap - 1;
+    copyClip(dst, cap, src, (size_t)maxLen);
+}
+
 void drawFooterButton(int slot, const FooterButton& btn) {
-    const int x = FOOT_MARGIN + slot * footPitch();
-    // Clear only this button cell, including the gap to the next button.
-    tft.fillRect(x, footY() - 1, footW() + FOOT_GAP, FOOT_H + 2, BG);
+    const bool round = (slot == g_footRoundSlot);
+    const int x = footX(slot);
+    const int w = round ? FOOT_H : footW();
+    const uint16_t clearCol = g_footSdr ? PANEL : BG;
     const uint16_t fill =
         (btn.state == BTN_PRIMARY) ? ACCENT : ((btn.state == BTN_NORMAL) ? HEAD : PANEL);
     const uint16_t border =
@@ -428,11 +451,37 @@ void drawFooterButton(int slot, const FooterButton& btn) {
             : ((btn.state == BTN_PRIMARY) ? ACCENT : ((btn.state == BTN_NORMAL) ? EDGE : HEAD));
     const uint16_t fg = (btn.state == BTN_DIM) ? DIM
                         : ((btn.state == BTN_PRIMARY) ? ACCENT_FG : HEAD_FG);
-    tft.fillRoundRect(x, footY(), footW(), FOOT_H, 11, fill);
-    const int len = (int)strlen(btn.label);
-    const int font = len <= footW() / 8 ? 2 : 1;
-    textCenter(font, x + footW() / 2, footY() + FOOT_H / 2, fg, fill, btn.label);
-    tft.drawRoundRect(x, footY(), footW(), FOOT_H, 11, border);
+    if (round) {
+        // Round page/zoom button at the right edge: diameter equals FOOT_H.
+        const int cx = x + w / 2;
+        const int cy = footY() + FOOT_H / 2;
+        tft.fillRect(x - FOOT_GAP, footY() - 1, w + FOOT_GAP + 2, FOOT_H + 2, clearCol);
+        tft.fillRoundRect(x, footY(), w, w, w / 2, fill);
+        const int avail = w - 2;
+        const int font = g_footFont;
+        if (font == 2) {
+            textCenter(2, cx, cy, fg, fill, btn.label);
+        } else {
+            char clipped[16];
+            fitLabel(clipped, sizeof clipped, btn.label, avail);
+            textCenter(1, cx, cy, fg, fill, clipped);
+        }
+        tft.drawRoundRect(x, footY(), w, w, w / 2, border);
+        return;
+    }
+    // Clear only this button cell, including the gap to the next button.
+    tft.fillRect(x, footY() - 1, w + FOOT_GAP, FOOT_H + 2, clearCol);
+    tft.fillRoundRect(x, footY(), w, FOOT_H, 11, fill);
+    const int avail = w - 8;
+    const int font = g_footFont;
+    if (font == 2) {
+        textCenter(2, x + w / 2, footY() + FOOT_H / 2, fg, fill, btn.label);
+    } else {
+        char clipped[24];
+        fitLabel(clipped, sizeof clipped, btn.label, avail);
+        textCenter(1, x + w / 2, footY() + FOOT_H / 2, fg, fill, clipped);
+    }
+    tft.drawRoundRect(x, footY(), w, FOOT_H, 11, border);
 }
 
 // Button inside a rounded HUD panel (signal actions, tool actions).
@@ -446,9 +495,15 @@ void drawHudButton(int x, int y, int w, int h, const char* label, uint8_t state)
     const uint16_t fg = (state == BTN_DIM) ? DIM
                         : ((state == BTN_PRIMARY) ? ACCENT_FG : HEAD_FG);
     tft.fillRoundRect(x, y, w, h, 9, fill);
-    const int len = (int)strlen(label);
-    const int font = len <= (w - 8) / 8 ? 2 : 1;
-    textCenter(font, x + w / 2, y + h / 2, fg, fill, label);
+    const int avail = w - 8;
+    const int font = fitFont(label, avail);
+    if (font == 2) {
+        textCenter(2, x + w / 2, y + h / 2, fg, fill, label);
+    } else {
+        char clipped[24];
+        fitLabel(clipped, sizeof clipped, label, avail);
+        textCenter(1, x + w / 2, y + h / 2, fg, fill, clipped);
+    }
     tft.drawRoundRect(x, y, w, h, 9, border);
 }
 
@@ -515,11 +570,29 @@ FooterButton footerSpec(const UiView& v, int slot) {
     }
 
     if (v.screen == UI_SDR) {
-        // One bottom row: MAIN (gold) and the zoom label. PWR toggles HOLD.
-        static const char* const kZoomLabels[SDR_ZOOM_COUNT] = {"Z 16M", "Z 8M", "Z 4M", "Z 2M"};
+        // Visualizer: MAIN and DECODER pills plus a round zoom button at the
+        // right. Decoder: two pills of the same size plus a round page button
+        // at the right. Page 0: DEVICES and VISUAL; page 1: profile and
+        // LISTEN/STOP. The device list has BACK and MAIN. All footer buttons
+        // use the same text size.
+        static const char* const kZoomLabels[SDR_ZOOM_COUNT] = {"16", "8", "4", "2"};
         int zoom = v.sdrZoom;
         if (zoom < 0 || zoom >= SDR_ZOOM_COUNT) zoom = 0;
+        if (v.sdrDevList) {
+            if (slot == 0) return FooterButton("BACK", BTN_PRIMARY);
+            return FooterButton("MAIN", BTN_NORMAL);
+        }
+        if (v.sdrDecoder) {
+            if (slot == 2) return FooterButton(v.sdrFootPage ? "<" : ">", BTN_NORMAL);
+            if (!v.sdrFootPage) {
+                if (slot == 0) return FooterButton("DEVICES", BTN_PRIMARY);
+                return FooterButton("VISUAL", BTN_NORMAL);
+            }
+            if (slot == 0) return FooterButton(decoder::profileShort(v.sdrProfile), BTN_NORMAL);
+            return FooterButton(v.sdrListen ? "STOP" : "LISTEN", BTN_NORMAL);
+        }
         if (slot == 0) return FooterButton("MAIN", BTN_PRIMARY);
+        if (slot == 1) return FooterButton("DECODER", BTN_NORMAL);
         return FooterButton(kZoomLabels[zoom], BTN_NORMAL);
     }
 
@@ -1060,10 +1133,12 @@ struct Prev {
     int footCount;
     int8_t emptyState;
     uint32_t settingsState;
+    bool sdrDevList;
     FooterButton foot[FOOT_MAX];
 
     Prev() : screen(-1), headerState(-1), detailHash(0), huntHash(0), hudHash(0), scanBar(-2),
-             enumHash(0), auxHash(0), footCount(0), emptyState(-1), settingsState(0) {
+             enumHash(0), auxHash(0), footCount(0), emptyState(-1), settingsState(0),
+             sdrDevList(false) {
         // settingsState is a uint32 hash; 0 means nothing drawn yet.
         for (int i = 0; i < CHIP_COUNT; i++) chipState[i] = -1;
         for (int i = 0; i < MAX_ROWS; i++) rowHash[i] = 0;
@@ -1628,12 +1703,28 @@ struct SdrChromeState {
     uint16_t freq;
     uint8_t zoom;
     uint8_t soundLvl;
+    bool decoder;
+    uint8_t demod;
     bool hold;
     bool listen;
     bool audioBad;
     int8_t batt;
 };
 SdrChromeState g_sdrChrome = {};
+
+// Decoder text cache: only changed lines are redrawn, like the SDR chrome.
+constexpr int DEC_LINES = 22;
+constexpr int DEC_COLS = 64;
+char g_decLines[DEC_LINES][DEC_COLS] = {{0}};
+uint16_t g_decLineCols[DEC_LINES] = {0};
+char g_decNew[DEC_LINES][DEC_COLS];
+uint16_t g_decNewCols[DEC_LINES];
+bool g_decValid = false;
+bool g_sdrLastDecoder = false;
+bool g_sdrDevListShown = false;
+int g_decMaxLines = 0;
+bool g_sdrDevShown = false;
+uint32_t g_sdrDevHash = 0;
 
 // ESP-WebSDR waterfall palette (app.js), weakest to strongest. Build the
 // 256-entry LUT with the same rounding as the website.
@@ -1679,6 +1770,11 @@ bool ensureSdrBuffers() {
     return true;
 }
 
+void resetSdrDecoderUi() {
+    g_decValid = false;
+    g_decMaxLines = 0;
+}
+
 void invalidateSdrDraw() {
     g_sdrRowGen++;
     g_sdrSpecGen = 0xFFFFFFFFu;
@@ -1687,6 +1783,7 @@ void invalidateSdrDraw() {
     g_sdrChromeValid = false;
     g_sdrSpecErrShown = false;
     g_sdrWaterErrShown = false;
+    resetSdrDecoderUi();
 }
 
 void resetSdrHistory() {
@@ -2837,6 +2934,245 @@ void sdrTickStep(int spanMhz, int width, float& step, float& minor) {
 
 inline uint16_t sdrSwap16(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 
+void drawSdrDecoder(const UiView& v) {
+    const int x = sdrSpecX();
+    const int w = sdrSpecW();
+    const int y = sdrDecY();
+    const int h = sdrDecH();
+    const uint16_t kBg = rgb565(17, 25, 30);     // #11191e
+    const uint16_t kBorder = rgb565(57, 67, 72);
+    const uint16_t kText = rgb565(192, 201, 205);
+    const uint16_t kGreen = rgb565(55, 201, 100);
+    const uint16_t kAmber = rgb565(224, 160, 64);
+    const uint16_t kCyan = rgb565(103, 215, 235);
+    const int maxLines = (h - 14) / 11;
+    if (!g_decValid || g_decMaxLines != maxLines) {
+        drawBezelPanel(x, y, w, h, 9, 9, kBg, kBorder);
+        for (int i = 0; i < DEC_LINES; i++) {
+            g_decLines[i][0] = '\0';
+            g_decLineCols[i] = 0;
+        }
+        g_decMaxLines = maxLines;
+        g_decValid = true;
+    }
+
+    int n = 0;
+    auto addLine = [&](const char* s, uint16_t col) {
+        if (n >= maxLines || n >= DEC_LINES) return;
+        strncpy(g_decNew[n], s, DEC_COLS - 1);
+        g_decNew[n][DEC_COLS - 1] = '\0';
+        g_decNewCols[n] = col;
+        n++;
+    };
+    char buf[DEC_COLS];
+    const int cols = (w - 16) / 6;
+    const sdr::BandInfo band = sdr::bandInfo((uint32_t)v.sdrFreqMhz);
+    snprintf(buf, sizeof buf, "BAND  %s", band.name);
+    addLine(buf, kText);
+    snprintf(buf, sizeof buf, "PROFILE  %s", decoder::profileLabel(v.sdrProfile));
+    addLine(buf, kText);
+    if (v.sdrBitRateX10 > 0) {
+        snprintf(buf, sizeof buf, "BIT RATE  %u.%u kbps   PKTS %lu",
+                 (unsigned)(v.sdrBitRateX10 / 10), (unsigned)(v.sdrBitRateX10 % 10),
+                 (unsigned long)v.sdrPkts);
+    } else {
+        snprintf(buf, sizeof buf, "BIT RATE  --   PKTS %lu", (unsigned long)v.sdrPkts);
+    }
+    addLine(buf, kText);
+    if (v.sdrCaptureFail) {
+        addLine("CAPTURE FAILED", kAmber);
+    } else if (v.sdrLocked) {
+        snprintf(buf, sizeof buf, "SYNC  LOCKED  %u B", (unsigned)v.sdrCollect);
+        addLine(buf, kGreen);
+    } else {
+        addLine(decoder::profileHighRate(v.sdrProfile) ? "SYNC SEARCH 0xAA / BLE AA"
+                                                       : "SYNC SEARCH 0xAA 0xAA",
+                kAmber);
+    }
+    {
+        int p = 0;
+        // Narrow portrait panel: short prefix leaves room for all 32 bits.
+        const char* prefix = "B ";
+        while (prefix[p] != '\0' && p < DEC_COLS - 1) {
+            buf[p] = prefix[p];
+            p++;
+        }
+        for (int bit = 31; bit >= 0 && p < DEC_COLS - 1; bit--) {
+            buf[p++] = ((v.sdrBits >> bit) & 1u) ? '1' : '0';
+        }
+        buf[p] = '\0';
+        addLine(buf, kGreen);
+    }
+    addLine("", kText);
+
+    if (v.sdrPktCount == 0) {
+        addLine("NO PACKETS YET", kText);
+        const bool highRate = decoder::profileHighRate(v.sdrProfile);
+        addLine(highRate ? "LOOK FOR BLE AA / 0xAA" : "NARROWBAND OOK / SLOW FSK", kText);
+        addLine(highRate ? "NAMES NEED A SCAN RESPONSE" : "LOOK FOR SYNC 0xAA 0xAA", kText);
+    } else {
+        for (int pi = 0; pi < v.sdrPktCount && pi < 2; pi++) {
+            const uint8_t total = v.sdrPktLen[pi];
+            const int shown = total > 32 ? 32 : total;
+            const unsigned long num = (unsigned long)(v.sdrPkts - (uint32_t)pi);
+            snprintf(buf, sizeof buf, "#%lu  %u bytes%s", num, (unsigned)total,
+                     total > shown ? " (first 32)" : "");
+            addLine(buf, kAmber);
+            if (v.sdrPktInfo[pi][0] != '\0') addLine(v.sdrPktInfo[pi], kGreen);
+            // Hex bytes, wrapped to the screen width.
+            char line[DEC_COLS];
+            int len = 0;
+            line[0] = '\0';
+            for (int j = 0; j < shown; j++) {
+                char hx[4];
+                snprintf(hx, sizeof hx, "%02X", (unsigned)v.sdrPktData[pi][j]);
+                const int need = (len > 0 ? 1 : 0) + 2;
+                if (len + need > cols - 1 && len > 0) {
+                    addLine(line, kText);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                if (len > 0 && len < DEC_COLS - 1) line[len++] = ' ';
+                if (len < DEC_COLS - 1) line[len++] = hx[0];
+                if (len < DEC_COLS - 1) line[len++] = hx[1];
+                line[len] = '\0';
+            }
+            if (total > shown) {
+                if (len + 3 > cols - 1 && len > 0) {
+                    addLine(line, kText);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                if (len > 0 && len < DEC_COLS - 1) line[len++] = ' ';
+                if (len < DEC_COLS - 1) line[len++] = '.';
+                if (len < DEC_COLS - 1) line[len++] = '.';
+                line[len] = '\0';
+            }
+            if (len > 0) addLine(line, kText);
+            // ASCII view, wrapped.
+            len = 0;
+            line[0] = '\0';
+            for (int j = 0; j < shown; j++) {
+                const uint8_t b = v.sdrPktData[pi][j];
+                if (len >= cols - 1) {
+                    addLine(line, kCyan);
+                    len = 0;
+                    line[0] = '\0';
+                }
+                line[len++] = (b >= 32 && b <= 126) ? (char)b : '.';
+                line[len] = '\0';
+            }
+            if (len > 0) addLine(line, kCyan);
+        }
+    }
+
+    for (int i = 0; i < DEC_LINES; i++) {
+        const char* const nv = (i < n) ? g_decNew[i] : "";
+        const uint16_t nc = (i < n) ? g_decNewCols[i] : kText;
+        const bool changed =
+            strcmp(nv, g_decLines[i]) != 0 || (nv[0] != '\0' && nc != g_decLineCols[i]);
+        if (!changed) continue;
+        const int ly = y + 8 + i * 11;
+        if (ly + 8 <= y + h - 4) {
+            tft.fillRect(x + 8, ly, w - 16, 10, kBg);
+            if (nv[0] != '\0') text(1, x + 8, ly + 1, nc, kBg, nv);
+        }
+        strncpy(g_decLines[i], nv, DEC_COLS - 1);
+        g_decLines[i][DEC_COLS - 1] = '\0';
+        g_decLineCols[i] = nc;
+    }
+}
+
+void drawSdrDevices(const UiView& v) {
+    // Same full-screen border as the watch face. Text starts below the large
+    // top corner curve so it never sits on the border. Rows are spaced 28 px:
+    // title, detail, then a clear separator.
+    const int x0 = 22;
+    const int x1 = screenW() - 22;
+    const int top = 64;
+    int rows = (footY() - 4 - top) / 28;
+    if (rows < 1) rows = 1;
+    if (rows > visibleRows()) rows = visibleRows();
+    uint32_t h = HASH_SEED;
+    hashU32(h, (uint32_t)v.sdrDevCount);
+    hashU32(h, (uint32_t)v.toolTop);
+    for (int i = 0; i < v.sdrDevCount && i < SDR_MAX_DEVICES; i++) {
+        hashStr(h, v.sdrDevInfo[i]);
+        hashBytes(h, v.sdrDevAddr[i], 6);
+        hashU32(h, v.sdrDevHits[i]);
+        hashU32(h, ((uint32_t)v.sdrDevMhz[i] << 8) | v.sdrDevProfile[i]);
+    }
+    if (g_sdrDevShown && h == g_sdrDevHash) return;
+    g_sdrDevShown = true;
+    g_sdrDevHash = h;
+
+    tft.fillRect(0, 0, screenW(), screenH(), BG);
+    drawBezelPanel(1, 1, screenW() - 2, screenH() - 2, 74, 74, PANEL, EDGE);
+    // The full repaint erased the footer: force it to draw again this frame.
+    for (int i = 0; i < FOOT_MAX; i++) g_prev.foot[i] = FooterButton();
+    char buf[64];
+    text(2, x0, 28, FG, PANEL, "ESP-SDR DEVICES");
+    snprintf(buf, sizeof buf, "%u FOUND", (unsigned)v.sdrDevCount);
+    textRight(1, x1, 32, GREEN, PANEL, buf);
+    text(1, x0, 44, DIM, PANEL, "BLE adverts, names, Remote ID");
+    int maxTop = v.sdrDevCount > rows ? v.sdrDevCount - rows : 0;
+    int first = v.toolTop;
+    if (first > maxTop) first = maxTop;
+    if (first < 0) first = 0;
+    if (v.sdrDevCount == 0) {
+        text(1, x0, top + 8, DIM, PANEL, "NO BLE DEVICES YET");
+        text(1, x0, top + 26, DIM, PANEL, "USE FSK 2M/4M ON BLE 37/38/39");
+        text(1, x0, top + 44, DIM, PANEL, "NAMES NEED A SCAN RESPONSE");
+        return;
+    }
+    int y = top;
+    for (int r = 0; r < rows; r++) {
+        const int idx = first + r;
+        if (idx >= v.sdrDevCount || idx >= SDR_MAX_DEVICES) break;
+        char title[24];
+        copyClip(title, sizeof title, v.sdrDevInfo[idx], sizeof title - 1);
+        if (title[0] == '\0') snprintf(title, sizeof title, "BLE DEVICE");
+        text(1, x0, y, FG, PANEL, title);
+        snprintf(buf, sizeof buf, "x%u", (unsigned)v.sdrDevHits[idx]);
+        textRight(1, x1, y, AMBER, PANEL, buf);
+        const uint8_t* const a = v.sdrDevAddr[idx];
+        snprintf(buf, sizeof buf, "%02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2],
+                 a[3], a[4], a[5]);
+        char detail[64];
+        snprintf(detail, sizeof detail, "%s %uM %s", buf,
+                 (unsigned)v.sdrDevMhz[idx], decoder::profileShort(v.sdrDevProfile[idx]));
+        text(1, x0, y + 11, DIM, PANEL, detail);
+        const bool hasNext = (r + 1 < rows) && (idx + 1 < v.sdrDevCount) &&
+                             (idx + 1 < SDR_MAX_DEVICES);
+        if (hasNext) tft.fillRect(x0, y + 24, x1 - x0, 1, EDGE);
+        y += 28;
+    }
+}
+
+// Mask the SDR corners to the watch-face border shape and redraw the bottom
+// arc, so the wide waterfall stays inside the rounded frame.
+void maskSdrCorners() {
+    const int x = 1, y = 1, w = screenW() - 2, h = screenH() - 2, r = 74;
+    for (int dy = 0; dy < r; dy++) {
+        const int v = dy + 1;
+        const int dx = r - (int)floorf(sqrtf((float)(r * r - v * v)));
+        const int row = y + h - r + dy;
+        if (dx > 0) {
+            tft.fillRect(x, row, dx, 1, BG);
+            tft.fillRect(x + w - dx, row, dx, 1, BG);
+        }
+    }
+    for (int a = 0; a <= 90; a++) {
+        const float rad = (float)a * 0.017453293f;
+        const float cs = cosf(rad);
+        const float sn = sinf(rad);
+        const int bx = x + r - (int)lroundf(cs * r);
+        const int by = y + h - 1 - r + (int)lroundf(sn * r);
+        tft.fillRect(bx, by, 1, 1, EDGE);
+        tft.fillRect(x + w - 1 - (bx - x), by, 1, 1, EDGE);
+    }
+}
+
 void drawSdr(const UiView& v) {
     int mhz = v.sdrFreqMhz;
     if (mhz < SDR_FREQ_MIN) mhz = SDR_FREQ_MIN;
@@ -2854,17 +3190,21 @@ void drawSdr(const UiView& v) {
     const bool chromeDirty = !g_sdrChromeValid ||
                              g_sdrChrome.freq != (uint16_t)mhz ||
                              g_sdrChrome.zoom != (uint8_t)zoom ||
+                             g_sdrChrome.decoder != (bool)v.sdrDecoder ||
+                             g_sdrChrome.demod != (uint8_t)v.sdrProfile ||
                              g_sdrChrome.hold != (bool)v.sdrHold ||
                              g_sdrChrome.listen != (bool)v.sdrListen ||
                              g_sdrChrome.audioBad != (bool)v.sdrAudioBad ||
                              g_sdrChrome.batt != (int8_t)v.batteryPct ||
                              g_sdrChrome.soundLvl != soundLvl;
+    const char* const bandShort = sdr::bandInfo((uint32_t)mhz).shortName;
     char buf[40];
     if (chromeDirty) {
         // Top row: frequency left, battery icon + percent right, fitted in the
-        // top corner curve. LIVE/HOLD/AUDIO sits on a small second line.
+        // large watch-face top corner curve. LIVE/HOLD/AUDIO sits on a small
+        // second line.
         const int hx0 = PANEL_X + 32;
-        const int rEdge = PANEL_X + panelW() - (g_portrait ? 30 : 10);
+        const int rEdge = PANEL_X + panelW() - 30;
         tft.fillRect(hx0, iy - 1, rEdge - hx0 + 1, 19, PANEL);
         tft.fillRect(hx0, iy + 20, rEdge - hx0 + 1, 10, PANEL);
         snprintf(buf, sizeof buf, "%u MHz", (unsigned)mhz);
@@ -2888,6 +3228,15 @@ void drawSdr(const UiView& v) {
             text(1, hx0, iy + 20, RED, PANEL, "NO I2S");
         } else if (v.sdrListen && soundLvl == 0) {
             text(1, hx0, iy + 20, AMBER, PANEL, "SOUND OFF");
+        } else if (v.sdrDecoder) {
+            if (v.sdrListen) {
+                snprintf(buf, sizeof buf, "AUDIO %s %s", decoder::profileShort(v.sdrProfile), bandShort);
+                text(1, hx0, iy + 20, GREEN, PANEL, buf);
+            } else {
+                snprintf(buf, sizeof buf, "%s DECODER %s %s", v.sdrHold ? "HOLD" : "LIVE",
+                         decoder::profileShort(v.sdrProfile), bandShort);
+                text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
+            }
         } else if (v.sdrListen) {
             snprintf(buf, sizeof buf, "AUDIO %dM%s", span, v.sdrHold ? " H" : "");
             text(1, hx0, iy + 20, GREEN, PANEL, buf);
@@ -2895,7 +3244,7 @@ void drawSdr(const UiView& v) {
             snprintf(buf, sizeof buf, "%s  %dMHz", v.sdrHold ? "HOLD" : "LIVE", span);
             text(1, hx0, iy + 20, v.sdrHold ? AMBER : GREEN, PANEL, buf);
         }
-        // One bottom row only: MAIN (gold) and Z 16M. PWR toggles HOLD.
+        // One bottom row only: footer buttons. PWR toggles HOLD.
     }
 
     // ESP-WebSDR (espargos.net/espsdr/app) colours.
@@ -2919,6 +3268,8 @@ void drawSdr(const UiView& v) {
     const int sh = sdrSpecH();
     const int wy = sdrWaterY();
     const int wh = sdrWaterH();
+    const int wx = sdrWaterX();
+    const int ww = sdrWaterW();
     const float f0 = (float)mhz - (float)span / 2.0f;
     const float f1 = (float)mhz + (float)span / 2.0f;
     float tickStep = 1.0f, tickMinor = 0.2f;
@@ -2929,7 +3280,7 @@ void drawSdr(const UiView& v) {
     // --- Frequency axis between spectrum and waterfall (static per state) ---
     const int ay = sy + sh + 1;
     const int ah = wy - ay;
-    if (chromeDirty) {
+    if (!v.sdrDecoder && chromeDirty) {
         tft.fillRect(sx, ay, sw, ah, kSpecBg);
         const int dec = tickStep < 0.25f ? 2 : (tickStep < 1.0f ? 1 : 0);
         for (int i = tick0; i <= tick1; i++) {
@@ -2953,14 +3304,22 @@ void drawSdr(const UiView& v) {
         // Orange tuned-frequency marker.
         tft.fillRect(sx + sw / 2 - 2, ay, 5, 1, kMarker);
         tft.fillRect(sx + sw / 2, ay, 1, 4, kMarker);
+    }
+    if (chromeDirty) {
         g_sdrChrome.freq = (uint16_t)mhz;
         g_sdrChrome.zoom = (uint8_t)zoom;
         g_sdrChrome.soundLvl = soundLvl;
+        g_sdrChrome.decoder = v.sdrDecoder;
+        g_sdrChrome.demod = v.sdrProfile;
         g_sdrChrome.hold = v.sdrHold;
         g_sdrChrome.listen = v.sdrListen;
         g_sdrChrome.audioBad = v.sdrAudioBad;
         g_sdrChrome.batt = (int8_t)v.batteryPct;
         g_sdrChromeValid = true;
+    }
+    if (v.sdrDecoder) {
+        drawSdrDecoder(v);
+        return;
     }
 
     // --- Spectrum plot: build the chart in horizontal strips in the shared
@@ -3045,7 +3404,7 @@ void drawSdr(const UiView& v) {
 
     // --- Waterfall (newest row at the top, peak-pooled like paintRows) ---
     if (!g_sdrWaterCleared) {
-        tft.fillRect(sx, wy, sw, wh, kWaterBg);
+        tft.fillRect(wx, wy, ww, wh, kWaterBg);
         g_sdrWaterCleared = true;
         g_sdrWaterGen = 0xFFFFFFFFu;
         g_sdrWaterErrShown = false;
@@ -3056,7 +3415,7 @@ void drawSdr(const UiView& v) {
     const int nrows = g_sdrHistCount < maxRows ? g_sdrHistCount : maxRows;
     bool waterPushed = false;
     if (!g_sdrError && g_sdrWaterErrShown) {
-        tft.fillRect(sx + 4, wy + 4, 72, 8, kWaterBg);
+        tft.fillRect(wx + 4, wy + 4, 72, 8, kWaterBg);
         g_sdrWaterErrShown = false;
     }
     if (g_sdrWaterGen != g_sdrRowGen && nrows > 0 && g_sdrHist != nullptr &&
@@ -3068,24 +3427,24 @@ void drawSdr(const UiView& v) {
             const int stripH = nr * rowPx;
             for (int rr = 0; rr < nr; rr++) {
                 const int8_t* row = g_sdrHist + (size_t)(r0 + rr) * SDR_COLS;
-                for (int px = 0; px < sw; px++) {
-                    const int val = sdrZoomedVal(row, px, sw, start, vis);
+                for (int px = 0; px < ww; px++) {
+                    const int val = sdrZoomedVal(row, px, ww, start, vis);
                     uint16_t col = g_sdrLut[sdrPaletteIndex(val)];
                     // pushImage writes raw uint16 bytes; store big-endian for ST7789.
                     col = (uint16_t)((col >> 8) | (col << 8));
                     for (int dy = 0; dy < rowPx; dy++) {
-                        g_sdrStrip[(rr * rowPx + dy) * sw + px] = col;
+                        g_sdrStrip[(rr * rowPx + dy) * ww + px] = col;
                     }
                 }
             }
-            tft.pushImage(sx, wy + r0 * rowPx, sw, stripH, g_sdrStrip);
+            tft.pushImage(wx, wy + r0 * rowPx, ww, stripH, g_sdrStrip);
         }
         g_sdrWaterGen = g_sdrRowGen;
         waterPushed = true;
     }
-    if (chromeDirty || waterPushed) tft.drawRoundRect(sx, wy, sw, wh, 9, kBorder);
+    maskSdrCorners();
     if (g_sdrError && !g_sdrWaterErrShown) {
-        text(1, sx + 4, wy + 4, RED, kWaterBg, "NO CAPTURE");
+        text(1, wx + 4, wy + 4, RED, kWaterBg, "NO CAPTURE");
         g_sdrWaterErrShown = true;
     }
 }
@@ -3094,6 +3453,37 @@ void renderSdr(const UiView& v) {
     int mhz = v.sdrFreqMhz;
     if (mhz < SDR_FREQ_MIN) mhz = SDR_FREQ_MIN;
     if (mhz > SDR_FREQ_MAX) mhz = SDR_FREQ_MAX;
+    if (v.sdrDevList != g_sdrDevListShown) {
+        g_sdrDevListShown = v.sdrDevList;
+        g_sdrChromeValid = false;
+        g_decValid = false;
+        g_sdrDevHash = 0;
+        g_sdrDevShown = false;
+    }
+    if (v.sdrDevList) {
+        drawSdrDevices(v);
+        return;
+    }
+    if (v.sdrDecoder) {
+        if (!g_sdrLastDecoder) {
+            g_sdrLastDecoder = true;
+            resetSdrDecoderUi();
+        }
+        if ((uint32_t)mhz != g_sdrFreq) {
+            g_sdrFreq = mhz;
+            resetSdrDecoderUi();
+        }
+        drawSdr(v);
+        return;
+    }
+    if (g_sdrLastDecoder) {
+        g_sdrLastDecoder = false;
+        resetSdrDecoderUi();
+        // Remove the Decoder panel and its text before the Visualizer returns.
+        tft.fillRect(sdrSpecX(), sdrSpecY(), sdrSpecW(), sdrDecH(), PANEL);
+        g_sdrWaterCleared = false;
+        g_sdrChromeValid = false;
+    }
     if (!ensureSdrBuffers()) {
         g_sdrError = true;
         drawSdr(v);
@@ -3215,9 +3605,26 @@ void headerBarFill(int from, int to, uint16_t color) {
 void renderFooter(const UiView& v) {
     const int count = footerCount();
     if (count != g_prev.footCount) {
-        tft.fillRect(0, footY() - 1, screenW(), screenH() - (footY() - 1), BG);
+        if (g_footSdr) {
+            tft.fillRect(footSide() - FOOT_GAP, footY() - 1,
+                         screenW() - 2 * (footSide() - FOOT_GAP), FOOT_H + 3, PANEL);
+        } else {
+            tft.fillRect(0, footY() - 1, screenW(), screenH() - (footY() - 1), BG);
+        }
         for (int i = 0; i < FOOT_MAX; i++) g_prev.foot[i] = FooterButton();
         g_prev.footCount = count;
+    }
+    // One text size for all footer buttons on this screen.
+    g_footFont = 2;
+    for (int slot = 0; slot < count; slot++) {
+        const FooterButton b = footerSpec(v, slot);
+        const int avail = (slot == g_footRoundSlot) ? FOOT_H - 2 : footW() - 8;
+        if (fitFont(b.label, avail) < 2) g_footFont = 1;
+    }
+    static int prevFootFont = -1;
+    if (g_footFont != prevFootFont) {
+        prevFootFont = g_footFont;
+        for (int i = 0; i < FOOT_MAX; i++) g_prev.foot[i] = FooterButton();
     }
     for (int slot = 0; slot < count; slot++) {
         const FooterButton b = footerSpec(v, slot);
@@ -5275,8 +5682,11 @@ void render(const UiView& v) {
     }
     int fc = 2;
     if (v.screen == UI_HUNT) fc = 3;
+    if (v.screen == UI_SDR) fc = v.sdrDevList ? 2 : 3;
     if (fullGame) fc = 0;
     g_footCount = fc;
+    g_footSdr = (v.screen == UI_SDR);
+    g_footRoundSlot = (v.screen == UI_SDR && !v.sdrDevList) ? 2 : -1;
 
     if (v.screen != UI_SDR && !fullGame) {
         const int hs = headerState(v);
@@ -5309,6 +5719,12 @@ void render(const UiView& v) {
     }
 
     const bool screenChanged = (v.screen != g_prev.screen);
+    if (g_prev.screen == UI_SDR && v.screen != UI_SDR) {
+        // Leaving the SDR page: remove its full-screen frame and footer.
+        tft.fillRect(0, 0, screenW(), screenH(), BG);
+        for (int i = 0; i < FOOT_MAX; i++) g_prev.foot[i] = FooterButton();
+        g_prev.footCount = -1;
+    }
     if (v.screen != g_prev.screen) {
         const int clearTop = (v.screen == UI_SDR || fullGame) ? 0 : BODY_Y;
         tft.fillRect(0, clearTop, screenW(), footY() - clearTop, BG);
@@ -5326,7 +5742,8 @@ void render(const UiView& v) {
         } else if (v.screen == UI_ENUM) {
             drawPanel(ENUM_PANEL_Y, enumPanelH());
         } else if (v.screen == UI_SDR) {
-            drawBezelPanel(1, sdrPanelY(), screenW() - 2, sdrPanelH(), 74, 20, PANEL, EDGE);
+            // Same border as the watch face: full-screen rounded frame.
+            drawBezelPanel(1, 1, screenW() - 2, screenH() - 2, 74, 74, PANEL, EDGE);
         } else if (v.screen == UI_TOOLS) {
             drawPanel(TOOLS_PANEL_Y, toolsPanelH());
         } else if (v.screen == UI_GAMES) {
@@ -5341,6 +5758,20 @@ void render(const UiView& v) {
             drawPanel(LIST_PANEL_Y, listPanelH());
         }
         g_prev.screen = v.screen;
+        g_prev.sdrDevList = v.sdrDevList;
+    }
+
+    // Opening or closing the device list must repaint the whole SDR panel:
+    // the list has its own border, and the decoder/visualizer border must come
+    // back when the list closes.
+    if (v.screen == UI_SDR && v.sdrDevList != g_prev.sdrDevList) {
+        g_prev.sdrDevList = v.sdrDevList;
+        tft.fillRect(0, 0, screenW(), screenH(), BG);
+        drawBezelPanel(1, 1, screenW() - 2, screenH() - 2, 74, 74, PANEL, EDGE);
+        g_sdrChromeValid = false;
+        g_sdrDevShown = false;
+        g_sdrDevHash = 0;
+        g_sdrLastDecoder = false;
     }
 
     if (v.screen == UI_DETAIL) {

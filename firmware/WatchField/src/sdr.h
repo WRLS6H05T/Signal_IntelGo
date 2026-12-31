@@ -11,6 +11,14 @@
 
 namespace sdr {
 
+/** Band labels for the ESP-SDR page and USB output. */
+struct BandInfo {
+    const char* name;       // full band label
+    const char* shortName;  // compact label for the status line
+    const char* uses;       // signals and uses in this band
+};
+BandInfo bandInfo(uint32_t mhz);
+
 /** Arms the responder. Call once after console::begin(). */
 void begin();
 
@@ -42,12 +50,28 @@ void stopMonitor();
  */
 bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins);
 
-/** Turns the NS4168 speaker NFM output on or off. Returns false if I2S fails. */
-bool audioEnable(bool on);
+// Decoder capture: back-to-back 16 MS/s bursts, filtered and decimated by
+// [decim] (128/64 = 250 kS/s, 4 = 4 MS/s) into standard I/Q.
+constexpr int DECODER_MAX_SAMPLES = 4080;  // ~1 ms at 4 MS/s
 
 /**
- * Captures and demodulates one burst as NFM, then queues the PCM to the
- * NS4168 speaker amp at the shared sound setting volume. Call while listening.
+ * Captures up to [maxBursts] bursts at [mhz], boxcar decimates them by
+ * [decim] and fills outI/outQ (per-burst DC removed, raw Q negated to
+ * standard I/Q). Each burst gives up to 16320/[decim] samples, capped by
+ * maxSamples. Returns false when no burst could be captured.
+ */
+bool captureDecoder(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxSamples, int& outCount,
+                    uint32_t decim, int maxBursts);
+
+/** Turns the ES8311 speaker NFM/AM output on or off. Returns false if I2S fails. */
+bool audioEnable(bool on);
+
+/** Selects the audio demodulator: 0 = AM/OOK envelope, 1 = FM/FSK NFM. */
+void audioSetMode(uint8_t mode);
+
+/**
+ * Captures and demodulates one burst as NFM/AM, then queues the PCM to the
+ * ES8311 speaker codec at the shared sound setting volume. Call while listening.
  */
 void audioService(uint32_t mhz);
 

@@ -499,6 +499,70 @@ label for the operator, not a claim about the owner of a radio.
 the signal log, the logged entities, shared team intel, WiGLE downloads, SDR captures and the
 mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 
+## 3D Urban Scanner
+
+The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
+It is keyless: one Overpass request (`way` and `relation` with `building`) returns footprints
+with `building`, `building:levels`, `height` and `roof:shape`, and Open-Meteo gives the ground
+height at each building. Missing heights are estimated as levels x 3.2 m, or two levels when
+the map has neither tag; the card and the GeoJSON name that source. USA Structures (FEMA /
+ORNL) and Microsoft Global ML Building Footprints are bulk downloads rather than point
+queries, so they are not fetched.
+
+- **3D**: footprints extruded to their height with flat, gabled, hipped or pyramidal roofs.
+  Drag to orbit, `+`/`-` to zoom, tap a building in the list to select it.
+- **PLAN**: a procedural interior from the footprint: a corridor along the long axis, rooms
+  cut by binary space partitioning on each side (sized by building type), a door from every
+  room to the corridor, exits at the corridor ends. `RF MAP` shows predicted 2.4 GHz RSSI
+  from a 20 dBm transmitter (free-space loss plus exterior/interior wall loss per crossing).
+  `EVAC` shows routes from every room to the nearest exit with the worst bottleneck.
+- **SIM**: line of sight from the observer at 1.7 m to the nearest roof edge against every
+  nearby building, predicted 2.4 GHz link from the observer with walls crossed, and the
+  evacuation result (occupants, clearance time, peak queue).
+- **Exports**: OBJ mesh, GeoJSON (building and generated rooms) and ASCII DXF floor plan
+  through the Android share sheet.
+
+The floor plan is synthetic: it is a plausible layout generated from the footprint, not a
+surveyed plan. It runs on the device with no extra library.
+
+### CSI: channel state information
+
+The **SignalSensor** firmware (ESP-IDF, ESP32-C3/C5, `CONFIG_ESP_WIFI_CSI_ENABLED=y`) turns on
+Wi-Fi CSI at boot and streams one summary per received packet at up to four per second:
+
+     CSI <bssid> <ch> <rssi> <variance> <doppler_hz> <subcarrier_b64>
+
+`csioff` and `csion` on the console turn it off and on; `csi` prints frames and lines so far. The
+payload is 32 pairs of bytes: amplitude (0-255) and phase (0-255 mapped to -pi..+pi). CSI needs
+promiscuous mode, which the firmware enables while CSI is on.
+
+The app parses the lines in `Esp32Console.parseScan` (`CsiParser`), without confusing them with
+accurate AP or BLE rows, and folds them into `CsiTracker`:
+
+- **Phase sanitization**: unwrap across subcarriers, remove the best-fit line (CFO and STO).
+- **Motion / presence**: rolling amplitude variance across frames plus Doppler; a link is
+  `MOTION` at variance >= 16 or |Doppler| >= 8 Hz.
+- **Time of flight**: raw phase slope across subcarriers gives delay and one-way path length.
+- **Angle of arrival**: ESPRIT on a uniform linear array (needs two or more antenna feeds).
+
+On the **3D** tab a CSI link draws the first Fresnel ellipsoid between the observer and the
+selected roof edge. On **PLAN -> CSI**, rooms on the TX-RX line tint blue to amber to red as
+CSI variance rises; the cyan line is the direct ray and amber lines are single-bounce wall
+reflections. **SIM** shows the top link, ToF, AoA, Fresnel midpoint radius and the share of
+wall crossings that cut into the Fresnel zone. The ATTaky field firmware does not carry CSI.
+
+### ESP-SDR on the sensor boards
+
+The SignalSensor firmware (`main/sdr_mode.cpp`) answers the ESP-SDR USB protocol on its console,
+receive only: `SYNC`, `INFO` (`C3SDR`/`C5SDR`), `CAPS`, `RANGE?`, `LIMITS?`, `TRANSPORT?`,
+`FREQ <MHz>`, `CAP16 <n> <rate>`, `GAIN`, `CAPPHASE`, `BANDWIDTH` and `RELEASE`. A session runs
+until `RELEASE` or 3.5 s idle, pauses normal scans/CSI while it lasts, then returns to the normal
+console. `CAPS` does not advertise `SPEC`, so the app captures `CAP16` burst IQ8 and computes the
+spectrum on the phone.
+
+- **ESP32-C3**: 2300-2600 MHz, 16 MHz burst capture.
+- **ESP32-C5**: 2200-5800 MHz, 40/20/10/8/4 MHz burst capture.
+
 ## Known limits
 
 - Remote ID parsing is best-effort: some broadcasters rotate payloads across advertisements,
@@ -1447,7 +1511,11 @@ GPS do not fit the default 1.2 MB OTA slot and updates arrive over the cable - a
 wants (`0x0` on the C3, `0x2000` on the C5), the partition table at `0x8000` and the application
 at `0x10000`. The script writes `firmware/out/esp32c3.bin`, `esp32c5-radio.bin` and a
 `firmware.json` manifest (a standalone `c5` build writes `esp32c5.bin`).
-`.github/workflows/firmware.yml` does the same in CI and uploads the rig images.
+`.github/workflows/firmware.yml` does the same in CI and uploads the rig images. Prebuilt 1.5.6
+images are kept in `firmware/releases`: `SignalIntelGo-SignalSensor-C3-1.5.6.bin`,
+`SignalIntelGo-SignalSensor-C5-radio-1.5.6.bin`, the standalone
+`SignalIntelGo-SignalSensor-C5-1.5.6.bin` and the BLE-only
+`SignalIntelGo-SignalSensor-C3-ble-1.5.6.bin`.
 
 It was an Arduino sketch, and the port is about the radio: the wrapper only ever scanned the band
 it happened to leave the radio in, so a C5 never reported 5 GHz. Under IDF the band is selected

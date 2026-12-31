@@ -213,6 +213,12 @@ class Container(context: Context) {
     /** The board's console, with a keyboard: same port, human on the other end. */
     val espTerminal = EspTerminal(esp32Usb)
 
+    /** 3D Urban Scanner: OpenStreetMap footprints and terrain height around the phone, keyless. */
+    val urban = dev.skyward.rf.urban.BuildingSource(http)
+
+    /** Channel state information from wired CSI boards: motion, Doppler and room heat. */
+    val csi = dev.skyward.rf.csi.CsiTracker()
+
     /** Saved RTL-SDR captures: the spectrum that was on screen, kept where it was taken. */
     val sdrLibrary = SdrLibrary(FileStore(File(rootData, "sdr").apply { mkdirs() }))
 
@@ -288,6 +294,7 @@ class Container(context: Context) {
         esp32Usb.planOf = { key -> settings.scanAssign[key] }
         esp32.onSweep = { boardKey, sweep ->
             rf.ingestSweep(sweep)
+            if (sweep.csi.isNotEmpty()) csi.ingest(sweep.csi)
             // A wired board is a second radio on the same dashboard: its networks are logged
             // where that board stood - its own fix when it has one, because a sensor on a
             // windowsill is not where the phone is - and at the handset's position when it has

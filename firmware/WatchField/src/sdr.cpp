@@ -66,7 +66,7 @@ constexpr uint32_t CAPTURE_TIMEOUT_US = 20000u;
 constexpr uint32_t SESSION_IDLE_MS = 3500u;
 
 // --- ESP32-S3 MAC dump engine (undocumented, from esp-sdr) ---
-constexpr uint32_t BANK_ADDR = 0x3fcc0000u;
+constexpr uint32_t BANK_ADDR = 0x3fcc0000u;  // 64 KiB capture bank 1
 constexpr uint32_t BANK_USAGE = 2u;  // SENSITIVE_INTERNAL_SRAM_USAGE_3 one-hot bit 1
 constexpr uint32_t USAGE3_REG = 0x600c101cu;
 constexpr uint32_t DUMP_CTRL_REG = 0x60033d5cu;
@@ -212,6 +212,7 @@ bool captureRaw(uint32_t n, bool checkAll = true) {
 
     // Hand SRAM bank 1 to the MAC dump engine, keeping the other usage fields.
     REG_WRITE(USAGE3_REG, (g_usageSaved & ~0xfu) | BANK_USAGE);
+    __asm__ volatile("memw" ::: "memory");
     const uint32_t ctrl = DUMP_CTRL_RUN | DUMP_CTRL_16M | (n & DUMP_CTRL_COUNT);
     const int64_t start = esp_timer_get_time();
     REG_WRITE(DUMP_CTRL_REG, ctrl);
@@ -224,6 +225,7 @@ bool captureRaw(uint32_t n, bool checkAll = true) {
     const bool done = (REG_READ(DUMP_CTRL_REG) & DUMP_CTRL_DONE) != 0;
     REG_WRITE(DUMP_CTRL_REG, 0);
     REG_WRITE(USAGE3_REG, g_usageSaved);
+    __asm__ volatile("memw" ::: "memory");
 
     if (!done) return false;
     if (!checkAll) {
@@ -398,7 +400,116 @@ bool captureSpectrumInternal(uint32_t mhz, int8_t* out, int nBins) {
     return true;
 }
 
-// --- local NFM listen path: shared NS4168 speaker amp (Media I/O) ---
+// Decoder capture: chain several 16 MS/s bursts and decimate each to the
+// requested profile rate. Per-burst DC is removed and raw Q is negated
+// (standard I/Q). One burst gives 16320/decim samples.
+bool captureDecoderInternal(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxSamples,
+                            int& outCount, uint32_t decim, int maxBursts) {
+    outCount = 0;
+    if (outI == nullptr || outQ == nullptr || decim < 4u || decim > 128u ||
+        (decim % 4u) != 0u || maxBursts <= 0) {
+        return false;
+    }
+    int perBurst = 16320 / (int)decim;
+    if (perBurst > maxSamples) perBurst = maxSamples;
+    if (perBurst < 8) return false;
+    if (!prepareRadio(mhz)) return false;
+    int bursts = maxBursts;
+    if (bursts > maxSamples / perBurst) bursts = maxSamples / perBurst;
+    if (bursts <= 0) return false;
+    int written = 0;
+    for (int b = 0; b < bursts; b++) {
+        if (!captureRaw((uint32_t)(perBurst * (int)decim), false)) {
+            if (b == 0) return false;
+            break;
+        }
+        int16_t* const di = outI + written;
+        int16_t* const dq = outQ + written;
+        int32_t sumI = 0;
+        int32_t sumQ = 0;
+        // 16 MS/s -> 4 MS/s uses a 9-tap Hann-windowed sinc low-pass
+        // (cutoff 0.75 MHz, gain 512) then a 4-sample boxcar. This rejects
+        // adjacent Wi-Fi and out-of-band noise before the FSK slicer.
+        const int rawCount = perBurst * (int)decim;
+        const int scaleShift = decim >= 64u ? 2 : 0;
+        for (int g = 0; g < perBurst; g++) {
+            int32_t ui = 0;
+            int32_t uq = 0;
+            const uint32_t base = (uint32_t)g * decim;
+            if (decim == 4u) {
+                // Combine the 9-tap FIR and 4-sample boxcar into one 10-tap
+                // filter. This gives the same result with fewer loads and
+                // multiplies, so more BLE capture windows fit in each second.
+                static const int32_t kComb[10] = {17, 79, 190, 322, 416, 416, 322, 190, 79, 17};
+                int32_t accI = 0;
+                int32_t accQ = 0;
+                const int start = (int)base - 3;
+                if (start >= 0 && start + 9 < rawCount) {
+                    const volatile uint32_t* const p = &g_bank[start];
+#pragma GCC unroll 10
+                    for (int t = 0; t < 10; t++) {
+                        const uint32_t w = p[t];
+                        const int32_t coeff = kComb[t];
+                        accI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
+                        accQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
+                    }
+                } else {
+                    for (int t = 0; t < 10; t++) {
+                        int idx = start + t;
+                        if (idx < 0) idx = 0;
+                        else if (idx >= rawCount) idx = rawCount - 1;
+                        const uint32_t w = g_bank[idx];
+                        const int32_t coeff = kComb[t];
+                        accI += ((int32_t)(w & 0x3ffu) - 512) * coeff;
+                        accQ += ((int32_t)((w >> 10) & 0x3ffu) - 512) * coeff;
+                    }
+                }
+                ui = (accI + 256) >> 9;
+                uq = (accQ + 256) >> 9;
+            } else {
+                for (uint32_t k = 0; k < decim; k += 4) {
+                    const uint32_t w0 = g_bank[base + k];
+                    const uint32_t w1 = g_bank[base + k + 1u];
+                    const uint32_t w2 = g_bank[base + k + 2u];
+                    const uint32_t w3 = g_bank[base + k + 3u];
+                    ui += ((int32_t)(w0 & 0x3ffu) - 512) + ((int32_t)(w1 & 0x3ffu) - 512) +
+                          ((int32_t)(w2 & 0x3ffu) - 512) + ((int32_t)(w3 & 0x3ffu) - 512);
+                    uq += ((int32_t)((w0 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w1 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w2 >> 10) & 0x3ffu) - 512) +
+                          ((int32_t)((w3 >> 10) & 0x3ffu) - 512);
+                }
+                ui >>= scaleShift;
+                uq >>= scaleShift;
+            }
+            if (ui > 32000) ui = 32000;
+            if (ui < -32000) ui = -32000;
+            if (uq > 32000) uq = 32000;
+            if (uq < -32000) uq = -32000;
+            di[g] = (int16_t)ui;
+            dq[g] = (int16_t)uq;
+            sumI += ui;
+            sumQ += uq;
+        }
+        const int32_t meanI = sumI / perBurst;
+        const int32_t meanQ = sumQ / perBurst;
+        for (int g = 0; g < perBurst; g++) {
+            int32_t vi = (int32_t)di[g] - meanI;
+            int32_t vq = (int32_t)dq[g] - meanQ;
+            if (vi > 32000) vi = 32000;
+            if (vi < -32000) vi = -32000;
+            if (vq > 32000) vq = 32000;
+            if (vq < -32000) vq = -32000;
+            di[g] = (int16_t)vi;
+            dq[g] = (int16_t)(-vq);
+        }
+        written += perBurst;
+    }
+    outCount = written;
+    return written > 0;
+}
+
+// --- local NFM listen path: shared ES8311 speaker codec ---
 // The amplifier uses the legacy I2S setup in speaker.cpp (same pins and
 // format as the working Attaky Core audio path). This part only makes the
 // decimated NFM PCM and feeds it to the speaker module.
@@ -412,6 +523,7 @@ constexpr uint32_t AUDIO_STEP = AUDIO_OUT + 3u;            // 32 after resample
 constexpr uint32_t AUDIO_DMA_FRAMES = AUDIO_STEP * 6u;     // 192 PCM frames per write
 
 bool g_audioOn = false;
+uint8_t g_audioMode = 0;  // 0 = AM/OOK envelope, 1 = FM/FSK NFM
 float g_audioLp = 0.0f;
 uint32_t g_audioMhz = 0;
 uint32_t g_audioPending = 0;  // mono frames waiting in g_audioPcm
@@ -433,10 +545,16 @@ bool audioEnable(bool on) {
     g_audioLp = 0.0f;
     g_audioMhz = 0;
     g_audioPending = 0;
-    Serial.printf("[SDR] audio on: ES8311 I2S NFM, volume %u%%\n",
-                  (unsigned)speaker::volume());
+    Serial.printf("[SDR] audio on: ES8311 I2S 32 kHz %s, volume %u%%\n",
+                  g_audioMode == 0 ? "AM" : "NFM", (unsigned)speaker::volume());
     speaker::beepStart();
     return true;
+}
+
+void audioSetModeInternal(uint8_t mode) {
+    g_audioMode = (mode == 1) ? 1u : 0u;
+    g_audioLp = 0.0f;
+    g_audioPending = 0;
 }
 
 // Fast atan2 approximation (max error about 0.0003 rad). The audio phase
@@ -468,10 +586,8 @@ void audioService(uint32_t mhz) {
         g_audioPending = 0;
     }
 
-    const uint32_t tStart = micros();
-    while (micros() - tStart < 40000u) {
-        if (!captureRaw(AUDIO_CHUNK, false)) break;
-
+    if (!captureRaw(AUDIO_CHUNK, false)) return;
+    {
         // Decimate the 16 MS/s IQ burst to 31.25 kS/s complex (31 groups).
         // Sum 128 of the 512 words in each group: 4x less CPU than the full
         // boxcar while still averaging the signal over 8 us.
@@ -500,20 +616,38 @@ void audioService(uint32_t mhz) {
         const float meanI = sumI / (float)AUDIO_GROUPS;
         const float meanQ = sumQ / (float)AUDIO_GROUPS;
 
-        // FM discriminator (phase difference), one-pole audio low-pass and a
-        // software volume scale. Skip the first complex sample so the random
-        // phase jump between snapshots never becomes an audible click.
+        // One-pole audio low-pass and a software volume scale. Skip the first
+        // complex sample so the random phase jump between snapshots is not a
+        // click. AM/OOK uses envelope magnitude; FM/FSK uses phase difference.
         const float gain = (float)volume * 55.0f;
         float src[AUDIO_OUT];
-        for (uint32_t i = 0; i < AUDIO_OUT; i++) {
-            const uint32_t g = i + 1u;
-            const float a = gi[g] - meanI;
-            const float b = -(gq[g] - meanQ);
-            const float c = gi[g + 1u] - meanI;
-            const float d = -(gq[g + 1u] - meanQ);
-            const float ang = fastAtan2(a * d - b * c, a * c + b * d);
-            g_audioLp += 0.65f * (ang - g_audioLp);
-            src[i] = g_audioLp * gain;
+        if (g_audioMode == 0) {
+            float mag[AUDIO_GROUPS];
+            float sumMag = 0.0f;
+            for (uint32_t g = 0; g < AUDIO_GROUPS; g++) {
+                const float a = gi[g] - meanI;
+                const float b = -(gq[g] - meanQ);
+                mag[g] = sqrtf(a * a + b * b);
+                sumMag += mag[g];
+            }
+            const float meanMag = sumMag / (float)AUDIO_GROUPS;
+            for (uint32_t i = 0; i < AUDIO_OUT; i++) {
+                const uint32_t g = i + 1u;
+                const float am = meanMag > 1.0f ? (mag[g] - meanMag) / meanMag : 0.0f;
+                g_audioLp += 0.65f * (am - g_audioLp);
+                src[i] = g_audioLp * gain * 2.0f;
+            }
+        } else {
+            for (uint32_t i = 0; i < AUDIO_OUT; i++) {
+                const uint32_t g = i + 1u;
+                const float a = gi[g] - meanI;
+                const float b = -(gq[g] - meanQ);
+                const float c = gi[g + 1u] - meanI;
+                const float d = -(gq[g + 1u] - meanQ);
+                const float ang = fastAtan2(a * d - b * c, a * c + b * d);
+                g_audioLp += 0.65f * (ang - g_audioLp);
+                src[i] = g_audioLp * gain;
+            }
         }
         // Resample AUDIO_OUT (29) to AUDIO_STEP (32) samples per chunk with
         // linear interpolation so the stream feeds the 24 kHz DMA smoothly.
@@ -620,6 +754,23 @@ bool playLine(char* raw) {
 
 namespace sdr {
 
+BandInfo bandInfo(uint32_t mhz) {
+    if (mhz >= 2400u && mhz <= 2450u) {
+        return {"2.4 GHz ISM / 13 cm Amateur", "2.4G+13CM",
+                "Wi-Fi, Bluetooth/BLE, Drone Remote ID, nRF24L01+, RC, Zigbee, cameras/audio; ham weak-signal and custom links"};
+    }
+    if (mhz > 2450u && mhz <= 2483u) {
+        return {"2.4 GHz ISM", "2.4G ISM",
+                "Wi-Fi, Bluetooth/BLE, Drone Remote ID, nRF24L01+, RC, Zigbee, cameras/audio"};
+    }
+    if (mhz >= 2300u && mhz < 2400u) {
+        return {"13 cm Amateur", "13CM",
+                "Ham radio satellites like QO-100, weak-signal modes, custom data links"};
+    }
+    return {"2.5 GHz Band", "2.5GHZ",
+            "Raw spectrum/interference: 2.5 GHz cellular towers, microwave ovens"};
+}
+
 void begin() {
     if (g_state != 0) return;
     g_lastEdgeUs = 0;
@@ -650,7 +801,14 @@ bool captureSpectrum(uint32_t mhz, int8_t* out, int nBins) {
     return captureSpectrumInternal(mhz, out, nBins);
 }
 
+bool captureDecoder(uint32_t mhz, int16_t* outI, int16_t* outQ, int maxSamples, int& outCount,
+                    uint32_t decim, int maxBursts) {
+    return captureDecoderInternal(mhz, outI, outQ, maxSamples, outCount, decim, maxBursts);
+}
+
 bool audioEnable(bool on) { return ::audioEnable(on); }
+
+void audioSetMode(uint8_t mode) { audioSetModeInternal(mode); }
 
 void audioService(uint32_t mhz) { ::audioService(mhz); }
 

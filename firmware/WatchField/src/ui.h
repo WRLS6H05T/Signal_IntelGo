@@ -46,10 +46,13 @@ namespace ui {
 
 extern bool g_portrait;
 extern int g_footCount;
+extern int g_footRoundSlot;  // footer slot drawn as a round button, or -1
+extern bool g_footSdr;        // true on ESP-SDR pages: wider footer margin
 
 inline int screenW() { return g_portrait ? 240 : 320; }
 inline int screenH() { return g_portrait ? 320 : 240; }
 
+constexpr int SDR_MAX_DEVICES = 6;
 constexpr int SDR_FREQ_MIN = 2300;
 constexpr int SDR_FREQ_MAX = 2600;
 constexpr int SDR_FREQ_DEFAULT = 2437;
@@ -91,14 +94,26 @@ inline int listPanelH() { return screenH() - CHIP_H - 24 - LIST_PANEL_Y; }
 constexpr int FOOT_H = CHIP_H;
 constexpr int FOOT_MAX = 5;
 constexpr int FOOT_MARGIN = 28;
+constexpr int SDR_FOOT_MARGIN = 32;
 constexpr int FOOT_GAP = CHIP_GAP;
 inline int footerCount() { return g_footCount; }
 inline int footY() { return screenH() - FOOT_H - 16; }
+inline int footSide() { return g_footSdr ? SDR_FOOT_MARGIN : FOOT_MARGIN; }
+// Width of each pill button. SDR pages use two pills and one round button at
+// the right edge; the pills have the same size on the visualizer and decoder.
 inline int footW() {
-    const int n = footerCount();
-    return (screenW() - 2 * FOOT_MARGIN - (n - 1) * FOOT_GAP) / n;
+    const bool round = g_footRoundSlot >= 0;
+    int n = footerCount() - (round ? 1 : 0);
+    if (n < 1) n = 1;
+    if (round) {
+        return (screenW() - 2 * footSide() - FOOT_H - n * FOOT_GAP) / n;
+    }
+    return (screenW() - 2 * footSide() - (n - 1) * FOOT_GAP) / n;
 }
-inline int footPitch() { return footW() + FOOT_GAP; }
+inline int footX(int slot) {
+    if (slot == g_footRoundSlot) return screenW() - footSide() - FOOT_H;
+    return footSide() + slot * (footW() + FOOT_GAP);
+}
 
 constexpr int DETAIL_PANEL_Y = 46;
 constexpr int DETAIL_CONTENT_H = 145;
@@ -367,7 +382,16 @@ inline int rowAt(int x, int y) {
 inline int footerAt(int x, int y) {
     if (y < footY() || y >= footY() + FOOT_H) return -1;
     for (int i = 0; i < footerCount(); i++) {
-        const int bx = FOOT_MARGIN + i * footPitch();
+        const int bx = footX(i);
+        if (i == g_footRoundSlot) {
+            const int cx = bx + FOOT_H / 2;
+            const int cy = footY() + FOOT_H / 2;
+            const int dx = x - cx;
+            const int dy = y - cy;
+            const int r = FOOT_H / 2 + 6;
+            if (dx * dx + dy * dy <= r * r) return i;
+            continue;
+        }
         if (x >= bx && x < bx + footW()) return i;
     }
     return -1;
@@ -568,16 +592,22 @@ inline const char* calcKeyAt(int x, int y) {
 // --- local ESP-SDR page layout ---
 inline int sdrPanelY() { return 2; }
 inline int sdrPanelH() { return footY() - 4 - sdrPanelY(); }
-// Content sits inside the rounded panel corners, like every other screen.
-inline int sdrSpecX() { return PANEL_X + 4; }
-inline int sdrSpecW() { return panelW() - 8; }
+// Content sits inside the large watch-face corner curve.
+inline int sdrSpecX() { return PANEL_X + 8; }
+inline int sdrSpecW() { return panelW() - 16; }
 // Header text sits at the very top inside the wide corner curve.
 inline int sdrInfoY() { return sdrPanelY() + 16; }
 inline int sdrSpecY() { return sdrPanelY() + 50; }
 inline int sdrSpecH() { return g_portrait ? 82 : 38; }
 inline int sdrWaterY() { return sdrSpecY() + sdrSpecH() + 16; }
+/** Waterfall spans the full screen width, inside the outer border. */
+inline int sdrWaterX() { return PANEL_X; }
+inline int sdrWaterW() { return panelW(); }
 /** SDR bottom row is the footer only: MAIN (gold) and Z 16M. PWR toggles HOLD. */
-inline int sdrWaterH() { return sdrPanelY() + sdrPanelH() - 10 - sdrWaterY(); }
+inline int sdrWaterH() { return footY() - 6 - sdrWaterY(); }
+/** Decoder body: same rectangle as the spectrum, axis and waterfall together. */
+inline int sdrDecY() { return sdrSpecY(); }
+inline int sdrDecH() { return sdrWaterY() + sdrWaterH() - sdrDecY(); }
 /** 0 = no tuning zone, 1 = spectrum, 2 = waterfall. */
 inline int sdrTapZone(int x, int y) {
     if (x < sdrSpecX() || x >= sdrSpecX() + sdrSpecW()) return 0;
@@ -630,9 +660,32 @@ struct UiView {
     int spamSel = 0;   // selected mode on the BLE Spam screen
     uint16_t sdrFreqMhz = ui::SDR_FREQ_DEFAULT;  // whole MHz, 2300..2600
     uint8_t sdrZoom = 0;   // 0=16 MHz, 1=8 MHz, 2=4 MHz, 3=2 MHz
+    bool sdrDecoder = false;  // false = visualizer, true = decoder
+    bool sdrFootPage = false;  // decoder footer page: 0 = DEVICES/VISUAL, 1 = PROFILE/LISTEN
+    bool sdrDevList = false;  // decoder: device list overlay
+    uint8_t sdrProfile = 0;  // decoder: 0 OOK 250k, 1 FSK 250k, 2 FSK 2M, 3 FSK 4M
     bool sdrHold = false;  // pause waterfall capture
-    bool sdrListen = false;  // NFM audio to the NS4168 speaker
+    bool sdrListen = false;  // audio to the ES8311 speaker
     bool sdrAudioBad = false;  // I2S start failed
+    // Decoder snapshot filled by the decoder service.
+    bool sdrLocked = false;  // sync word found, collecting packet
+    uint8_t sdrCaptureFail = 0;  // last decoder capture failed
+    uint16_t sdrBitRateX10 = 0;  // estimated kbps * 10
+    uint32_t sdrPkts = 0;  // packets since decoder reset
+    uint8_t sdrPktCount = 0;  // stored packets shown (0..2)
+    uint8_t sdrPktLen[2] = {0, 0};  // full packet length in bytes
+    uint8_t sdrPktKind[2] = {0, 0};  // 0 generic, 1 BLE
+    char sdrPktInfo[2][44] = {{0}, {0}};  // decoded label (BLE name / Remote ID)
+    uint8_t sdrPktData[2][32] = {{0}, {0}};  // first 32 bytes of each
+    uint32_t sdrBits = 0;  // last 32 demodulated bits
+    uint8_t sdrCollect = 0;  // bytes collected in the open packet
+    // Decoder device list (BLE advertisements and Remote ID).
+    uint8_t sdrDevCount = 0;
+    char sdrDevInfo[ui::SDR_MAX_DEVICES][44] = {};
+    uint8_t sdrDevAddr[ui::SDR_MAX_DEVICES][6] = {};
+    uint16_t sdrDevHits[ui::SDR_MAX_DEVICES] = {};
+    uint16_t sdrDevMhz[ui::SDR_MAX_DEVICES] = {};
+    uint8_t sdrDevProfile[ui::SDR_MAX_DEVICES] = {};
     char notice[48] = {0};
     uint8_t enumType = 0;
     uint8_t enumMac[6] = {0};

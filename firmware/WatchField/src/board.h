@@ -17,7 +17,7 @@
 
 // --- Board identity ---
 constexpr const char* BOARD_NAME = "Waveshare ESP32-S3-Touch-AMOLED-2.06, ESP32-S3";
-constexpr const char* FW_VERSION = "1.5.0";
+constexpr const char* FW_VERSION = "1.5.1";
 constexpr const char* BLE_DEVICE_NAME = "IntelGo-Watch";
 
 // --- Display ---

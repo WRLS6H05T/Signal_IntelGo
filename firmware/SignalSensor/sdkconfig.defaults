@@ -1,6 +1,14 @@
 # Defaults for both mini boards. build.sh passes IDF_TARGET per chip; everything else is the
 # same on a C3 and a C5, so it lives here rather than in two sdkconfig files.
 
+# Channel state information (CSI): per-subcarrier amplitude and phase for every received
+# packet. The board streams compact CSI summaries on the console (CSI <bssid> <ch> ...).
+CONFIG_ESP_WIFI_CSI_ENABLED=y
+
+# Vendor RF-test archive (adctrig): ESP-SDR uses it for raw IQ snapshots on the C5,
+# and its gain helper is shared by C3/C5 capture.
+CONFIG_ESP_PHY_ENABLE_CERT_TEST=y
+
 # 4 MB flash, the size every C3/C5 mini board ships with. DIO/80 MHz is what the merged image is
 # written with, and a mismatch here is a board that boots into a flash error.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

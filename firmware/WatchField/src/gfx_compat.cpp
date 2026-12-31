@@ -611,6 +611,8 @@ void TFT_eSPI::drawString(const char* s, int32_t xIn, int32_t yIn) {
     markDirty(x, top, x + strW + 1, top + textH);
 }
 
+int TFT_eSPI::textWidth(const char* s) { return glyphWidth(s); }
+
 void TFT_eSPI::flush() { flushDirty(); }
 
 namespace watchgfx {

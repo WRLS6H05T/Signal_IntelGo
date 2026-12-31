@@ -37,6 +37,7 @@ class TFT_eSPI {
     void setTextWrap(bool wrap);
     void setTextPadding(uint16_t padding);
     void drawString(const char* s, int32_t x, int32_t y);
+    int textWidth(const char* s);
     void flush();
 };
 

@@ -58,10 +58,17 @@ portrait watch face with the time, seconds, date and battery level.
 - All colour themes from AttakyField (Classic, Amber, Green, ..., Terminal),
   orientation setting, sound level, shell text editor, and the same console
   verbs.
-- **ESP-SDR** local waterfall and the ESP-SDR burst protocol. On the watch the
-  bridge is native USB CDC, so the console receives the `SYNC` line directly
-  instead of using the UART0 edge detector on the Attaky Core. The raw capture
-  is still 16 MS/s, 2.4 GHz, receive only.
+- **ESP-SDR** local waterfall, Decoder mode and the ESP-SDR burst protocol. On
+  the watch the bridge is native USB CDC, so the console receives the `SYNC`
+  line directly instead of using the UART0 edge detector on the Attaky Core.
+  The raw capture is still 16 MS/s, 2.4 GHz, receive only. Decoder mode has
+  four profiles (OOK 250, FSK 250, FSK 2M, FSK 4M), BLE packet/name/Remote ID
+  decode, a device list, band labels, the USB `ESP-SDR PKT` stream, and AM/NFM
+  listen audio through the ES8311 codec. The Visualizer footer has `MAIN`,
+  `DECODER` and a round zoom button at the right. The Decoder footer has two
+  pill buttons of the same size and a round page button at the right: page 1
+  has `DEVICES` and `VISUAL`, page 2 has the profile and `LISTEN`. The round
+  button switches the page. All ESP-SDR pages use the watch-face border.
 - **BLE PHANTOM** (Ghost ESP BadBLE style BLE HID keyboard) reads scripts from
   `/blephantom.txt`, `/badble.txt` or the first `.txt` file in `/badble` on the
   microSD card, with the same built-in demo fallback.
@@ -89,7 +96,7 @@ are too long for the default project `.pio/libdeps` path.
 
 The output is `.pio/build/waveshare_s3_amoled_2_06/firmware.bin`. A merged flash
 image (bootloader + partition table + app) is written as
-`SignalIntelGo-Watch-1.0.0-merged.bin` next to it.
+`SignalIntelGo-Watch-1.5.1-merged.bin` next to it.
 
 ### Flash
 
@@ -103,7 +110,7 @@ pio run -e waveshare_s3_amoled_2_06 -t upload
 or write the merged image from address `0x0` with esptool:
 
 ```sh
-esptool.py --chip esp32s3 write_flash 0x0 SignalIntelGo-Watch-1.0.0-merged.bin
+esptool.py --chip esp32s3 write_flash 0x0 SignalIntelGo-Watch-1.5.1-merged.bin
 ```
 
 ## Console
@@ -129,14 +136,16 @@ protocol 6 burst commands as the Attaky Core.
 - Arduino_GFX (moononournation) and XPowersLib (lewisxhe).
 - FreeSans GFX fonts from Adafruit GFX Library (BSD).
 
-## Not tested on hardware yet
+## Hardware checks
 
-This build was compiled. Check these first on real hardware:
+The firmware was flashed and booted on the watch. Boot logs show the display,
+touch, PMU, IMU, microSD and ES8311 setup. Check these on the screen and with
+the controls:
 
-- Low-power watch face, RTC time, wake on touch/BOOT/PWR and radio restore.
-- Display init, colours, rotation direction and brightness polarity.
-- Touch alignment in portrait and landscape, and the FT3168 report format.
-- AXP2101 battery percentage and charging status.
-- ES8311 speaker audio and volume.
-- microSD mount at `/` and file reading.
+- Decoder labels, packet lines and device-list rows in portrait and landscape.
+- Footer taps: `DEVICES`, `VISUAL`, the round page button, profile, and `LISTEN`.
+- Swipe tune and the up/down controls in Decoder mode.
+- BLE packet decode and device list with a local BLE advertiser.
+- AM/NFM listen audio volume through the ES8311 codec.
+- Low-power watch face, RTC time, and wake on touch/BOOT/PWR.
 - BLE PHANTOM pairing/typing and the ESP-SDR USB CDC `SYNC` handshake.

@@ -54,6 +54,7 @@
  * protocol, so nothing else about it changes.
  */
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -85,9 +86,10 @@
 #include "services/gap/ble_svc_gap.h"
 
 #include "sdkconfig.h"
+#include "sdr_mode.h"
 
 static const char *FW_TAG = "Signal IntelGo sensor";
-static const char *FW_VERSION = "1.5.5";
+static const char *FW_VERSION = "1.5.6";
 static const char *NVS_NAMESPACE = "sig-sensor";
 
 // The chip names itself from the build target rather than at run time: this is the string the
@@ -610,6 +612,7 @@ static volatile bool radioPaused = false;
 // second install waits for a flag the loop checks, and there is no timer.
 
 static void consolePump();
+static bool consolePeekInput();
 
 /** One line down the wire. The other chip is the only reader, so a full UART is not waited on. */
 static void linkSend(const char *fmt, ...) {
@@ -720,6 +723,9 @@ static void printLink() {
 
 #if !SENSOR_BLE_ONLY
 
+static void csiPauseForScan();
+static void csiResumeAfterScan();
+
 #if SENSOR_DUAL_BAND
 /**
  * Puts the radio in one band before a pass.
@@ -765,9 +771,11 @@ static bool wifiBandScan(bool list, int &total) {
   scan.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   scan.scan_time.active.min = 80;
   scan.scan_time.active.max = 240;
+  csiPauseForScan();
   xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
   if (esp_wifi_scan_start(&scan, false) != ESP_OK) {
     TRACE("trace: scan would not start\r\n");
+    csiResumeAfterScan();
     return false;
   }
   EventBits_t done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
@@ -778,11 +786,15 @@ static bool wifiBandScan(bool list, int &total) {
     // not.
     esp_wifi_scan_stop();
     esp_wifi_clear_ap_list();
+    csiResumeAfterScan();
     TRACE("trace: scan timed out\r\n");
     return false;
   }
   uint16_t found = 0;
-  if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) return false;
+  if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) {
+    csiResumeAfterScan();
+    return false;
+  }
   TRACE("trace: scan returned %d\r\n", (int)found);
   total += found;
   if (found > 0) {
@@ -806,6 +818,7 @@ static bool wifiBandScan(bool list, int &total) {
   }
   // Frees whatever the driver still holds for this scan, so the next band starts clean.
   esp_wifi_clear_ap_list();
+  csiResumeAfterScan();
   return true;
 }
 
@@ -851,6 +864,7 @@ static void bandProbe(wifi_band_mode_t wanted) {
   scan.scan_time.active.min = 80;
   scan.scan_time.active.max = 240;
   radioPaused = true;
+  csiPauseForScan();
   xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
   unsigned long started = nowMs();
   esp_err_t start = esp_wifi_scan_start(&scan, false);
@@ -867,6 +881,7 @@ static void bandProbe(wifi_band_mode_t wanted) {
   bool complete = start == ESP_OK && (done & SCAN_DONE_BIT) != 0;
   if (complete) esp_wifi_scan_get_ap_num(&found);
   esp_wifi_clear_ap_list();
+  csiResumeAfterScan();
   radioPaused = false;
   say("band scan: start rc %d, completed %d after %lums, %d APs in %s\r\n", (int)start,
       complete ? 1 : 0, took, (int)found,
@@ -920,22 +935,18 @@ static int wifiSweep(bool list) {
 #endif
   int total = 0;
 #if SENSOR_DUAL_BAND && !SENSOR_REMOTE_RADIO
+  // Advertising blocks scanning on the C5, so it is parked for every pass, quiet ones too.
+  bool advertising = advActive();
+  if (advertising) ble_gap_adv_stop();
+  bandSelect(WIFI_BAND_MODE_2G_ONLY);
+  wifiBandScan(list, total);
   if (list) {
-    bool advertising = advActive();
-    if (advertising) ble_gap_adv_stop();
-    bandSelect(WIFI_BAND_MODE_2G_ONLY);
-    wifiBandScan(list, total);
     bandSelect(WIFI_BAND_MODE_5G_ONLY);
     wifiBandScan(list, total);
-    // Back to 2.4 GHz, which is where the quiet sweeps and the advertisement expect the radio.
-    bandSelect(WIFI_BAND_MODE_2G_ONLY);
-    if (advertising) advRestart(true);
-  } else {
-    // Nobody asked for this pass: one band keeps the counts and the advert fresh without
-    // holding the console for two sweeps, which is what a poll's verbs need.
-    bandSelect(WIFI_BAND_MODE_2G_ONLY);
-    wifiBandScan(list, total);
   }
+  // Back to 2.4 GHz, which is where the quiet sweeps and the advertisement expect the radio.
+  bandSelect(WIFI_BAND_MODE_2G_ONLY);
+  if (advertising) advRestart(true);
 #else
   wifiBandScan(list, total);
 #endif
@@ -965,18 +976,40 @@ static bool remoteBandScan() {
   scan.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   scan.scan_time.active.min = 80;
   scan.scan_time.active.max = 240;
+  csiPauseForScan();
   xEventGroupClearBits(wifiEvents, SCAN_DONE_BIT);
-  if (esp_wifi_scan_start(&scan, false) != ESP_OK) return false;
-  EventBits_t done = xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE,
-                                         pdMS_TO_TICKS(scanDeadline()));
+  if (esp_wifi_scan_start(&scan, false) != ESP_OK) {
+    csiResumeAfterScan();
+    return false;
+  }
+  // Short waits so a console command or an ESP-SDR attach can stop a pass early; without this a
+  // 5 GHz pass blocks the USB console for seconds on the radio-only image.
+  EventBits_t done = 0;
+  unsigned long deadline = nowMs() + scanDeadline();
+  while (nowMs() < deadline) {
+    EventBits_t bits =
+        xEventGroupWaitBits(wifiEvents, SCAN_DONE_BIT, pdTRUE, pdTRUE, pdMS_TO_TICKS(50));
+    if ((bits & SCAN_DONE_BIT) != 0) {
+      done = bits;
+      break;
+    }
+    if (consolePeekInput()) {
+      esp_wifi_scan_stop();
+      esp_wifi_clear_ap_list();
+      csiResumeAfterScan();
+      return false;
+    }
+  }
   if ((done & SCAN_DONE_BIT) == 0) {
     esp_wifi_scan_stop();
     esp_wifi_clear_ap_list();
+    csiResumeAfterScan();
     return false;
   }
   uint16_t found = 0;
   if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) {
     esp_wifi_clear_ap_list();
+    csiResumeAfterScan();
     return false;
   }
   wifi_ap_record_t *records = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * (size_t)found);
@@ -1006,6 +1039,7 @@ static bool remoteBandScan() {
     free(records);
   }
   esp_wifi_clear_ap_list();
+  csiResumeAfterScan();
   return true;
 }
 
@@ -1018,7 +1052,8 @@ static void remoteLoop() {
       lastBeat = now;
       linkSend("H\n");
     }
-    if (!radioPaused && (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS)) {
+    if (!radioPaused && (lastScan == 0 || now - lastScan >= REMOTE_SCAN_MS) &&
+        !consolePeekInput()) {
       lastScan = now;
 #if SENSOR_DUAL_BAND
       // This image is the rig's 5 GHz radio: the C3 host hears 2.4 GHz and BLE itself. A beat
@@ -1040,6 +1075,255 @@ static void remoteLoop() {
   }
 }
 #endif  // SENSOR_REMOTE_RADIO
+
+// ---------------------------------------------------------------- CSI (channel state information)
+//
+// A normal scan only gives one RSSI per network. With CSI enabled the Wi-Fi radio also reports the
+// per-subcarrier channel response of every packet it receives: 52-64 OFDM subcarriers, each a
+// complex amplitude and phase. A person moving between the access point and this board changes
+// those values, which is what makes through-wall motion and presence detection possible.
+//
+// CSI only works while promiscuous mode is on, so this build turns that on and leaves it on while
+// CSI is active. Summaries are captured in the driver callback, queued, and printed from the main
+// loop at most four times a second so the 115200 console is not flooded:
+//
+//     CSI <bssid> <ch> <rssi> <variance> <doppler_hz> <subcarrier_b64>
+//
+// The base64 payload is 32 pairs of bytes: one amplitude byte (0-255) and one phase byte
+// (0-255 mapped to -pi..+pi). Esp32Console on the app side decodes the same shape.
+
+#if !SENSOR_BLE_ONLY && !SENSOR_REMOTE_RADIO && defined(CONFIG_ESP_WIFI_CSI_ENABLED)
+#define SENSOR_CSI 1
+#else
+#define SENSOR_CSI 0
+#endif
+
+#if SENSOR_CSI
+static const int CSI_OUT_SUB = 32;
+static const int CSI_IN_MAX = 64;
+static const int CSI_QUEUE_LEN = 8;
+// At most four lines a second: each line is about 130 bytes, so this stays under 1 kB/s.
+static const unsigned long CSI_MIN_GAP_MS = 250;
+
+struct CsiSummary {
+  uint8_t mac[6];
+  uint8_t ch;
+  int8_t rssi;
+  float variance;
+  float doppler;
+  uint8_t payload[CSI_OUT_SUB * 2];
+};
+
+struct CsiPrev {
+  uint8_t mac[6];
+  bool valid;
+  float phase[CSI_IN_MAX];
+  unsigned long atUs;
+};
+
+static QueueHandle_t csiQueue = nullptr;
+static wifi_csi_config_t csiCfg = {};
+static volatile bool csiOn = false;
+static unsigned long csiFrames = 0;
+static unsigned long csiLines = 0;
+static unsigned long csiLastCaptureMs = 0;
+static CsiPrev csiPrev[4];
+static int csiPrevNext = 0;
+
+/** One CSI frame into a compact summary, captured in the Wi-Fi task. */
+static void csiRxCb(void *ctx, wifi_csi_info_t *info) {
+  (void)ctx;
+  if (!csiOn || info == nullptr || info->buf == nullptr || info->len < 4) return;
+  unsigned long now = nowMs();
+  if (csiLastCaptureMs != 0 && now - csiLastCaptureMs < CSI_MIN_GAP_MS) return;
+  csiLastCaptureMs = now;
+  csiFrames++;
+
+  int pairs = info->len / 2;
+  if (pairs > CSI_IN_MAX) pairs = CSI_IN_MAX;
+  if (pairs < 2) return;
+  float amps[CSI_IN_MAX];
+  float phases[CSI_IN_MAX];
+  double sum = 0.0;
+  double sum2 = 0.0;
+  for (int i = 0; i < pairs; i++) {
+    // The driver buffer is int8 pairs: imaginary first, then real.
+    float im = (float)((int8_t)info->buf[2 * i]);
+    float re = (float)((int8_t)info->buf[2 * i + 1]);
+    amps[i] = sqrtf(re * re + im * im);
+    phases[i] = atan2f(im, re);
+    sum += amps[i];
+    sum2 += (double)amps[i] * amps[i];
+  }
+  double mean = sum / pairs;
+  double variance = sum2 / pairs - mean * mean;
+  if (variance < 0.0) variance = 0.0;
+
+  // Doppler from the mean phase change since the last frame of this transmitter.
+  unsigned long nowUs = (unsigned long)esp_timer_get_time();
+  CsiPrev *slot = nullptr;
+  for (int i = 0; i < 4; i++) {
+    if (csiPrev[i].valid && memcmp(csiPrev[i].mac, info->mac, 6) == 0) {
+      slot = &csiPrev[i];
+      break;
+    }
+  }
+  float doppler = 0.0f;
+  if (slot != nullptr && nowUs > slot->atUs) {
+    double dt = (double)(nowUs - slot->atUs) / 1e6;
+    if (dt > 0.001) {
+      double sumPhase = 0.0;
+      for (int i = 0; i < pairs; i++) {
+        double d = (double)phases[i] - (double)slot->phase[i];
+        while (d > 3.14159265) d -= 6.2831853;
+        while (d < -3.14159265) d += 6.2831853;
+        sumPhase += d;
+      }
+      doppler = (float)(sumPhase / pairs / (6.2831853 * dt));
+      if (doppler > 500.0f) doppler = 500.0f;
+      if (doppler < -500.0f) doppler = -500.0f;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &csiPrev[csiPrevNext];
+    csiPrevNext = (csiPrevNext + 1) % 4;
+  }
+  memcpy(slot->mac, info->mac, 6);
+  slot->valid = true;
+  slot->atUs = nowUs;
+  for (int i = 0; i < pairs; i++) slot->phase[i] = phases[i];
+
+  CsiSummary s = {};
+  memcpy(s.mac, info->mac, 6);
+  s.ch = info->rx_ctrl.channel;
+  s.rssi = info->rx_ctrl.rssi;
+  s.variance = (float)variance;
+  s.doppler = doppler;
+  for (int k = 0; k < CSI_OUT_SUB; k++) {
+    int src = (k * (pairs - 1)) / (CSI_OUT_SUB - 1);
+    int amp = (int)(amps[src] * 1.4f);
+    if (amp < 0) amp = 0;
+    if (amp > 255) amp = 255;
+    int ph = (int)((phases[src] + 3.14159265f) / 6.2831853f * 255.0f);
+    if (ph < 0) ph = 0;
+    if (ph > 255) ph = 255;
+    s.payload[2 * k] = (uint8_t)amp;
+    s.payload[2 * k + 1] = (uint8_t)ph;
+  }
+  if (csiQueue != nullptr) xQueueSend(csiQueue, &s, 0);
+}
+
+static void base64Encode(const uint8_t *in, int len, char *out) {
+  static const char T[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  int o = 0;
+  for (int i = 0; i < len; i += 3) {
+    uint32_t v = ((uint32_t)in[i]) << 16;
+    if (i + 1 < len) v |= ((uint32_t)in[i + 1]) << 8;
+    if (i + 2 < len) v |= (uint32_t)in[i + 2];
+    out[o++] = T[(v >> 18) & 63];
+    out[o++] = T[(v >> 12) & 63];
+    out[o++] = (i + 1 < len) ? T[(v >> 6) & 63] : '=';
+    out[o++] = (i + 2 < len) ? T[v & 63] : '=';
+  }
+  out[o] = '\0';
+}
+
+/** Turns queued summaries into console lines. Called from the main loop. */
+static void csiDrain() {
+  if (csiQueue == nullptr) return;
+  CsiSummary s;
+  while (xQueueReceive(csiQueue, &s, 0) == pdTRUE) {
+    char b64[96];
+    base64Encode(s.payload, sizeof(s.payload), b64);
+    say("CSI %02X:%02X:%02X:%02X:%02X:%02X %d %d %.2f %.1f %s\r\n", s.mac[0], s.mac[1],
+        s.mac[2], s.mac[3], s.mac[4], s.mac[5], (int)s.ch, (int)s.rssi, s.variance, s.doppler,
+        b64);
+    csiLines++;
+  }
+}
+
+static bool csiEnable() {
+  if (csiOn) return true;
+  if (csiQueue == nullptr) csiQueue = xQueueCreate(CSI_QUEUE_LEN, sizeof(CsiSummary));
+  wifi_csi_config_t cfg = {};
+#if defined(CONFIG_SOC_WIFI_HE_SUPPORT) && CONFIG_SOC_WIFI_HE_SUPPORT
+  // HE Wi-Fi PHYs (ESP32-C5) use the acquire bitfield layout instead of the
+  // legacy lltf/htltf switches.
+  cfg.enable = 1;
+  cfg.acquire_csi_legacy = 1;
+  cfg.acquire_csi_ht20 = 1;
+  cfg.acquire_csi_ht40 = 1;
+#if CONFIG_SOC_WIFI_MAC_VERSION_NUM == 3
+  cfg.acquire_csi_vht = 1;
+#endif
+  cfg.acquire_csi_su = 1;
+  cfg.acquire_csi_mu = 1;
+  cfg.acquire_csi_dcm = 1;
+  cfg.acquire_csi_beamformed = 1;
+  cfg.dump_ack_en = 0;
+#else
+  cfg.lltf_en = true;
+  cfg.htltf_en = true;
+  cfg.stbc_htltf2_en = true;
+  cfg.ltf_merge_en = true;
+  cfg.channel_filter_en = false;
+  cfg.manu_scale = false;
+  cfg.shift = 0;
+#endif
+  csiCfg = cfg;
+  // CSI only arrives while promiscuous mode is on.
+  esp_err_t err = esp_wifi_set_promiscuous(true);
+  if (err == ESP_OK) err = esp_wifi_set_csi_rx_cb(&csiRxCb, nullptr);
+  if (err == ESP_OK) err = esp_wifi_set_csi_config(&csiCfg);
+  if (err == ESP_OK) err = esp_wifi_set_csi(true);
+  if (err != ESP_OK) {
+    say("csi: unavailable (%d)\r\n", (int)err);
+    return false;
+  }
+  csiOn = true;
+  return true;
+}
+
+static void csiDisable() {
+  if (!csiOn) return;
+  esp_wifi_set_csi(false);
+  esp_wifi_set_csi_rx_cb(nullptr, nullptr);
+  esp_wifi_set_promiscuous(false);
+  csiOn = false;
+}
+
+// On C5 a scan returns no APs while CSI and promiscuous mode are active, so CSI is parked for
+// the pass and switched back on afterwards.
+static void csiPauseForScan() {
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+  if (!csiOn) return;
+  esp_wifi_set_promiscuous(false);
+  vTaskDelay(pdMS_TO_TICKS(30));
+#endif
+}
+
+static void csiResumeAfterScan() {
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+  if (!csiOn) return;
+  esp_wifi_set_promiscuous(true);
+#endif
+}
+
+static void csiStatus() {
+  say("csi: %s, frames %lu, lines %lu\r\n", csiOn ? "on" : "off", csiFrames, csiLines);
+}
+#else
+static bool csiEnable() {
+  say("csi: this image has no CSI\r\n");
+  return false;
+}
+static void csiDisable() {}
+static void csiPauseForScan() {}
+static void csiResumeAfterScan() {}
+static void csiStatus() { say("csi: off (not in this image)\r\n"); }
+static void csiDrain() {}
+#endif
 
 // ---------------------------------------------------------------- BLE
 
@@ -1418,12 +1702,14 @@ static void printStatus() {
   say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
 #endif
   printLink();
+  csiStatus();
 }
 
 static void printHelp() {
   say("%s v%s esp32 (%s)\r\n", FW_TAG, FW_VERSION, CHIP_NAME);
   say("commands: help status gps scan scanap blescan bledetect stopscan gpspin <n> gpsbaud <n> "
-      "link linkpins <rx> <tx> band <2|5|auto> save reboot\r\n");
+      "link linkpins <rx> <tx> band <2|5|auto> csi csion csioff save reboot\r\n");
+  say("USB ESP-SDR: SYNC INFO CAPS FREQ CAP16 RELEASE\r\n");
 }
 
 static void saveConfig() {
@@ -1445,6 +1731,21 @@ static bool equalsIgnoreCase(const char *a, const char *b) {
 }
 
 static void handleConsole(char *line) {
+#if !SENSOR_BLE_ONLY
+  // ESP-SDR protocol lines (SYNC/INFO/CAPS/FREQ/CAP16...) take over the radio for one
+  // session. Checked before trimming so the protocol sees its exact lines.
+  if (sdrIsCommand(line)) {
+#if SENSOR_CSI
+    const bool hadCsi = csiOn;
+    csiDisable();
+#endif
+    sdrServeLine(line);
+#if SENSOR_CSI
+    if (hadCsi) csiEnable();
+#endif
+    return;
+  }
+#endif
   // Trim both ends: a console that sends "scan " means the same as "scan".
   while (*line == ' ') line++;
   size_t len = strlen(line);
@@ -1511,6 +1812,14 @@ static void handleConsole(char *line) {
     say("GPS pin: %d baud: %d\r\n", gpsPin, gpsBaud);
   } else if (equalsIgnoreCase(verb, "link")) {
     printLink();
+  } else if (equalsIgnoreCase(verb, "csi")) {
+    csiStatus();
+  } else if (equalsIgnoreCase(verb, "csion")) {
+    csiEnable();
+    csiStatus();
+  } else if (equalsIgnoreCase(verb, "csioff")) {
+    csiDisable();
+    csiStatus();
   } else if (equalsIgnoreCase(verb, "band")) {
 #if SENSOR_DUAL_BAND && !SENSOR_BLE_ONLY
     if (arg == nullptr) {
@@ -1561,29 +1870,51 @@ static void handleConsole(char *line) {
 static char serialLine[96];
 static size_t serialLen = 0;
 static bool lastWasCr = false;
+static uint8_t consolePushback[128];
+static size_t consolePushbackLen = 0;
+
+static void consoleFeed(const uint8_t *buf, int n) {
+  for (int i = 0; i < n; i++) {
+    char c = (char)buf[i];
+    if (c == '\r' || c == '\n') {
+      // CRLF is one line ending, not two: the second half is swallowed so a blank line prints
+      // its banner once.
+      if (c == '\n' && lastWasCr) {
+        lastWasCr = false;
+        continue;
+      }
+      lastWasCr = (c == '\r');
+      serialLine[serialLen] = '\0';
+      handleConsole(serialLine);
+      serialLen = 0;
+    } else {
+      lastWasCr = false;
+      if (serialLen < sizeof(serialLine) - 1) serialLine[serialLen++] = c;
+    }
+  }
+}
+
+/** Reads bytes that are already waiting without parsing them, so a scan can stop first. */
+static bool consolePeekInput() {
+  if (consolePushbackLen > 0) return true;
+  int n = usb_serial_jtag_read_bytes(consolePushback, sizeof(consolePushback), 0);
+  if (n > 0) {
+    consolePushbackLen = (size_t)n;
+    return true;
+  }
+  return false;
+}
 
 static void consolePump() {
+  if (consolePushbackLen > 0) {
+    size_t n = consolePushbackLen;
+    consolePushbackLen = 0;
+    consoleFeed(consolePushback, (int)n);
+  }
   uint8_t buf[64];
   int n;
   while ((n = usb_serial_jtag_read_bytes(buf, sizeof(buf), 0)) > 0) {
-    for (int i = 0; i < n; i++) {
-      char c = (char)buf[i];
-      if (c == '\r' || c == '\n') {
-        // CRLF is one line ending, not two: the second half is swallowed so a blank line prints
-        // its banner once.
-        if (c == '\n' && lastWasCr) {
-          lastWasCr = false;
-          continue;
-        }
-        lastWasCr = (c == '\r');
-        serialLine[serialLen] = '\0';
-        handleConsole(serialLine);
-        serialLen = 0;
-      } else {
-        lastWasCr = false;
-        if (serialLen < sizeof(serialLine) - 1) serialLine[serialLen++] = c;
-      }
-    }
+    consoleFeed(buf, n);
   }
 }
 
@@ -1695,6 +2026,14 @@ extern "C" void app_main(void) {
            (unsigned)((mac[4] << 8) | mac[5]));
 
   wifiBegin();
+#if !SENSOR_BLE_ONLY
+  sdrInit();
+#endif
+#if !SENSOR_BLE_ONLY && !SENSOR_REMOTE_RADIO
+  // CSI starts with the board so the app sees summaries as soon as the cable is open. The console
+  // verbs csioff and csion turn it off and on again.
+  csiEnable();
+#endif
 
 #if SENSOR_REMOTE_RADIO
   // The second chip's whole life: sweep both bands, hand the findings down the wire, say it is up.
@@ -1717,6 +2056,7 @@ extern "C" void app_main(void) {
   while (true) {
     consolePump();
     gpsPump();
+    csiDrain();
     // The other chip's findings join the table between one line of this board's own work and the
     // next, so every listing carries both radios.
     linkPump();
