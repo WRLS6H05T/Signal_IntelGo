@@ -1057,6 +1057,8 @@ fun MapScreen(
     modifier: Modifier = Modifier,
     onOpenDrive: () -> Unit,
     onFixPermissions: () -> Unit = {},
+    // Long-press a spot to open the 3D viewer there instead of at the GPS fix.
+    onOpenUrban: (LatLon) -> Unit = {},
     // Hoisted so switching tabs and coming back keeps the same view of the map.
     camera: MapCameraState = remember { MapCameraState(startZoom = 11.0) },
 ) {
@@ -1265,6 +1267,7 @@ fun MapScreen(
             spinSpeed = settings.globeSpin,
             entityRing = entityColor(settings.satEntityColor),
             offline = settings.offlineMode,
+            onOpenUrban = onOpenUrban,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -2538,8 +2541,10 @@ private fun TacticalMap(
     entityRing: Color = Sky.logged,
     /** Offline mode: cached tiles only, nothing is downloaded. */
     offline: Boolean = false,
+    onOpenUrban: (LatLon) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var urbanSpotMenu by remember { mutableStateOf<LatLon?>(null) }
     val density = LocalDensity.current.density
     val appContext = LocalContext.current
     // One report per failing layer: a glyph that throws on every marker at 60 fps would write
@@ -2553,6 +2558,37 @@ private fun TacticalMap(
     // signal list from the first frame, when nothing had been logged yet.
     val latestSignals by rememberUpdatedState(signals)
     val latestSdr by rememberUpdatedState(sdrPins)
+    urbanSpotMenu?.let { spot ->
+        AlertDialog(
+            onDismissRequest = { urbanSpotMenu = null },
+            title = { Text("Open 3D viewer here?", color = Sky.text, fontSize = 14.sp) },
+            text = {
+                Text(
+                    String.format(
+                        java.util.Locale.US,
+                        "The 3D viewer will load buildings around %.5f, %.5f instead of your GPS position.",
+                        spot.lat, spot.lon,
+                    ),
+                    color = Sky.textDim,
+                    fontSize = 11.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        urbanSpotMenu = null
+                        onOpenUrban(spot)
+                    },
+                ) { Text("OPEN 3D VIEW", color = Sky.cyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { urbanSpotMenu = null }) {
+                    Text("CANCEL", color = Sky.textDim)
+                }
+            },
+            containerColor = Sky.surface,
+        )
+    }
     var tileVersion by remember { mutableStateOf(0) }
     // Paths and scratch buffers for the sphere, allocated once: rebuilding four Paths per
     // frame put a few hundred kilobytes an hour through the collector for no reason.
@@ -2749,7 +2785,19 @@ private fun TacticalMap(
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { tap ->
+                    detectTapGestures(
+                        onLongPress = { pos ->
+                            if (!globeModeNow) {
+                                val proj = Projection(
+                                    camera.lat, camera.lon, camera.zoom,
+                                    size.width.toFloat(), size.height.toFloat(),
+                                    viewShiftX(size.width.toFloat()),
+                                )
+                                val (la, lo) = proj.toGeo(pos.x, pos.y)
+                                if (la.isFinite() && lo.isFinite()) urbanSpotMenu = LatLon(la, lo)
+                            }
+                        },
+                        onTap = { tap ->
                         val gt = if (globeModeNow) 1f else 0f
                         val vp = viewProjection(camera, size.width.toFloat(), size.height.toFloat(), globeT)
                         var best: MapMarker? = null
@@ -2825,7 +2873,8 @@ private fun TacticalMap(
                             bestSignal != null && bestSignalDist <= bestDist -> onSelectSignal(bestSignal)
                             else -> onSelect(best)
                         }
-                    }
+                        },
+                    )
                 },
         ) {
             try {

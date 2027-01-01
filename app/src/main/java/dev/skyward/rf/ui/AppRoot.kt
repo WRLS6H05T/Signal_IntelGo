@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.skyward.rf.Container
+import dev.skyward.rf.core.LatLon
 import dev.skyward.rf.core.Watcher
 import dev.skyward.rf.ui.theme.Sky
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +108,8 @@ fun AppRoot(c: Container) {
     // whole height back and the map's action stack leaves room for the corner, so the button
     // never sits on top of a control. A tap opens the four choices; picking one folds it again.
     var barOpen by remember { mutableStateOf(false) }
+    // A spot picked by a long press on the map, or null to use the GPS fix.
+    var urbanSpot by remember { mutableStateOf<LatLon?>(null) }
 
     // Anything the Watcher asks the interface to do arrives here: a tab, or the folded bar
     // opening and closing. The request is cleared as soon as it is obeyed so it cannot fire twice.
@@ -145,12 +148,18 @@ fun AppRoot(c: Container) {
                 .padding(inner),
         ) {
             when (tab) {
-                0 -> MapScreen(c, Modifier.fillMaxSize(), onOpenDrive = { tab = 1 }, onFixPermissions = request, camera = mapCamera)
+                0 -> MapScreen(
+                    c, Modifier.fillMaxSize(),
+                    onOpenDrive = { tab = 1 },
+                    onFixPermissions = request,
+                    onOpenUrban = { spot -> urbanSpot = spot; tab = 5 },
+                    camera = mapCamera,
+                )
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
                 3 -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 4 -> SdrScreen(c, Modifier.fillMaxSize())
-                else -> UrbanScreen(c, Modifier.fillMaxSize())
+                else -> UrbanScreen(c, Modifier.fillMaxSize(), initialSpot = urbanSpot)
             }
 
             // The Watcher's status box is not here: it lives under the clock in the map's

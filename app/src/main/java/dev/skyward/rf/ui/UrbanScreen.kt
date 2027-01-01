@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,9 +72,13 @@ import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -95,13 +101,17 @@ import kotlin.math.sqrt
  * The data is keyless: Overpass for footprints and tags, Open-Meteo for ground height.
  */
 @Composable
-fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
+fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon? = null) {
     val context = LocalContext.current
     val state by c.urban.state.collectAsState()
     val observer by c.observer.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
     val indoorState by c.urban.indoor.collectAsState()
 
+    // A spot picked on the map by a long press. Null means the GPS fix.
+    var customSpot by remember { mutableStateOf(initialSpot) }
+    LaunchedEffect(initialSpot) { if (initialSpot != null) customSpot = initialSpot }
+    val site = customSpot ?: observer
     var selectedId by remember { mutableStateOf<String?>(null) }
     val density = LocalDensity.current.density
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
@@ -117,10 +127,10 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     // Runs on the app scope, keyed only on having a fix, so GPS updates do not cancel a
     // request that is still downloading. It retries while no scan has succeeded yet, and
     // reloads after a move of more than 60 m. BuildingSource throttles failed retries.
-    LaunchedEffect(observer != null, settings.offlineMode) {
-        if (observer == null || settings.offlineMode) return@LaunchedEffect
+    LaunchedEffect(site?.lat, site?.lon, settings.offlineMode) {
+        if (site == null || settings.offlineMode) return@LaunchedEffect
         while (true) {
-            val o = c.observer.value
+            val o = customSpot ?: c.observer.value
             val s = c.urban.state.value
             if (o != null && !s.loading) {
                 val c0 = s.centre
@@ -133,7 +143,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     }
 
     val scan: () -> Unit = {
-        val o = observer
+        val o = customSpot ?: observer
         if (o != null && !settings.offlineMode) {
             c.scope.launch { c.urban.refresh(o, force = true) }
         }
@@ -235,6 +245,268 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
         )
     }
 
+    // Map tiles for the 3D ground plane, around the selected building.
+    val tileFrame = remember(selected?.id) {
+        selected?.let { LocalFrame(it.centre.lat, it.centre.lon) }
+    }
+    val tileRefs = remember(selected?.id, state.buildings, state.streets, focusExtent) {
+        if (tileFrame == null) emptyList() else tileRefsFor(tileFrame, focusExtent)
+    }
+    var tileVersion by remember { mutableStateOf(0) }
+    LaunchedEffect(page, selected?.id, tileRefs, settings.offlineMode, settings.tileSource) {
+        if (page != 0 || tileRefs.isEmpty() || settings.offlineMode) return@LaunchedEffect
+        val any = coroutineScope {
+            tileRefs.map { t ->
+                async {
+                    c.tileStore.load(
+                        settings.tileSource, t.z, t.x, t.y,
+                        MapPalettes.NIGHT, allowDownload = true,
+                    )
+                }
+            }.awaitAll().any { it }
+        }
+        if (any) tileVersion++
+    }
+
+    Box(modifier.fillMaxSize().background(Sky.bg)) {
+    if (page == 0 && scene != null) {
+        // Full-screen 3D viewer: the canvas covers the whole screen, controls float over it.
+        val active = scene
+        val pickView = rememberUpdatedState(PickView(active, yaw, pitch, zoom, panE, panN, density))
+        var pickerOpen by remember { mutableStateOf(false) }
+        val versionName = remember {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull().orEmpty()
+        }
+        Box(Modifier.fillMaxSize().background(Color(0xFF050A11))) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(selected?.id) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val downAt = System.currentTimeMillis()
+                            var moved = 0f
+                            var multi = false
+                            var hadTwo = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size == 1) {
+                                    val ch = pressed[0]
+                                    val dx = ch.position.x - ch.previousPosition.x
+                                    val dy = ch.position.y - ch.previousPosition.y
+                                    moved += abs(dx) + abs(dy)
+                                    ch.consume()
+                                    if (moved > slop) {
+                                        yaw = (yaw - dx * 0.35f) % 360f
+                                        pitch = (pitch + dy * 0.25f).coerceIn(6f, 78f)
+                                    }
+                                    hadTwo = false
+                                } else {
+                                    multi = true
+                                    moved = slop + 1f
+                                    val a = pressed[0]
+                                    val b = pressed[1]
+                                    val curD = (a.position - b.position).getDistance()
+                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                    if (!hadTwo) {
+                                        hadTwo = true
+                                    } else {
+                                        if (prevD > 1f && curD > 1f) {
+                                            zoom = (zoom * (curD / prevD)).coerceIn(0.4f, 8f)
+                                        }
+                                        val pan = (a.position + b.position) / 2f -
+                                            (a.previousPosition + b.previousPosition) / 2f
+                                        if (pan.getDistance() > 0.01f) {
+                                            val rad = Math.toRadians(yaw.toDouble())
+                                            val cy = cos(rad).toFloat()
+                                            val sy = sin(rad).toFloat()
+                                            val dist = (focusExtent * 2.2f + 18f)
+                                                .coerceIn(30f, 520f) / zoom
+                                            val focal = min(size.width, size.height) * 1.15f
+                                            val k = dist / focal
+                                            panE += (sy * pan.x - cy * pan.y) * k
+                                            panN += (-cy * pan.x - sy * pan.y) * k
+                                        }
+                                    }
+                                    a.consume()
+                                    b.consume()
+                                }
+                            } while (true)
+                            if (!multi && moved <= slop &&
+                                System.currentTimeMillis() - downAt < 600L
+                            ) {
+                                val pv = pickView.value
+                                val id = pickBuildingAt(
+                                    pv.scene, pv.yaw, pv.pitch, pv.zoom,
+                                    pv.panE, pv.panN, size.width.toFloat(),
+                                    size.height.toFloat(), down.position.x, down.position.y,
+                                    pv.density,
+                                )
+                                if (id != null && id != selectedId) {
+                                    selectedId = id
+                                    yaw = 205f
+                                    pitch = 26f
+                                    zoom = 1f
+                                    panE = 0f
+                                    panN = 0f
+                                }
+                            }
+                        }
+                    },
+            ) {
+                val fresnelColor = if (csiTop != null) {
+                    (if (csiTop.motion) Sky.warn else Sky.cyan).copy(alpha = 0.5f)
+                } else null
+                HoloCanvas3D(
+                    active, yaw, pitch, zoom,
+                    panE, panN,
+                    Modifier.fillMaxSize(),
+                    fresnelColor = fresnelColor,
+                    tiles = tileRefs,
+                    tileStore = c.tileStore,
+                    tilePalette = MapPalettes.NIGHT,
+                    tileFrame = tileFrame,
+                    tileVersion = tileVersion,
+                )
+            }
+            // Top overlay: title, pages, scan and map spot.
+            Column(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Sky.surface.copy(alpha = 0.88f))
+                    .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("3D URBAN SCANNER", style = SkywardThemeLabel(), color = Sky.text, fontSize = 11.sp)
+                    if (versionName.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("v$versionName", color = Sky.textDim, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                Text(
+                    state.status,
+                    color = if (state.loading) Sky.cyan else Sky.text,
+                    fontSize = 10.sp,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UrbanChip("3D", true, enabled = true) { }
+                    UrbanChip("PLAN", false, enabled = state.buildings.isNotEmpty()) { page = 1 }
+                    UrbanChip("CSI MAP", false, enabled = true) { page = 3 }
+                    UrbanChip(
+                        if (state.loading) "SCANNING..." else "SCAN HERE",
+                        active = true,
+                        enabled = site != null && !state.loading && !settings.offlineMode,
+                    ) { scan() }
+                }
+                if (customSpot != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            String.format(
+                                java.util.Locale.US,
+                                "MAP SPOT %.5f, %.5f", customSpot!!.lat, customSpot!!.lon,
+                            ),
+                            color = Sky.textDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        UrbanChip("USE GPS", false, enabled = observer != null) {
+                            customSpot = null
+                            val o = observer
+                            if (o != null && !settings.offlineMode) {
+                                c.scope.launch { c.urban.refresh(o, force = true) }
+                            }
+                        }
+                    }
+                }
+                if (state.buildings.isNotEmpty()) {
+                    Text(
+                        "${state.buildings.size} buildings · ${state.streets.size} named streets · OpenStreetMap + FEMA",
+                        color = Sky.textDim,
+                        fontSize = 9.sp,
+                    )
+                }
+            }
+            // Bottom overlay: selected building and the building picker.
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 64.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Sky.surface.copy(alpha = 0.88f))
+                    .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "Tap a building to select it · one finger orbits · pinch zooms · two-finger drag moves",
+                    color = Sky.textDim,
+                    fontSize = 9.sp,
+                )
+                if (selected != null) {
+                    val selModel = active.buildings.firstOrNull { it.selected }?.indoor
+                    val indoorLine = when {
+                        indoorState.loading -> indoorState.status
+                        indoorState.buildingId == selected.id && indoorState.status.isNotEmpty() ->
+                            indoorState.status
+                        selModel != null && (!selModel.isEmpty || selModel.parking.isNotEmpty()) ->
+                            "${selModel.rooms.size} rooms · ${selModel.stairs.size} stairs · " +
+                                "${selModel.doors.size} doors and entrances · " +
+                                "${selModel.doors.count { it.exit }} exits · " +
+                                "${selModel.parking.size} parking lots from OpenStreetMap"
+                        else -> "Reading indoor map from OpenStreetMap..."
+                    }
+                    Text(
+                        (selected.name.ifBlank { selected.id }) + " · " + indoorLine,
+                        color = Sky.text,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UrbanChip(if (pickerOpen) "HIDE BUILDINGS" else "BUILDINGS", false, enabled = true) {
+                            pickerOpen = !pickerOpen
+                        }
+                        if (csiTop != null) {
+                            Text("Fresnel zone shown for CSI ${csiTop.bssid}", color = Sky.textDim, fontSize = 8.sp)
+                        }
+                    }
+                    if (pickerOpen) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 170.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            BuildingPicker(
+                                buildings = state.buildings,
+                                selectedId = selected.id,
+                                onPick = {
+                                    selectedId = it
+                                    yaw = 205f
+                                    pitch = 26f
+                                    zoom = 1f
+                                    panE = 0f
+                                    panN = 0f
+                                    pickerOpen = false
+                                },
+                                compact = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
     Column(
         modifier
             .background(Sky.bg)
@@ -297,7 +569,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                     enabled = observer != null && !state.loading && !settings.offlineMode,
                 ) { scan() }
             }
-            val fix = observer
+            val fix = site
             if (fix == null) {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -307,10 +579,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 )
             } else {
                 Spacer(Modifier.height(4.dp))
+                val label = if (customSpot != null) "Map spot" else "Position"
                 Text(
                     String.format(
                         java.util.Locale.US,
-                        "Position %.5f, %.5f",
+                        "$label %.5f, %.5f",
                         fix.lat,
                         fix.lon,
                     ),
@@ -318,6 +591,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                     fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
                 )
+                if (customSpot != null) {
+                    UrbanChip("USE GPS", false, enabled = observer != null) {
+                        customSpot = null
+                        val o = observer
+                        if (o != null && !settings.offlineMode) {
+                            c.scope.launch { c.urban.refresh(o, force = true) }
+                        }
+                    }
+                }
             }
             if (settings.offlineMode) {
                 Spacer(Modifier.height(6.dp))
@@ -624,6 +906,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(70.dp))
     }
+    }
+    }
 }
 
 // ---- 3D scene ---------------------------------------------------------------------
@@ -678,6 +962,33 @@ private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {
 }
 
 // ---- Tap picking -------------------------------------------------------------------
+
+/** Tiles covering the ground around the selected building, for the 3D basemap. */
+private fun tileRefsFor(frame: LocalFrame, extent: Float): List<TileRef> {
+    val radius = max(extent * 4f, 170f).coerceAtMost(420f)
+    val z = when {
+        radius <= 130f -> 18
+        radius <= 320f -> 17
+        else -> 16
+    }
+    val n = 1 shl z
+    val sw = frame.toLatLon(Vec2(-radius, -radius))
+    val ne = frame.toLatLon(Vec2(radius, radius))
+    val x0 = floor(Geo.lonToNorm(sw.lon) * n).toInt()
+    val x1 = floor(Geo.lonToNorm(ne.lon) * n).toInt()
+    val y0 = floor(Geo.latToNorm(ne.lat) * n).toInt()
+    val y1 = floor(Geo.latToNorm(sw.lat) * n).toInt()
+    val out = ArrayList<TileRef>()
+    for (ty in y0..y1) {
+        if (ty < 0 || ty >= n) continue
+        for (tx in x0..x1) {
+            out.add(TileRef(z, ((tx % n) + n) % n, ty))
+            if (out.size >= 49) break
+        }
+        if (out.size >= 49) break
+    }
+    return out
+}
 
 internal data class PickView(
     val scene: Scene3D,

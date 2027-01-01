@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.util.concurrent.Semaphore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -45,6 +47,17 @@ object TileSources {
      */
     fun url(source: String, z: Int, x: Int, y: Int): String =
         "https://tile.openstreetmap.org/$z/$x/$y.png"
+
+    /** Mirror used when the main tile server is busy or refuses a request. */
+    fun fallbackUrl(z: Int, x: Int, y: Int): String =
+        "https://tile.openstreetmap.de/$z/$x/$y.png"
+
+    /** Tile servers tried in order for one tile. */
+    fun urls(source: String, z: Int, x: Int, y: Int): List<String> =
+        listOf(url(source, z, x, y), fallbackUrl(z, x, y))
+
+    const val USER_AGENT =
+        "Signal_IntelGo/1.0 (Android; https://github.com/WRLS6H05T/Signal_IntelGo)"
 
     fun attribution(source: String): String = "© OpenStreetMap contributors"
 }
@@ -415,10 +428,20 @@ class TileStore(
     }
 
     /** One tile in [palette]. */
-    private fun toned(palette: String, bmp: Bitmap): ImageBitmap = when (palette) {
-        MapPalettes.COLOUR -> atlasTone(bmp)
-        MapPalettes.NIGHT -> nightTone(bmp)
-        else -> bmp.asImageBitmap()
+    private fun toned(palette: String, bmp: Bitmap): ImageBitmap = runCatching {
+        when (palette) {
+            MapPalettes.COLOUR -> atlasTone(bmp)
+            MapPalettes.NIGHT -> nightTone(bmp)
+            else -> bmp.asImageBitmap()
+        }
+    }.getOrElse { bmp.asImageBitmap() }
+
+    /** One tile bitmap in [palette], for drawing on the 3D ground plane. */
+    fun cachedBitmap(z: Int, x: Int, y: Int, palette: String = MapPalettes.GREY): Bitmap? {
+        val k = key(z, x, y)
+        if (palette == MapPalettes.GREY) return memory.get(k)
+        val img = cacheFor(palette).get(k) ?: return null
+        return runCatching { img.asAndroidBitmap() }.getOrNull()
     }
 
     private fun key(z: Int, x: Int, y: Int): Long =
@@ -481,6 +504,11 @@ class TileStore(
      * same background thread that downloaded the tile, instead of inside the draw call, where a
      * tile arriving under a pan was 65,536 pixels of work on the frame that had no time for it.
      */
+    companion object {
+        /** Limits how many tile requests run at once, so a screen of tiles is not a flood. */
+        private val permits = Semaphore(4)
+    }
+
     suspend fun load(
         source: String,
         z: Int,
@@ -513,18 +541,36 @@ class TileStore(
                     }
                 }
                 if (bmp == null && allowDownload) {
-                    val req = Request.Builder()
-                        .url(TileSources.url(source, z, x, y))
-                        .header("User-Agent", "Signal_IntelGo/1.0 (Android; wardriving app)")
-                        .build()
-                    val bytes = runCatching {
-                        http.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) return@use null
-                            resp.body?.bytes()
+                    var bytes: ByteArray? = null
+                    for (attempt in 0 until 2) {
+                        for (u in TileSources.urls(source, z, x, y)) {
+                            permits.acquire()
+                            try {
+                                val req = Request.Builder()
+                                    .url(u)
+                                    .header("User-Agent", TileSources.USER_AGENT)
+                                    .build()
+                                val got = runCatching {
+                                    http.newCall(req).execute().use { resp ->
+                                        if (!resp.isSuccessful) null else resp.body?.bytes()
+                                    }
+                                }.getOrNull()
+                                if (got != null && got.isNotEmpty()) {
+                                    bytes = got
+                                    break
+                                }
+                            } finally {
+                                permits.release()
+                            }
                         }
-                    }.getOrNull()
+                        if (bytes != null) break
+                        // The server may be busy or rate limiting a burst: wait before a retry.
+                        runCatching { kotlinx.coroutines.delay(350L * (attempt + 1)) }
+                    }
                     if (bytes != null) {
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val decoded = runCatching {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
                         if (decoded != null) {
                             bmp = decoded
                             memory.put(k, decoded)
@@ -625,7 +671,11 @@ class TileStore(
         var done = 0
         for (t in list) {
             val missing = withContext(Dispatchers.IO) { cached(t.z, t.x, t.y) == null }
-            if (missing && load(source, t.z, t.x, t.y)) saved++
+            if (missing) {
+                var ok = load(source, t.z, t.x, t.y, MapPalettes.GREY, allowDownload = true)
+                if (!ok) ok = load(source, t.z, t.x, t.y, MapPalettes.GREY, allowDownload = true)
+                if (ok) saved++
+            }
             done++
             // Not every tile: a few hundred recompositions of the label is wasted work.
             if (done % 8 == 0 || done == list.size) onProgress(done, list.size)
