@@ -247,7 +247,23 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
                 .padding(12.dp),
         ) {
-            Text("3D URBAN SCANNER", style = SkywardThemeLabel(), color = Sky.text, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("3D URBAN SCANNER", style = SkywardThemeLabel(), color = Sky.text, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                val versionName = remember {
+                    runCatching {
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull().orEmpty()
+                }
+                if (versionName.isNotEmpty()) {
+                    Text(
+                        "v$versionName",
+                        color = Sky.textDim,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 state.status,
