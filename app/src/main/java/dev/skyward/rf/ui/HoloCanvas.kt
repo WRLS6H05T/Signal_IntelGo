@@ -61,7 +61,15 @@ internal fun HoloCanvas3D(
         val target = Vec3(panE, panN, focusZ)
         val yaw = Math.toRadians(yawDeg.toDouble())
         val pitch = Math.toRadians(pitchDeg.toDouble())
-        val dist = (extent * 2.2f + 18f).coerceIn(30f, 520f) / zoom
+        // Fit the default view to every building in the scan, not only the selected one.
+        var fitR = 0f
+        for (rb in scene.buildings) {
+            for (p in rb.mesh.footprint) {
+                fitR = max(fitR, kotlin.math.hypot(p.x - panE, p.y - panN))
+            }
+        }
+        val baseDist = (extent * 2.2f + 18f).coerceIn(30f, 520f)
+        val dist = max(baseDist, fitR * 1.35f + 25f) / zoom
         val cam = Vec3(
             target.x + (cos(pitch) * cos(yaw) * dist).toFloat(),
             target.y + (cos(pitch) * sin(yaw) * dist).toFloat(),
@@ -165,9 +173,15 @@ internal fun HoloCanvas3D(
 
         // Ground grid, faint blue.
         val gridColor = Color(0xFF0C2338)
-        val gridStep = if (extent > 40f) 40f else 20f
-        // Cover the full building and street range, so far buildings never sit past the edge.
-        val gridExtent = 520f
+        val gridStep = when {
+            fitR > 1_200f -> 200f
+            fitR > 500f -> 100f
+            fitR > 180f -> 50f
+            extent > 40f -> 40f
+            else -> 20f
+        }
+        // Cover every building, so far buildings never sit past the edge.
+        val gridExtent = max(520f, fitR + 60f)
         var g = -gridExtent
         while (g <= gridExtent) {
             line2(Vec2(g, -gridExtent), Vec2(g, gridExtent), 0f, gridColor, 1f)

@@ -193,13 +193,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         val sel = selected
         if (sel == null) return@remember null
         val frame = LocalFrame(sel.centre.lat, sel.centre.lon)
-        // Only buildings near the selected one, so far shells do not crowd the scene.
-        val buildingRadius = max(focusExtent * 4.5f, 170f).coerceAtMost(320f)
+        // Draw every building in the scan, the same set the CSI 3D map shows.
         val list = state.buildings
-            .filter {
-                it.id == sel.id ||
-                    Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) <= buildingRadius
-            }
             .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
         val rendered = list.map { b ->
             val poly = b.footprint.map { frame.toLocal(it.lat, it.lon) }
@@ -1190,7 +1185,14 @@ private fun pickBuildingAt(
     val target = Vec3(panE, panN, focusZ)
     val yaw = Math.toRadians(yawDeg.toDouble())
     val pitch = Math.toRadians(pitchDeg.toDouble())
-    val dist = (extent * 2.2f + 18f).coerceIn(30f, 520f) / zoom
+    var fitR = 0f
+    for (rb in scene.buildings) {
+        for (p in rb.mesh.footprint) {
+            fitR = max(fitR, kotlin.math.hypot(p.x - panE, p.y - panN))
+        }
+    }
+    val baseDist = (extent * 2.2f + 18f).coerceIn(30f, 520f)
+    val dist = max(baseDist, fitR * 1.35f + 25f) / zoom
     val cam = Vec3(
         target.x + (cos(pitch) * cos(yaw) * dist).toFloat(),
         target.y + (cos(pitch) * sin(yaw) * dist).toFloat(),
