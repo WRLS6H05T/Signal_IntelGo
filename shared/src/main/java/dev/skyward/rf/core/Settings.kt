@@ -118,10 +118,10 @@ data class Settings(
     /**
      * Send live Wi-Fi, BLE and cellular counters to the Watch HUD over BLE.
      *
-     * The Watch is a display only: it does not scan or act as a field board. Tap the watch
-     * icon on the map to turn the link on again and retry the connection.
+     * The Watch is a display only: it does not scan or act as a field board. Setup has the
+     * switch: off hides the watch chip on the map and stops the HUD link.
      */
-    val watchHudEnabled: Boolean = true,
+    val watchHudEnabled: Boolean = false,
     val esp32MqttEnabled: Boolean = false,
     val esp32Broker: String = "tcp://broker.hivemq.com:1883",
     val esp32Topic: String = "skyward/esp32/#",

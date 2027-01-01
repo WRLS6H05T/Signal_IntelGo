@@ -1290,7 +1290,6 @@ fun MapScreen(
             buildHardware(usbBoards, espNodes, sky.mesh)
         }
         var espOpen by remember { mutableStateOf(false) }
-        var meshOpen by remember { mutableStateOf(false) }
         // ---- status stack: top left, ESP32 then PEER then MESH ----
         // One column, so the right edge stays free for the map's own buttons and the eye can
         // read down a single list of what is attached. INTEL is drawn after this, which is why
@@ -1327,17 +1326,20 @@ fun MapScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // The Watch is only a small status icon here, never a peer card or board tab.
-            WatchHudIcon(
-                state = watchHud,
-                onClick = {
-                    if (watchHud.phase == dev.skyward.rf.scan.BleWatchHud.Phase.NO_PERMISSION) {
-                        onFixPermissions()
-                    } else {
-                        c.settingsStore.update { it.copy(watchHudEnabled = true) }
-                        c.watchHud.retryNow()
-                    }
-                },
-            )
+            // Setup has the switch: off hides this icon from the map.
+            if (settings.watchHudEnabled) {
+                WatchHudIcon(
+                    state = watchHud,
+                    onClick = {
+                        if (watchHud.phase == dev.skyward.rf.scan.BleWatchHud.Phase.NO_PERMISSION) {
+                            onFixPermissions()
+                        } else {
+                            c.settingsStore.update { it.copy(watchHudEnabled = true) }
+                            c.watchHud.retryNow()
+                        }
+                    },
+                )
+            }
             // Attached hardware: ESP32 boards on a cable and Meshtastic radios heard over BLE.
             if (hardware.isNotEmpty()) {
                 StatusCard(
@@ -1548,122 +1550,6 @@ fun MapScreen(
                             maxLines = 1,
                         )
                     }
-                }
-            }
-
-            // Mesh: the broker's state plus the nodes, so "no nodes" can be told apart from
-            // "the feed is off" without opening Setup.
-            val meshBle = sky.mesh.count { it.source.equals("ble", ignoreCase = true) }
-            val meshMqtt = sky.mesh.count { it.source.equals("mqtt", ignoreCase = true) }
-            // MeshCore nodes are counted apart from the Meshtastic feed: a repeater is
-            // infrastructure, and its count is the part of the mesh worth watching.
-            val meshCore = sky.mesh.count { it.role != MeshCore.Role.UNKNOWN }
-            val meshRpt = sky.mesh.count { it.role == MeshCore.Role.REPEATER }
-            // Nodes heard but sharing no location: counted here, and never pinned somewhere
-            // they are not, so the map's silence about them is explained rather than missing.
-            val meshNoPos = sky.mesh.count { it.lat == null || it.lon == null }
-            // Still no card for a feed that is switched off and empty - an empty box of zeros
-            // only takes the space the INTEL table needs. A feed that is on does get one even
-            // with nothing in it, because "connected and silent" must not look like "off".
-            val meshFeedOn = sky.mesh.isNotEmpty() || sky.meshStatus.ok == true ||
-                settings.meshMqttEnabled || settings.meshCoreEnabled || settings.wadaLinkEnabled
-            // The card belongs to the MESH layer: a feed switched off in Setup has no card
-            // here, however much the engine happens to be holding.
-            if (meshFeedOn && showMesh) StatusCard(
-                title = "MESH",
-                accent = Sky.mesh,
-                // One card's width, like PEER: the mesh summary is a line of counts.
-                modifier = Modifier.width(StatusCardWidth),
-                trailing = sky.mesh.size.toString(),
-                open = meshOpen,
-                onToggle = { meshOpen = !meshOpen },
-            ) {
-                // The switch is a setting; this line is what the clients are doing. "broker on"
-                // used to be printed from the setting alone, so a feed that had never connected -
-                // or had dropped and not re-subscribed - claimed to be live while carrying
-                // nothing, which reads exactly like a broker that is working.
-                val meshPlotted = markers.count { it.layer == Layer.MESH }
-                val ms = sky.meshStatus
-                Text(
-                    "broker " + (if (ms.ok == true) "live" else "down") +
-                        " \u00b7 ble " + meshBle + " \u00b7 mqtt " + meshMqtt +
-                        (if (meshCore > 0) " \u00b7 core " + meshCore + " \u00b7 rpt " + meshRpt else "") +
-                        (if (meshNoPos > 0) " \u00b7 " + meshNoPos + " no pos" else "") +
-                        " \u00b7 " + meshPlotted + " plotted",
-                    color = Sky.textDim,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                )
-                // Why a count can be larger than the map: "down" is the feed, "no pos" is a node
-                // that shares no location, and "plotted" is the dishes actually on the map -
-                // including a spot standing for several nodes. Those three numbers were the
-                // ones that had to be guessed at before.
-                if (ms.detail.isNotBlank()) {
-                    Text(
-                        ms.detail,
-                        color = if (ms.ok == true) Sky.textDim else Sky.danger,
-                        fontSize = 9.sp,
-                        maxLines = 2,
-                    )
-                }
-                // The one case the numbers above do not explain on their own: nodes are arriving
-                // and none of them shares a position, so there is nothing a map can pin. Said
-                // here because it is indistinguishable from a broken layer from the outside.
-                if (meshNoPos > 0 && meshPlotted == 0) {
-                    Text(
-                        meshNoPos.toString() + " node(s) heard with no position shared - nothing to pin",
-                        color = Sky.warn,
-                        fontSize = 9.sp,
-                        maxLines = 2,
-                    )
-                }
-                // The address itself. "Broker on" says nothing about what it is on, and the
-                // topic is only half of what had to be typed to get here: a broker one letter
-                // wrong looks exactly like a broker that is working.
-                if (settings.meshMqttEnabled) {
-                    Text(
-                        "mqtt " + settings.meshBroker + "  " + settings.meshTopic,
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (settings.meshCoreEnabled) {
-                    Text(
-                        "core " + settings.meshCoreBroker + "  " + settings.meshCoreTopic,
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (settings.wadaLinkEnabled) {
-                    Text(
-                        "radio " + settings.wadaHost.ifBlank { "(no address)" } + "  port 5000",
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
-                }
-                sky.mesh.take(if (meshOpen) 6 else 2).forEach { n ->
-                    // The role tag is what tells a repeater apart from a handheld in a list
-                    // that has no room for a glyph.
-                    val tag = when (n.role) {
-                        MeshCore.Role.REPEATER -> "RPT "
-                        MeshCore.Role.ROOM -> "ROOM "
-                        MeshCore.Role.CHAT -> "CHAT "
-                        MeshCore.Role.SENSOR -> "SNSR "
-                        MeshCore.Role.UNKNOWN -> ""
-                    }
-                    Text(
-                        tag + (n.name.ifBlank { n.id }).take(16) +
-                            " \u00b7 " + String.format("%.1f dB", n.snr) + " \u00b7 " + n.hops + "hp",
-                        color = if (n.role == MeshCore.Role.REPEATER) Sky.meshCore else Sky.text,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (!meshOpen && sky.mesh.size > 2) {
-                    Text("+${sky.mesh.size - 2} more", color = Sky.textDim, fontSize = 9.sp)
                 }
             }
 

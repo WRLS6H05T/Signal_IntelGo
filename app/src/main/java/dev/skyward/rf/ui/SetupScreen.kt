@@ -816,6 +816,27 @@ fun SetupScreen(c: Container, modifier: Modifier = Modifier, onFixPermissions: (
 
         val devItems: LazyListScope.() -> Unit = {
                     item {
+                        SectionCard(title = "Watch HUD", trailing = if (settings.watchHudEnabled) "on" else "off") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Watch chip on the map", color = Sky.text, fontSize = 13.sp)
+                                    Text(
+                                        "Sends Wi-Fi, BLE and cell counts to the IntelGo-Watch. " +
+                                            "Off hides the watch icon on the map.",
+                                        color = Sky.textDim,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.watchHudEnabled,
+                                    onCheckedChange = { on ->
+                                        c.settingsStore.update { it.copy(watchHudEnabled = on) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    item {
                         SectionCard(title = "Mesh nodes", trailing = if (c.mesh.isRunning()) "live" else "off") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
