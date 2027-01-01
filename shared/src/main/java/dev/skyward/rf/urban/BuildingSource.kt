@@ -42,7 +42,6 @@ import kotlin.math.roundToInt
  * - PDOK BAG pand (Netherlands)
  * - OS OpenMap Local Buildings (Great Britain)
  * - LIST Building Footprints (Tasmania, Australia, with height)
- * - GlobalBuildingAtlas LoD1 (TUM, worldwide heights; small viewer-session queries)
  * - AWS Open Data Terrain Tiles (worldwide ground height, z15 Terrarium PNG)
  * - Open-Meteo elevation (fallback ground height for each building)
  * Microsoft Global ML Building Footprints and Overture Maps are bulk downloads with no
@@ -76,9 +75,6 @@ class BuildingSource(http: OkHttpClient) {
         /** LIST Building Footprints: keyless ArcGIS layer for Tasmania, with a height attribute. */
         const val TAS_ENDPOINT =
             "https://services.thelist.tas.gov.au/arcgis/rest/services/Public/TopographyAndRelief/MapServer/35/query"
-
-        /** GlobalBuildingAtlas LoD1 (Technical University of Munich), viewer session + WFS. */
-        const val GBA_BASE = "https://tubvsig-so2sat-vm1.srv.mwn.de"
 
         /** AWS Open Data Terrain Tiles: keyless Terrarium PNG tiles, zoom 15. */
         const val TERRAIN_TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium"
@@ -338,8 +334,6 @@ class BuildingSource(http: OkHttpClient) {
                 val base = found.values.toList() + fema
                 val extra = ArrayList<Building>()
                 val regionRadius = 1_000
-                // GBA: one small box per scan to respect the viewer server's usage limits.
-                extra.addAll(fetchGba(observer, 400, base + extra))
                 extra.addAll(fetchLinz(observer, regionRadius, base + extra))
                 extra.addAll(fetchIgn(observer, regionRadius, base + extra))
                 extra.addAll(fetchBag(observer, regionRadius, base + extra))
@@ -355,7 +349,6 @@ class BuildingSource(http: OkHttpClient) {
                         val labels = withElev.mapNotNull { b ->
                             when {
                                 b.id.startsWith("fema/") -> "FEMA"
-                                b.id.startsWith("gba/") -> "GBA"
                                 b.id.startsWith("linz/") -> "LINZ"
                                 b.id.startsWith("ign/") -> "IGN"
                                 b.id.startsWith("bag/") -> "BAG"
@@ -871,63 +864,6 @@ class BuildingSource(http: OkHttpClient) {
             nameOf = { p -> p.str("BUILD_NAME").orEmpty() },
             kindOf = { p -> p.str("BUILD_TY").orEmpty() },
         )
-    }
-
-    // ---- GlobalBuildingAtlas LoD1 (TUM) -----------------------------------------------
-
-    @Volatile private var gbaSession: String? = null
-    @Volatile private var gbaSessionExpiresAt = 0L
-
-    /**
-     * GlobalBuildingAtlas LoD1 building footprints with heights. The viewer server asks for a
-     * short viewer session token; one small box per scan keeps the request count low.
-     * Data: (c) Technical University of Munich, CC BY-NC 4.0 / ODbL.
-     */
-    private fun fetchGba(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
-        val dLat = radiusM / 111_320.0
-        val dLon = dLat / max(0.2, kotlin.math.cos(Math.toRadians(observer.lat)))
-        val bbox = String.format(
-            Locale.US, "%.6f,%.6f,%.6f,%.6f,EPSG:4326",
-            observer.lon - dLon, observer.lat - dLat, observer.lon + dLon, observer.lat + dLat,
-        )
-        val body = gbaQuery(bbox, true) ?: return emptyList()
-        return parseProvider(
-            body, observer, radiusM, "gba", "GBA", existing, "height", "GBA height",
-            idOf = { p, _, i -> p.str("id") ?: p.str("ogc_fid") ?: i.toString() },
-            nameOf = { "" },
-            kindOf = { "building" },
-        )
-    }
-
-    private fun gbaQuery(bbox: String, retry: Boolean): String? {
-        val now = System.currentTimeMillis()
-        if (gbaSession == null || now >= gbaSessionExpiresAt - 30_000L) {
-            val sBody = fetchGet("$GBA_BASE/viewer-session".toHttpUrl(), 15) ?: return null
-            val root = runCatching { json.parseToJsonElement(sBody).jsonObject }.getOrNull() ?: return null
-            val token = root.str("viewerSession") ?: return null
-            val expires = root.num("expiresInSeconds") ?: 600.0
-            gbaSession = token
-            gbaSessionExpiresAt = System.currentTimeMillis() + (expires * 1000.0).toLong()
-        }
-        val url = "$GBA_BASE/geoserver/ows".toHttpUrl().newBuilder()
-            .addQueryParameter("service", "WFS")
-            .addQueryParameter("version", "2.0.0")
-            .addQueryParameter("request", "GetFeature")
-            .addQueryParameter("typeNames", "global3D:lod1_global")
-            .addQueryParameter("outputFormat", "application/json")
-            .addQueryParameter("srsName", "EPSG:4326")
-            .addQueryParameter("bbox", bbox)
-            .addQueryParameter("viewerSession", gbaSession)
-            .build()
-        val body = fetchGet(url, 30)
-        if (body == null || body.trimStart().startsWith("{\"error\"")) {
-            if (retry) {
-                gbaSession = null
-                return gbaQuery(bbox, false)
-            }
-            return null
-        }
-        return body
     }
 
     /** Parses FEMA USA Structures GeoJSON into buildings, skipping ones near [existing]. */
