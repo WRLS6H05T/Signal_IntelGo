@@ -120,7 +120,11 @@ fun AppRoot(c: Container) {
                     if (request.tab == Watcher.Tab.LOG) {
                         scope.launch(Dispatchers.IO) { c.wardrive.refreshSessions() }
                     }
-                    tab = request.tab.index
+                    tab = when (request.tab) {
+                        Watcher.Tab.SETUP -> 5
+                        Watcher.Tab.SDR -> 3
+                        else -> request.tab.index
+                    }
                     barOpen = false
                 }
                 Watcher.Nav.OpenMenu -> barOpen = true
@@ -135,9 +139,9 @@ fun AppRoot(c: Container) {
         Triple("Map", Icons.Filled.Place, 0),
         Triple("Drive", Icons.Filled.PlayArrow, 1),
         Triple("Log", Icons.Filled.List, 2),
-        Triple("Setup", Icons.Filled.Settings, 3),
-        Triple("SDR", Icons.Filled.SettingsInputAntenna, 4),
-        Triple("3D", Icons.Filled.Apartment, 5),
+        Triple("SDR", Icons.Filled.SettingsInputAntenna, 3),
+        Triple("3D", Icons.Filled.Apartment, 4),
+        Triple("Setup", Icons.Filled.Settings, 5),
     )
     val current = tabs[tab.coerceIn(0, tabs.lastIndex)]
 
@@ -152,14 +156,14 @@ fun AppRoot(c: Container) {
                     c, Modifier.fillMaxSize(),
                     onOpenDrive = { tab = 1 },
                     onFixPermissions = request,
-                    onOpenUrban = { spot -> urbanSpot = spot; tab = 5 },
+                    onOpenUrban = { spot -> urbanSpot = spot; tab = 4 },
                     camera = mapCamera,
                 )
                 1 -> ScanScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
                 2 -> LogScreen(c, Modifier.fillMaxSize(), onShowOnMap = { tab = 0 })
-                3 -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
-                4 -> SdrScreen(c, Modifier.fillMaxSize())
-                else -> UrbanScreen(c, Modifier.fillMaxSize(), initialSpot = urbanSpot)
+                3 -> SdrScreen(c, Modifier.fillMaxSize())
+                4 -> UrbanScreen(c, Modifier.fillMaxSize(), initialSpot = urbanSpot)
+                else -> SetupScreen(c, Modifier.fillMaxSize(), onFixPermissions = request)
             }
 
             // The Watcher's status box is not here: it lives under the clock in the map's

@@ -11,7 +11,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
-import dev.skyward.rf.urban.LocalFrame
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
@@ -38,11 +37,6 @@ internal fun HoloCanvas3D(
     panN: Float,
     modifier: Modifier,
     fresnelColor: Color? = null,
-    tiles: List<TileRef> = emptyList(),
-    tileStore: TileStore? = null,
-    tilePalette: String = MapPalettes.NIGHT,
-    tileFrame: LocalFrame? = null,
-    tileVersion: Int = 0,
 ) {
     Canvas(modifier) {
       try {
@@ -111,51 +105,6 @@ internal fun HoloCanvas3D(
             }
             path.close()
             drawPath(path, col)
-        }
-
-        // Downloaded OpenStreetMap tiles on the ground, warped under the 3D buildings.
-        if (tileVersion >= 0 && tileStore != null && tileFrame != null && tiles.isNotEmpty()) {
-            val tilePaint = android.graphics.Paint().apply {
-                isFilterBitmap = true
-                alpha = 225
-            }
-            for (t in tiles) {
-                val bmp = tileStore.cachedBitmap(t.z, t.x, t.y, tilePalette) ?: continue
-                val n = 1 shl t.z
-                val wLon = t.x.toDouble() / n * 360.0 - 180.0
-                val eLon = (t.x + 1).toDouble() / n * 360.0 - 180.0
-                val nLat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * t.y / n))))
-                val sLat = Math.toDegrees(
-                    Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * (t.y + 1) / n))),
-                )
-                val mesh = 4
-                val verts = FloatArray((mesh + 1) * (mesh + 1) * 2)
-                var vi = 0
-                var ok = true
-                var iy = 0
-                while (iy <= mesh && ok) {
-                    var ix = 0
-                    while (ix <= mesh && ok) {
-                        val lon = wLon + (eLon - wLon) * ix / mesh
-                        val lat = nLat + (sLat - nLat) * iy / mesh
-                        val lp = tileFrame.toLocal(lat, lon)
-                        val p = project(Vec3(lp.x, lp.y, 0.02f))
-                        if (p == null) {
-                            ok = false
-                        } else {
-                            verts[vi++] = p.x
-                            verts[vi++] = p.y
-                        }
-                        ix++
-                    }
-                    iy++
-                }
-                if (ok) {
-                    drawContext.canvas.nativeCanvas.drawBitmapMesh(
-                        bmp, mesh, mesh, verts, 0, null, 0, tilePaint,
-                    )
-                }
-            }
         }
 
         // Named streets from OpenStreetMap: blue-grey lines on the ground, each with its name.

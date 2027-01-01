@@ -72,9 +72,6 @@ import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -245,29 +242,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         )
     }
 
-    // Map tiles for the 3D ground plane, around the selected building.
-    val tileFrame = remember(selected?.id) {
-        selected?.let { LocalFrame(it.centre.lat, it.centre.lon) }
-    }
-    val tileRefs = remember(selected?.id, state.buildings, state.streets, focusExtent) {
-        if (tileFrame == null) emptyList() else tileRefsFor(tileFrame, focusExtent)
-    }
-    var tileVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(page, selected?.id, tileRefs, settings.offlineMode, settings.tileSource) {
-        if (page != 0 || tileRefs.isEmpty() || settings.offlineMode) return@LaunchedEffect
-        val any = coroutineScope {
-            tileRefs.map { t ->
-                async {
-                    c.tileStore.load(
-                        settings.tileSource, t.z, t.x, t.y,
-                        MapPalettes.NIGHT, allowDownload = true,
-                    )
-                }
-            }.awaitAll().any { it }
-        }
-        if (any) tileVersion++
-    }
-
     Box(modifier.fillMaxSize().background(Sky.bg)) {
     if (page == 0 && scene != null) {
         // Full-screen 3D viewer: the canvas covers the whole screen, controls float over it.
@@ -367,11 +341,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     panE, panN,
                     Modifier.fillMaxSize(),
                     fresnelColor = fresnelColor,
-                    tiles = tileRefs,
-                    tileStore = c.tileStore,
-                    tilePalette = MapPalettes.NIGHT,
-                    tileFrame = tileFrame,
-                    tileVersion = tileVersion,
                 )
             }
             // Top overlay: title, pages, scan and map spot.
@@ -396,6 +365,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     state.status,
                     color = if (state.loading) Sky.cyan else Sky.text,
                     fontSize = 10.sp,
+                    maxLines = 1,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     UrbanChip("3D", true, enabled = true) { }
@@ -410,15 +380,12 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 if (customSpot != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            String.format(
-                                java.util.Locale.US,
-                                "MAP SPOT %.5f, %.5f", customSpot!!.lat, customSpot!!.lon,
-                            ),
+                            "MAP SPOT",
                             color = Sky.textDim,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         UrbanChip("USE GPS", false, enabled = observer != null) {
                             customSpot = null
                             val o = observer
@@ -428,81 +395,79 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         }
                     }
                 }
-                if (state.buildings.isNotEmpty()) {
-                    Text(
-                        "${state.buildings.size} buildings · ${state.streets.size} named streets · OpenStreetMap + FEMA",
-                        color = Sky.textDim,
-                        fontSize = 9.sp,
-                    )
-                }
             }
-            // Bottom overlay: selected building and the building picker.
-            Column(
+            // Compact selected-building line at the bottom left.
+            if (selected != null) {
+                val selModel = active.buildings.firstOrNull { it.selected }?.indoor
+                val indoorLine = when {
+                    indoorState.loading -> indoorState.status
+                    indoorState.buildingId == selected.id && indoorState.status.isNotEmpty() ->
+                        indoorState.status
+                    selModel != null && (!selModel.isEmpty || selModel.parking.isNotEmpty()) ->
+                        "${selModel.rooms.size} rooms · ${selModel.stairs.size} stairs · " +
+                            "${selModel.doors.size} doors · ${selModel.doors.count { it.exit }} exits"
+                    else -> "No mapped indoor data"
+                }
+                Text(
+                    (selected.name.ifBlank { selected.id }) + " · " + indoorLine,
+                    color = Sky.text,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = 10.dp, end = 150.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Sky.surface.copy(alpha = 0.86f))
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                )
+            }
+            // BUILDINGS button, right beside the slide-out tab.
+            Box(
                 Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 64.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 64.dp, bottom = 10.dp)
+                    .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Sky.surface.copy(alpha = 0.88f))
+                    .background(Sky.surface.copy(alpha = 0.95f))
                     .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .clickable { pickerOpen = !pickerOpen }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "Tap a building to select it · one finger orbits · pinch zooms · two-finger drag moves",
-                    color = Sky.textDim,
+                    if (pickerOpen) "HIDE" else "BUILDINGS",
+                    style = SkywardThemeLabel(),
+                    color = Sky.cyan,
                     fontSize = 9.sp,
                 )
-                if (selected != null) {
-                    val selModel = active.buildings.firstOrNull { it.selected }?.indoor
-                    val indoorLine = when {
-                        indoorState.loading -> indoorState.status
-                        indoorState.buildingId == selected.id && indoorState.status.isNotEmpty() ->
-                            indoorState.status
-                        selModel != null && (!selModel.isEmpty || selModel.parking.isNotEmpty()) ->
-                            "${selModel.rooms.size} rooms · ${selModel.stairs.size} stairs · " +
-                                "${selModel.doors.size} doors and entrances · " +
-                                "${selModel.doors.count { it.exit }} exits · " +
-                                "${selModel.parking.size} parking lots from OpenStreetMap"
-                        else -> "Reading indoor map from OpenStreetMap..."
-                    }
-                    Text(
-                        (selected.name.ifBlank { selected.id }) + " · " + indoorLine,
-                        color = Sky.text,
-                        fontSize = 10.sp,
-                        maxLines = 2,
+            }
+            if (pickerOpen && selected != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 62.dp)
+                        .heightIn(max = 200.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Sky.surface.copy(alpha = 0.94f))
+                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp),
+                ) {
+                    BuildingPicker(
+                        buildings = state.buildings,
+                        selectedId = selected.id,
+                        onPick = {
+                            selectedId = it
+                            yaw = 205f
+                            pitch = 26f
+                            zoom = 1f
+                            panE = 0f
+                            panN = 0f
+                            pickerOpen = false
+                        },
+                        compact = true,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UrbanChip(if (pickerOpen) "HIDE BUILDINGS" else "BUILDINGS", false, enabled = true) {
-                            pickerOpen = !pickerOpen
-                        }
-                        if (csiTop != null) {
-                            Text("Fresnel zone shown for CSI ${csiTop.bssid}", color = Sky.textDim, fontSize = 8.sp)
-                        }
-                    }
-                    if (pickerOpen) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 170.dp)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            BuildingPicker(
-                                buildings = state.buildings,
-                                selectedId = selected.id,
-                                onPick = {
-                                    selectedId = it
-                                    yaw = 205f
-                                    pitch = 26f
-                                    zoom = 1f
-                                    panE = 0f
-                                    panN = 0f
-                                    pickerOpen = false
-                                },
-                                compact = true,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -962,33 +927,6 @@ private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {
 }
 
 // ---- Tap picking -------------------------------------------------------------------
-
-/** Tiles covering the ground around the selected building, for the 3D basemap. */
-private fun tileRefsFor(frame: LocalFrame, extent: Float): List<TileRef> {
-    val radius = max(extent * 4f, 170f).coerceAtMost(420f)
-    val z = when {
-        radius <= 130f -> 18
-        radius <= 320f -> 17
-        else -> 16
-    }
-    val n = 1 shl z
-    val sw = frame.toLatLon(Vec2(-radius, -radius))
-    val ne = frame.toLatLon(Vec2(radius, radius))
-    val x0 = floor(Geo.lonToNorm(sw.lon) * n).toInt()
-    val x1 = floor(Geo.lonToNorm(ne.lon) * n).toInt()
-    val y0 = floor(Geo.latToNorm(ne.lat) * n).toInt()
-    val y1 = floor(Geo.latToNorm(sw.lat) * n).toInt()
-    val out = ArrayList<TileRef>()
-    for (ty in y0..y1) {
-        if (ty < 0 || ty >= n) continue
-        for (tx in x0..x1) {
-            out.add(TileRef(z, ((tx % n) + n) % n, ty))
-            if (out.size >= 49) break
-        }
-        if (out.size >= 49) break
-    }
-    return out
-}
 
 internal data class PickView(
     val scene: Scene3D,
