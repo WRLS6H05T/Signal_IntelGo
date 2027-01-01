@@ -81,12 +81,13 @@ import kotlin.math.sin
  * 3D Urban Scanner: OpenStreetMap buildings around the phone, extruded to 3D.
  *
  * The screen has three pages:
- * - 3D: real building view: blue wireframe shell in blue, and rooms, stairs and doors
- *   only when OpenStreetMap has a public indoor map for the building. One finger orbits,
- *   pinch zooms, two-finger drag moves.
+ * - 3D: real building view: blue wireframe shell, and rooms, stairs and doors only when
+ *   OpenStreetMap has a public indoor map for the building. One finger orbits, pinch zooms,
+ *   two-finger drag moves.
  * - PLAN: a procedural interior for the selected building: corridor, rooms, doors, exits,
- *   with optional RF heat map and evacuation routes. Exports to OBJ, GeoJSON and DXF.
- * - SIM: line of sight, 2.4 GHz link prediction and evacuation readout.
+ *   with optional RF heat map and evacuation routes. One finger drags, pinch zooms.
+ *   Exports to OBJ, GeoJSON and DXF.
+ * - CSI MAP: building map around you with CSI links.
  *
  * The data is keyless: Overpass for footprints and tags, Open-Meteo for ground height.
  */
@@ -106,6 +107,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     var zoom by remember { mutableStateOf(1f) }
     var panE by remember { mutableStateOf(0f) }
     var panN by remember { mutableStateOf(0f) }
+    var planPanX by remember { mutableStateOf(0f) }
+    var planPanY by remember { mutableStateOf(0f) }
+    var planZoom by remember { mutableStateOf(1f) }
 
     // Runs on the app scope, keyed only on having a fix, so GPS updates do not cancel a
     // request that is still downloading. It retries while no scan has succeeded yet, and
@@ -166,16 +170,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
         if (o == null || selected == null) null
         else UrbanSim.losToBuilding(o, refElev, selected, state.buildings)
     }
-    val rfObserver = remember(plan, observer, selected?.id) {
-        val o = observer
-        if (o == null || selected == null || plan == null) null
-        else {
-            val f = LocalFrame(selected.centre.lat, selected.centre.lon)
-            val target = plan.rooms.firstOrNull()?.centroid ?: plan.bounds.centre
-            UrbanSim.rfFromObserver(plan, f.toLocal(o.lat, o.lon), target)
-        }
-    }
-
     // 3D scene: frame at the selected building's centre, observer at its true offset.
     val scene = remember(selected?.id, state.buildings, observer, refElev, indoorState.map) {
         val sel = selected
@@ -319,7 +313,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             UrbanChip("3D", page == 0, enabled = state.buildings.isNotEmpty()) { page = 0 }
             UrbanChip("PLAN", page == 1, enabled = state.buildings.isNotEmpty()) { page = 1 }
-            UrbanChip("SIM", page == 2, enabled = state.buildings.isNotEmpty()) { page = 2 }
             UrbanChip("CSI MAP", page == 3, enabled = true) { page = 3 }
         }
 
@@ -474,6 +467,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             UrbanChip("RF MAP", overlay == 1, enabled = true) { overlay = 1 }
                             UrbanChip("EVAC", overlay == 2, enabled = true) { overlay = 2 }
                             UrbanChip("CSI", overlay == 3, enabled = true) { overlay = 3 }
+                            UrbanChip("FIT", false, enabled = true) {
+                                planPanX = 0f
+                                planPanY = 0f
+                                planZoom = 1f
+                            }
                         }
                         Box(
                             Modifier
@@ -481,7 +479,46 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                 .height(360.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color(0xFF050A11))
-                                .border(1.dp, Sky.outline, RoundedCornerShape(14.dp)),
+                                .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
+                                .pointerInput(selected?.id) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var hadTwo = false
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) break
+                                            if (pressed.size == 1) {
+                                                val ch = pressed[0]
+                                                val dx = ch.position.x - ch.previousPosition.x
+                                                val dy = ch.position.y - ch.previousPosition.y
+                                                ch.consume()
+                                                planPanX += dx
+                                                planPanY += dy
+                                                hadTwo = false
+                                            } else {
+                                                val a = pressed[0]
+                                                val b = pressed[1]
+                                                val curD = (a.position - b.position).getDistance()
+                                                val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                                if (!hadTwo) {
+                                                    hadTwo = true
+                                                } else {
+                                                    if (prevD > 1f && curD > 1f) {
+                                                        planZoom = (planZoom * (curD / prevD))
+                                                            .coerceIn(0.3f, 12f)
+                                                    }
+                                                    val pan = (a.position + b.position) / 2f -
+                                                        (a.previousPosition + b.previousPosition) / 2f
+                                                    planPanX += pan.x
+                                                    planPanY += pan.y
+                                                }
+                                                a.consume()
+                                                b.consume()
+                                            }
+                                        } while (true)
+                                    }
+                                },
                         ) {
                             FloorPlanCanvas(
                                 p, overlay, evac, rfGrid, Modifier.fillMaxWidth().height(360.dp),
@@ -490,8 +527,16 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                 csiHeat = csiHeat,
                                 csiMotion = csiTop?.motion == true,
                                 csiActive = csiTop != null,
+                                planPanX = planPanX,
+                                planPanY = planPanY,
+                                planZoom = planZoom,
                             )
                         }
+                        Text(
+                            "One finger drags the plan · pinch zooms · FIT shows the whole plan again.",
+                            color = Sky.textDim,
+                            fontSize = 9.sp,
+                        )
                         Text(
                             when (overlay) {
                                 1 -> "RF heat map at 2.4 GHz, 20 dBm TX inside the building. " +
@@ -550,85 +595,18 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                         BuildingPicker(
                             buildings = state.buildings,
                             selectedId = selected?.id,
-                            onPick = { selectedId = it },
+                            onPick = {
+                                selectedId = it
+                                planPanX = 0f
+                                planPanY = 0f
+                                planZoom = 1f
+                            },
                             compact = true,
                         )
                     }
                 }
 
-                else -> {
-                    val sel = selected
-                    if (sel != null && plan != null) {
-                        SimCard(
-                            "LINE OF SIGHT",
-                            if (observer == null) "Waiting for a GPS fix to place the observer."
-                            else if (los == null) "—"
-                            else if (los.clear) "CLEAR to the nearest roof edge at 1.7 m eye height."
-                            else "BLOCKED at ${((los.atFraction ?: 0f) * 100f).roundToInt()}% of the ray " +
-                                "by ${los.blockerId?.let { id -> state.buildings.firstOrNull { it.id == id }?.let { b -> b.name.ifBlank { id } } ?: id } ?: "a building"}.",
-                        )
-                        SimCard(
-                            "RF LINK (2.4 GHz)",
-                            if (rfObserver == null) "Waiting for a GPS fix."
-                            else "Observer to building: ${fmt(rfObserver.distanceM)} m, " +
-                                "${rfObserver.walls} wall(s) crossed, free space ${fmt1(rfObserver.freeSpaceDb)} dB, " +
-                                "wall loss ${fmt1(rfObserver.wallLossDb)} dB, predicted " +
-                                "${rfObserver.rssiDbm.roundToInt()} dBm at 20 dBm TX.",
-                        )
-                        val e = evac
-                        SimCard(
-                            "EVACUATION",
-                            if (e == null) "—"
-                            else "${e.occupants} people in ${plan.rooms.size} rooms, " +
-                                "${plan.doors.size} doors, ${plan.exits.size} exits. " +
-                                "Clearance ${e.totalTimeS} s, peak queue ${e.peakQueue}, " +
-                                (if (e.unreachableRooms > 0) "${e.unreachableRooms} room(s) unreachable." else "all rooms reachable."),
-                        )
-                        val csiInfo = scene
-                        SimCard(
-                            "CSI · 2.4 GHz CHANNEL STATE",
-                            if (csiLinks.isEmpty()) {
-                                "No CSI frames yet. Plug in a SignalSensor board with CSI enabled: " +
-                                    "it streams CSI <bssid> <ch> <rssi> <variance> <doppler_hz> " +
-                                    "<subcarrier_b64> on the console. CSI MAP draws links around you; " +
-                                    "Plan -> CSI maps a link onto the rooms."
-                            } else {
-                                buildString {
-                                    val top = csiLinks.first()
-                                    append("${csiLinks.size} link(s). Top: ${top.bssid} CH ${top.channel} ")
-                                    append("${top.rssi} dBm, variance ${fmt(top.variance)}, ")
-                                    append("Doppler ${fmt(top.dopplerHz)} Hz, ")
-                                    append(if (top.motion) "MOTION detected" else "quiet")
-                                    append(". Presence ${(top.presence * 100f).roundToInt()}%.")
-                                    val tof = top.tofMeters
-                                    if (tof != null) {
-                                        append(" ToF path ${fmt(tof)} m.")
-                                    }
-                                    val aoa = top.aoaDeg
-                                    if (aoa != null) {
-                                        append(" AoA ${fmt(aoa)} deg.")
-                                    } else {
-                                        append(" AoA needs 2+ antennas or two boards.")
-                                    }
-                                    if (csiInfo != null) {
-                                        append(" Fresnel midpoint ${fmt(csiInfo.fresnelMidM)} m, ")
-                                        append("${(csiInfo.fresnelBlocked * 100f).roundToInt()}% of wall ")
-                                        append("crossings cut the zone.")
-                                    }
-                                    append(" CSI MAP draws links around you; PLAN -> CSI tints the rooms on the TX-RX line.")
-                                }
-                            },
-                        )
-                        SimCard(
-                            "PLAN GRAPH",
-                            "${plan.nodes.size} nodes, ${plan.edges.size} edges. " +
-                                "Corridor ${fmt(plan.corridorWidth)} m wide, " +
-                                "rooms ${plan.rooms.size}. " +
-                                "Exterior walls ${FloorPlanBuilder.exteriorLoss(plan.kind).roundToInt()} dB at 2.4 GHz.",
-                        )
-                        BuildingInfoCard(sel, null)
-                    }
-                }
+                else -> Unit
             }
         }
         Spacer(Modifier.height(70.dp))
@@ -841,15 +819,28 @@ private fun FloorPlanCanvas(
     csiHeat: Float = 0f,
     csiMotion: Boolean = false,
     csiActive: Boolean = false,
+    planPanX: Float = 0f,
+    planPanY: Float = 0f,
+    planZoom: Float = 1f,
 ) {
     Canvas(modifier) {
         val b = plan.bounds
         val pad = 16f
-        val scale = min((size.width - pad * 2) / b.width, (size.height - pad * 2) / b.height)
-        val ox = (size.width - b.width * scale) / 2f - b.minX * scale
-        val oy = (size.height + b.height * scale) / 2f + b.maxY * scale
+        val baseScale = min((size.width - pad * 2) / b.width, (size.height - pad * 2) / b.height)
+        val ox = (size.width - b.width * baseScale) / 2f - b.minX * baseScale
+        val oy = (size.height - b.height * baseScale) / 2f + b.maxY * baseScale
+        val scale = baseScale * planZoom
+        val cx = size.width / 2f
+        val cy = size.height / 2f
 
-        fun pt(p: Vec2): Offset = Offset(ox + p.x * scale, oy - p.y * scale)
+        fun pt(p: Vec2): Offset {
+            val bx = ox + p.x * baseScale
+            val by = oy - p.y * baseScale
+            return Offset(
+                cx + planPanX + (bx - cx) * planZoom,
+                cy + planPanY + (by - cy) * planZoom,
+            )
+        }
         fun polyPath(poly: List<Vec2>): Path {
             val path = Path()
             if (poly.isEmpty()) return path
