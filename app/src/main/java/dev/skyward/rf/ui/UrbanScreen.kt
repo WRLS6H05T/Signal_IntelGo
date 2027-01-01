@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.skyward.rf.Container
+import dev.skyward.rf.csi.CsiEnvironment
 import dev.skyward.rf.csi.CsiTracker
 import dev.skyward.rf.core.Geo
 import dev.skyward.rf.core.LatLon
@@ -71,6 +72,8 @@ import dev.skyward.rf.urban.normalize
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -96,7 +99,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
 
     var selectedId by remember { mutableStateOf<String?>(null) }
-    var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM
+    var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
     var overlay by remember { mutableStateOf(0) } // 0 WALLS, 1 RF, 2 EVAC
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
@@ -129,6 +132,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     val csiLinks by c.csi.links.collectAsState()
     val csiTop = csiLinks.firstOrNull()
     val csiHeat = if (csiTop != null) UrbanSim.csiHeat(csiTop.variance) else 0f
+    val csiEchoes = remember(csiLinks) { CsiEnvironment.echoes(csiLinks) }
     val los = remember(selected?.id, state.buildings, observer) {
         val o = observer
         if (o == null || selected == null) null
@@ -268,21 +272,30 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
             }
         }
 
-        if (state.buildings.isEmpty()) {
+        // ---- Page selector --------------------------------------------------------
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            UrbanChip("3D", page == 0, enabled = state.buildings.isNotEmpty()) { page = 0 }
+            UrbanChip("PLAN", page == 1, enabled = state.buildings.isNotEmpty()) { page = 1 }
+            UrbanChip("SIM", page == 2, enabled = state.buildings.isNotEmpty()) { page = 2 }
+            UrbanChip("CSI MAP", page == 3, enabled = true) { page = 3 }
+        }
+
+        if (page != 3 && state.buildings.isEmpty()) {
             UrbanHint(
                 "The scanner reads building footprints and tags (levels, height, roof shape, type) " +
                     "from OpenStreetMap through the Overpass API, with no key. Missing heights are " +
                     "estimated as levels x 3.2 m, or two levels when the map has neither tag. " +
                     "Ground height comes from Open-Meteo. Tap SCAN HERE to load the nearest buildings.",
             )
+        } else if (page == 3) {
+            CsiEnvironmentPage(
+                origin = observer ?: state.centre,
+                buildings = state.buildings,
+                echoes = csiEchoes,
+                selectedId = selected?.id,
+                modifier = Modifier.fillMaxWidth(),
+            )
         } else {
-            // ---- Page selector ----------------------------------------------------
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                UrbanChip("3D", page == 0, enabled = true) { page = 0 }
-                UrbanChip("PLAN", page == 1, enabled = true) { page = 1 }
-                UrbanChip("SIM", page == 2, enabled = true) { page = 2 }
-            }
-
             when (page) {
                 0 -> {
                     val active = scene
@@ -478,7 +491,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             if (csiLinks.isEmpty()) {
                                 "No CSI frames yet. Plug in a SignalSensor board with CSI enabled: " +
                                     "it streams CSI <bssid> <ch> <rssi> <variance> <doppler_hz> " +
-                                    "<subcarrier_b64> on the console. Plan -> CSI maps a link onto the rooms."
+                                    "<subcarrier_b64> on the console. CSI MAP draws links around you; " +
+                                    "Plan -> CSI maps a link onto the rooms."
                             } else {
                                 buildString {
                                     val top = csiLinks.first()
@@ -502,7 +516,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                         append("${(csiInfo.fresnelBlocked * 100f).roundToInt()}% of wall ")
                                         append("crossings cut the zone.")
                                     }
-                                    append(" PLAN -> CSI tints the rooms on the TX-RX line.")
+                                    append(" CSI MAP draws links around you; PLAN -> CSI tints the rooms on the TX-RX line.")
                                 }
                             },
                         )
@@ -703,6 +717,154 @@ private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {
     if (len2 < 1e-9f) return a
     val t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).coerceIn(0f, 1f)
     return a + ab * t
+}
+
+// ---- CSI environment map ----------------------------------------------------------
+
+@Composable
+private fun CsiEnvironmentPage(
+    origin: LatLon?,
+    buildings: List<Building>,
+    echoes: List<CsiEnvironment.Echo>,
+    selectedId: String?,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(360.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF050A11))
+                .border(1.dp, Sky.outline, RoundedCornerShape(14.dp)),
+        ) {
+            CsiEnvironmentCanvas(origin, buildings, echoes, selectedId, Modifier.fillMaxWidth().height(360.dp))
+        }
+        Text(
+            if (origin == null) {
+                "Waiting for a GPS fix. The CSI map is centred on your position."
+            } else {
+                "Building area around you, up = north. Blue shapes are loaded OSM buildings; " +
+                    "the selected building has a white edge. Rings are CSI links with range only. " +
+                    "Dots with rays use angle of arrival (needs 2+ antennas). Colour rises with " +
+                    "CSI variance; amber ring marks motion. RSSI ranges are estimates."
+            },
+            color = Sky.textDim,
+            fontSize = 9.sp,
+            lineHeight = 13.sp,
+        )
+        if (echoes.isEmpty()) {
+            UrbanHint(
+                "No CSI frames yet. Connect a SignalSensor board with CSI on. The map will then " +
+                    "show each link around the building: range from time of flight or RSSI, and " +
+                    "a bearing when two or more antenna feeds are present.",
+            )
+        } else {
+            for (e in echoes.take(8)) {
+                Text(
+                    "${e.bssid} · CH ${e.channel} · " +
+                        (if (e.fromTof) "ToF" else "RSSI est.") + " ${fmt(e.rangeM)} m · " +
+                        (e.bearingDeg?.let { "AoA ${fmt(it)}°" } ?: "no AoA (range only)") +
+                        " · ${if (e.motion) "MOTION" else "quiet"}",
+                    color = if (e.motion) Sky.warn else Sky.text,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (echoes.size > 8) {
+                Text(
+                    "Showing 8 of ${echoes.size} CSI links",
+                    color = Sky.textDim,
+                    fontSize = 8.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CsiEnvironmentCanvas(
+    origin: LatLon?,
+    buildings: List<Building>,
+    echoes: List<CsiEnvironment.Echo>,
+    selectedId: String?,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        drawRect(Color(0xFF07111B), Offset.Zero, size = size)
+        val centre = Offset(size.width / 2f, size.height / 2f)
+        val mapR = minOf(size.width, size.height) / 2f - 18f
+        for (i in 1..4) {
+            drawCircle(Sky.cyan.copy(alpha = 0.10f), mapR * i / 4f, centre, style = Stroke(width = 1f))
+        }
+        drawLine(
+            Sky.cyan.copy(alpha = 0.08f),
+            Offset(centre.x - mapR, centre.y), Offset(centre.x + mapR, centre.y), strokeWidth = 1f,
+        )
+        drawLine(
+            Sky.cyan.copy(alpha = 0.08f),
+            Offset(centre.x, centre.y - mapR), Offset(centre.x, centre.y + mapR), strokeWidth = 1f,
+        )
+        if (origin == null) return@Canvas
+
+        val frame = LocalFrame(origin.lat, origin.lon)
+        val local = buildings.map { b -> b to b.footprint.map { frame.toLocal(it) } }
+        var extent = 15f
+        for ((_, poly) in local) {
+            for (p in poly) extent = maxOf(extent, abs(p.x) * 1.15f, abs(p.y) * 1.15f)
+        }
+        for (e in echoes) extent = maxOf(extent, e.rangeM * 1.15f)
+        val half = extent.coerceIn(20f, 160f)
+        val scale = mapR / half
+
+        fun pt(p: Vec2): Offset = Offset(centre.x + p.x * scale, centre.y - p.y * scale)
+
+        for ((b, poly) in local) {
+            if (poly.size < 3) continue
+            val path = Path()
+            val first = pt(poly[0])
+            path.moveTo(first.x, first.y)
+            for (i in 1 until poly.size) {
+                val q = pt(poly[i])
+                path.lineTo(q.x, q.y)
+            }
+            path.close()
+            drawPath(path, kindColor(b.kind).copy(alpha = 0.34f))
+            drawPath(
+                path,
+                if (b.id == selectedId) Sky.text.copy(alpha = 0.95f) else kindColor(b.kind).copy(alpha = 0.85f),
+                style = Stroke(width = if (b.id == selectedId) 2.2f else 1.2f),
+            )
+        }
+
+        for (e in echoes) {
+            val col = heatColor(UrbanSim.csiHeat(e.variance))
+            val alpha = if (e.motion) 0.95f else 0.65f
+            val r = e.rangeM.coerceIn(0.5f, half)
+            val bearing = e.bearingDeg
+            if (bearing != null && bearing.isFinite()) {
+                val rad = Math.toRadians(bearing.toDouble())
+                val end = pt(Vec2(sin(rad).toFloat() * r, cos(rad).toFloat() * r))
+                drawLine(col.copy(alpha = 0.55f), centre, end, strokeWidth = 1.6f)
+                drawCircle(col.copy(alpha = 0.22f), 9f, end)
+                drawCircle(col.copy(alpha = alpha), 4.5f, end)
+                if (e.motion) {
+                    drawCircle(Sky.warn.copy(alpha = 0.85f), 12f, end, style = Stroke(width = 2f))
+                }
+            } else {
+                val ringR = r * scale
+                drawCircle(col.copy(alpha = alpha * 0.75f), ringR, centre, style = Stroke(width = 1.6f))
+                if (e.motion) {
+                    drawCircle(Sky.warn.copy(alpha = 0.65f), ringR + 4f, centre, style = Stroke(width = 1.4f))
+                }
+            }
+        }
+
+        drawCircle(Sky.cyan.copy(alpha = 0.22f), 10f, centre)
+        drawCircle(Sky.cyan, 10f, centre, style = Stroke(width = 2f))
+        drawCircle(Sky.text, 3f, centre)
+    }
 }
 
 // ---- Floor plan -------------------------------------------------------------------

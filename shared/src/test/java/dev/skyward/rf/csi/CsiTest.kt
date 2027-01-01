@@ -201,6 +201,33 @@ class CsiTest {
         assertTrue(tracker.links.value.isEmpty())
     }
 
+    // ---- environment map ---------------------------------------------------------------
+
+    @Test
+    fun `CSI environment keeps ToF range and angle and estimates a range without ToF`() {
+        val links = listOf(
+            CsiTracker.Link(
+                "AA:BB:CC:DD:EE:01", 6, -55, 12f, 1f, false, 0.4f,
+                tofMeters = 18f, aoaDeg = 30f, frames = 6, lastSeenMs = 1000L,
+            ),
+            CsiTracker.Link(
+                "AA:BB:CC:DD:EE:02", 11, -60, 4f, 0f, false, 0.1f,
+                tofMeters = null, aoaDeg = null, frames = 3, lastSeenMs = 1000L,
+            ),
+        )
+        val echoes = CsiEnvironment.echoes(links)
+        assertEquals(2, echoes.size)
+        assertEquals(18f, echoes[0].rangeM, 0.01f)
+        assertTrue(echoes[0].fromTof)
+        assertEquals(30f, echoes[0].bearingDeg!!, 0.01f)
+        assertEquals("AA:BB:CC:DD:EE:02", echoes[1].bssid)
+        assertFalse(echoes[1].fromTof)
+        assertNull(echoes[1].bearingDeg)
+        assertEquals(CsiEnvironment.estimateRangeM(-60), echoes[1].rangeM, 0.01f)
+        assertTrue(CsiEnvironment.estimateRangeM(-50) < CsiEnvironment.estimateRangeM(-70))
+        assertEquals(CsiEnvironment.MAX_RANGE_M, CsiEnvironment.estimateRangeM(-120), 0.01f)
+    }
+
     // ---- urban mapping: Fresnel, multipath and rooms ----------------------------------
 
     private fun officePlan() = FloorPlanBuilder.build(

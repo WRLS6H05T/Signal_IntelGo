@@ -547,7 +547,14 @@ accurate AP or BLE rows, and folds them into `CsiTracker`:
 - **Angle of arrival**: ESPRIT on a uniform linear array (needs two or more antenna feeds).
 
 On the **3D** tab a CSI link draws the first Fresnel ellipsoid between the observer and the
-selected roof edge. On **PLAN -> CSI**, rooms on the TX-RX line tint blue to amber to red as
+selected roof edge. **CSI MAP** draws a local map around the phone, for mapping a building and
+its surroundings: loaded OSM footprints with the selected building outlined, a range ring for
+each CSI link (ToF path length, or an RSSI estimate when ToF is not available), and a point
+with a ray when angle of arrival is present (two or more antenna feeds). Colour follows CSI
+variance; an amber ring marks motion. It works with or without loaded building data, needs a
+GPS fix to place the map, and is an RF estimate rather than a wall scanner: one antenna gives
+range only, AoA is relative to the antenna array, and RSSI range uses a 20 dBm source and an
+indoor path-loss model. On **PLAN -> CSI**, rooms on the TX-RX line tint blue to amber to red as
 CSI variance rises; the cyan line is the direct ray and amber lines are single-bounce wall
 reflections. **SIM** shows the top link, ToF, AoA, Fresnel midpoint radius and the share of
 wall crossings that cut into the Fresnel zone. The ATTaky field firmware does not carry CSI.
