@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
+import dev.skyward.rf.urban.IndoorMap
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
@@ -234,6 +235,81 @@ internal fun HoloCanvas3D(
                 drawLine(Sky.cyan.copy(alpha = 0.45f), Offset(pf.x, pf.y), Offset(pt.x, pt.y), 1.2f)
             }
             if (pt != null) drawCircle(Sky.warn, 4f, Offset(pt.x, pt.y))
+        }
+    }
+}
+
+/** 2D view of the real OpenStreetMap indoor map: rooms blue, doors yellow, stairs bright blue. */
+@Composable
+internal fun IndoorPlanCanvas(
+    map: IndoorMap,
+    panX: Float,
+    panY: Float,
+    zoom: Float,
+    modifier: Modifier,
+) {
+    Canvas(modifier) {
+        drawRect(Color(0xFF050A11), Offset.Zero, size = size)
+        val all = ArrayList<Vec2>()
+        for (r in map.rooms) all.addAll(r.poly)
+        for (s in map.stairs) all.addAll(s.poly)
+        for (d in map.doors) all.add(d.at)
+        if (all.isEmpty()) return@Canvas
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in all) {
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+        }
+        val bw = max(1f, maxX - minX)
+        val bh = max(1f, maxY - minY)
+        val pad = 16f
+        val baseScale = min((size.width - pad * 2) / bw, (size.height - pad * 2) / bh)
+        val ox = (size.width - bw * baseScale) / 2f - minX * baseScale
+        val oy = (size.height - bh * baseScale) / 2f + maxY * baseScale
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        fun pt(p: Vec2): Offset {
+            val bx = ox + p.x * baseScale
+            val by = oy - p.y * baseScale
+            return Offset(
+                cx + panX + (bx - cx) * zoom,
+                cy + panY + (by - cy) * zoom,
+            )
+        }
+        val blue = Color(0xFF38B6FF)
+        val brightBlue = Color(0xFF9BEFFF)
+        val yellow = Color(0xFFFFE14D)
+        fun poly(poly: List<Vec2>, outline: Color, fill: Color, width: Float) {
+            if (poly.size < 3) return
+            val path = Path()
+            val first = pt(poly[0])
+            path.moveTo(first.x, first.y)
+            for (i in 1 until poly.size) {
+                val q = pt(poly[i])
+                path.lineTo(q.x, q.y)
+            }
+            path.close()
+            drawPath(path, fill)
+            drawPath(path, outline, style = Stroke(width))
+        }
+        for (r in map.rooms) {
+            if (r.kind == "corridor") {
+                poly(r.poly, blue.copy(alpha = 0.55f), blue.copy(alpha = 0.10f), 1.4f)
+            } else {
+                poly(r.poly, blue.copy(alpha = 0.85f), blue.copy(alpha = 0.07f), 1.6f)
+            }
+        }
+        for (s in map.stairs) {
+            poly(s.poly, brightBlue.copy(alpha = 0.95f), brightBlue.copy(alpha = 0.20f), 2.2f)
+        }
+        for (d in map.doors) {
+            val p = pt(d.at)
+            drawCircle(yellow.copy(alpha = if (d.exterior) 1f else 0.8f), if (d.exterior) 5f else 3.5f, p)
         }
     }
 }

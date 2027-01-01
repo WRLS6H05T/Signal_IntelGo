@@ -101,7 +101,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
 
     var selectedId by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
-    var overlay by remember { mutableStateOf(0) } // 0 WALLS, 1 RF, 2 EVAC
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -155,15 +154,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
             max(b.width, b.height)
         }
     }
-    val plan = remember(selected?.id) { selected?.let { FloorPlanBuilder.build(it) } }
-    val evac = remember(plan) { plan?.let { UrbanSim.simulateEvacuation(it) } }
-    val tx = remember(plan) { plan?.let { p -> p.rooms.firstOrNull()?.centroid ?: p.bounds.centre } }
-    val rfGrid = remember(plan, overlay) {
-        if (plan != null && overlay == 1 && tx != null) UrbanSim.rfHeatmap(plan, tx) else null
-    }
     val csiLinks by c.csi.links.collectAsState()
     val csiTop = csiLinks.firstOrNull()
-    val csiHeat = if (csiTop != null) UrbanSim.csiHeat(csiTop.variance) else 0f
     val csiEchoes = remember(csiLinks) { CsiEnvironment.echoes(csiLinks) }
     val los = remember(selected?.id, state.buildings, observer) {
         val o = observer
@@ -462,128 +454,94 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 }
 
                 1 -> {
-                    val p = plan
                     val sel = selected
-                    if (p != null && sel != null) {
-                        val frame = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
-                        val planRx = remember(sel.id, observer, p) {
-                            val o = observer
-                            if (o != null) frame.toLocal(o.lat, o.lon)
-                            else p.rooms.firstOrNull()?.centroid ?: p.bounds.centre
-                        }
-                        val planTx = tx ?: p.bounds.centre
-                        val csiRays = remember(p, planTx, planRx) {
-                            UrbanSim.multipath(p, planTx, planRx, maxRays = 6)
-                        }
-                        val csiRooms = remember(p, planTx, planRx) {
-                            UrbanSim.roomsOnLink(p, planTx, planRx).toSet()
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            UrbanChip("WALLS", overlay == 0, enabled = true) { overlay = 0 }
-                            UrbanChip("RF MAP", overlay == 1, enabled = true) { overlay = 1 }
-                            UrbanChip("EVAC", overlay == 2, enabled = true) { overlay = 2 }
-                            UrbanChip("CSI", overlay == 3, enabled = true) { overlay = 3 }
-                            UrbanChip("FIT", false, enabled = true) {
-                                planPanX = 0f
-                                planPanY = 0f
-                                planZoom = 1f
-                            }
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(360.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFF050A11))
-                                .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
-                                .pointerInput(selected?.id) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        var hadTwo = false
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            val pressed = event.changes.filter { it.pressed }
-                                            if (pressed.isEmpty()) break
-                                            if (pressed.size == 1) {
-                                                val ch = pressed[0]
-                                                val dx = ch.position.x - ch.previousPosition.x
-                                                val dy = ch.position.y - ch.previousPosition.y
-                                                ch.consume()
-                                                planPanX += dx
-                                                planPanY += dy
-                                                hadTwo = false
-                                            } else {
-                                                val a = pressed[0]
-                                                val b = pressed[1]
-                                                val curD = (a.position - b.position).getDistance()
-                                                val prevD = (a.previousPosition - b.previousPosition).getDistance()
-                                                if (!hadTwo) {
-                                                    hadTwo = true
-                                                } else {
-                                                    if (prevD > 1f && curD > 1f) {
-                                                        planZoom = (planZoom * (curD / prevD))
-                                                            .coerceIn(0.3f, 12f)
-                                                    }
-                                                    val pan = (a.position + b.position) / 2f -
-                                                        (a.previousPosition + b.previousPosition) / 2f
-                                                    planPanX += pan.x
-                                                    planPanY += pan.y
-                                                }
-                                                a.consume()
-                                                b.consume()
-                                            }
-                                        } while (true)
-                                    }
+                    if (sel != null) {
+                        val map = indoorState.map?.takeIf { it.buildingId == sel.id }
+                        if (map == null || map.isEmpty) {
+                            UrbanHint(
+                                if (indoorState.loading) {
+                                    indoorState.status
+                                } else {
+                                    "No public indoor map on OpenStreetMap for " +
+                                        "${sel.name.ifBlank { sel.id }}. Nothing is drawn because the " +
+                                        "real room layout is not mapped."
                                 },
-                        ) {
-                            FloorPlanCanvas(
-                                p, overlay, evac, rfGrid, Modifier.fillMaxWidth().height(360.dp),
-                                csiRays = csiRays,
-                                csiRooms = csiRooms,
-                                csiHeat = csiHeat,
-                                csiMotion = csiTop?.motion == true,
-                                csiActive = csiTop != null,
-                                planPanX = planPanX,
-                                planPanY = planPanY,
-                                planZoom = planZoom,
+                            )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                UrbanChip("FIT", false, enabled = true) {
+                                    planPanX = 0f
+                                    planPanY = 0f
+                                    planZoom = 1f
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF050A11))
+                                    .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
+                                    .pointerInput(sel.id) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            var hadTwo = false
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                val pressed = event.changes.filter { it.pressed }
+                                                if (pressed.isEmpty()) break
+                                                if (pressed.size == 1) {
+                                                    val ch = pressed[0]
+                                                    planPanX += ch.position.x - ch.previousPosition.x
+                                                    planPanY += ch.position.y - ch.previousPosition.y
+                                                    ch.consume()
+                                                    hadTwo = false
+                                                } else {
+                                                    val a = pressed[0]
+                                                    val b = pressed[1]
+                                                    val curD = (a.position - b.position).getDistance()
+                                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                                    if (!hadTwo) {
+                                                        hadTwo = true
+                                                    } else {
+                                                        if (prevD > 1f && curD > 1f) {
+                                                            planZoom = (planZoom * (curD / prevD))
+                                                                .coerceIn(0.3f, 12f)
+                                                        }
+                                                        val pan = (a.position + b.position) / 2f -
+                                                            (a.previousPosition + b.previousPosition) / 2f
+                                                        planPanX += pan.x
+                                                        planPanY += pan.y
+                                                    }
+                                                    a.consume()
+                                                    b.consume()
+                                                }
+                                            } while (true)
+                                        }
+                                    },
+                            ) {
+                                IndoorPlanCanvas(
+                                    map,
+                                    planPanX,
+                                    planPanY,
+                                    planZoom,
+                                    Modifier.fillMaxWidth().height(360.dp),
+                                )
+                            }
+                            Text(
+                                "Real indoor map from OpenStreetMap: ${map.rooms.size} rooms, " +
+                                    "${map.stairs.size} stairs, ${map.doors.size} doors. " +
+                                    "Blue: rooms and corridors. Yellow: doors. Bright blue: stairs. " +
+                                    "One finger drags · pinch zooms · FIT shows the whole plan again.",
+                                color = Sky.textDim,
+                                fontSize = 9.sp,
+                                lineHeight = 13.sp,
                             )
                         }
-                        Text(
-                            "One finger drags the plan · pinch zooms · FIT shows the whole plan again.",
-                            color = Sky.textDim,
-                            fontSize = 9.sp,
-                        )
-                        Text(
-                            when (overlay) {
-                                1 -> "RF heat map at 2.4 GHz, 20 dBm TX inside the building. " +
-                                    "Cyan is strong, dark blue is weak. Walls: exterior " +
-                                    "${FloorPlanBuilder.exteriorLoss(p.kind).roundToInt()} dB, " +
-                                    "interior ${FloorPlanBuilder.INTERIOR_LOSS_DB} dB per crossing."
-                                2 -> "Evacuation routes from every room to the nearest exit. " +
-                                    "Red ring is the worst bottleneck."
-                                3 -> if (csiTop == null) {
-                                    "CSI: no frames yet. Rooms on the TX-RX line would tint blue to yellow " +
-                                        "to red as CSI variance rises. Direct ray is cyan; yellow rays are " +
-                                        "wall reflections (multipath)."
-                                } else {
-                                    "CSI ${csiTop.bssid} · variance ${fmt(csiTop.variance)} · " +
-                                        "Doppler ${fmt(csiTop.dopplerHz)} Hz · " +
-                                        (if (csiTop.motion) "MOTION" else "quiet") +
-                                        ". Rooms on the TX-RX line tint blue to yellow to red. " +
-                                        "Cyan: direct ray. Amber: wall reflections."
-                                }
-                                else -> "Procedural floor plan: cyan corridor, rooms, green doors, " +
-                                    "green rings are exits. Generated from the footprint only; not a surveyed plan."
-                            },
-                            color = Sky.textDim,
-                            fontSize = 9.sp,
-                            lineHeight = 13.sp,
-                        )
-                        PlanStats(p, evac)
-                        // Exports
-                        val mesh = remember(sel.id) {
+                        val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
+                        val meshObj = remember(sel.id) {
                             BuildingMeshBuilder.build(
-                                sel.footprint.map { frame.toLocal(it.lat, it.lon) },
+                                sel.footprint.map { frameObj.toLocal(it.lat, it.lon) },
                                 sel.heightM.toFloat(),
                                 sel.roofShape,
                             )
@@ -592,19 +550,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             UrbanChip("OBJ MESH", false, enabled = true) {
                                 shareExport(
                                     context, "${safeFileName(sel.id)}.obj", "model/obj",
-                                    UrbanExport.obj(sel, mesh),
-                                )
-                            }
-                            UrbanChip("GEOJSON", false, enabled = true) {
-                                shareExport(
-                                    context, "${safeFileName(sel.id)}.geojson", "application/geo+json",
-                                    UrbanExport.geoJson(listOf(sel), p, sel),
-                                )
-                            }
-                            UrbanChip("DXF", false, enabled = true) {
-                                shareExport(
-                                    context, "${safeFileName(sel.id)}.dxf", "application/dxf",
-                                    UrbanExport.dxf(p, sel.name.ifBlank { sel.id }),
+                                    UrbanExport.obj(sel, meshObj),
                                 )
                             }
                         }
@@ -619,6 +565,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             },
                             compact = true,
                         )
+                        BuildingInfoCard(sel, null)
                     }
                 }
 

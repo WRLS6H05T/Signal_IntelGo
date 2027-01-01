@@ -522,25 +522,22 @@ queues a request before it scans. A busy or timed-out answer is not taken as an 
 While no scan has succeeded, the tab retries every 15 s, and it loads again after moving
 more than 60 m. GPS restarts as soon as the first location permission is granted. Tap
 `SCAN HERE` to force a new scan. If the map has no footprints within 600 m of the fix, the
-search widens to 2 km and then 5 km on the same server. The header shows the fix position,
-and the status names the position when no building is mapped within 5 km.
+search widens from 600 m to 2 km and then 5 km and merges the results until 24 buildings
+are found, so homes, shops, schools and other nearby buildings are included. The header
+shows the fix position, and the status names the position when no building is mapped
+within 5 km.
 
 - **3D**: blue wireframe of the selected building. Floors come from the levels tag or the
   height. Real indoor rooms and stairs from OpenStreetMap appear when mapped. One finger
   orbits, pinch zooms, two-finger drag moves. Tap a building in the list to select it.
-- **PLAN**: a procedural interior from the footprint: a corridor along the long axis, rooms
-  cut by binary space partitioning on each side (sized by building type), a door from every
-  room to the corridor, exits at the corridor ends. `RF MAP` shows predicted 2.4 GHz RSSI
-  from a 20 dBm transmitter (free-space loss plus exterior/interior wall loss per crossing).
-  `EVAC` shows routes from every room to the nearest exit with the worst bottleneck.
-- **SIM**: line of sight from the observer at 1.7 m to the nearest roof edge against every
-  nearby building, predicted 2.4 GHz link from the observer with walls crossed, and the
-  evacuation result (occupants, clearance time, peak queue).
-- **Exports**: OBJ mesh, GeoJSON (building and generated rooms) and ASCII DXF floor plan
-  through the Android share sheet.
+- **PLAN**: real public indoor map from OpenStreetMap when the selected building has one:
+  rooms and corridors blue, doors yellow, stairs bright blue. One finger drags, pinch zooms,
+  `FIT` resets the view. When the building has no indoor map, the tab says so and draws
+  nothing; no layout is generated. OBJ export of the building shell stays.
+- **Exports**: OBJ mesh of the building shell through the Android share sheet.
 
-The floor plan is synthetic: it is a plausible layout generated from the footprint, not a
-surveyed plan. It runs on the device with no extra library.
+The SIM tab is removed for now. The generated floor plan is no longer shown: rooms, stairs
+and doors come only from mapped OpenStreetMap indoor data.
 
 ### CSI: channel state information
 

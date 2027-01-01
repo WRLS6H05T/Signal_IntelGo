@@ -192,7 +192,10 @@ class BuildingSource(http: OkHttpClient) {
             withContext(Dispatchers.IO) {
                 var lastError = "Buildings: network error"
                 val deadline = now + TOTAL_BUDGET_MS
-                var emptyAnswer = false
+                val found = LinkedHashMap<String, Building>()
+                var answeredAny = false
+                var widest = SEARCH_RADIUS_M
+                var complete = true
                 for (radius in SEARCH_RADII_M) {
                     val q = query(observer, radius)
                     var gotAnswer = false
@@ -230,14 +233,27 @@ class BuildingSource(http: OkHttpClient) {
                         }
                         if (parsed == null || parsed.status.startsWith("Overpass")) continue
                         gotAnswer = true
-                        if (parsed.buildings.isEmpty()) {
-                            // A valid answer with no footprints at this radius: widen the search
-                            // on the same server before calling the area empty.
-                            emptyAnswer = true
-                            break
-                        }
-                        val withElev = addElevation(parsed.buildings)
-                        val where = if (radius > SEARCH_RADIUS_M) " within ${radius / 1000} km" else ""
+                        answeredAny = true
+                        widest = radius
+                        for (b in parsed.buildings) found.putIfAbsent(b.id, b)
+                        break
+                    }
+                    // No server answered this radius: stop and use what earlier radii found.
+                    if (!gotAnswer) {
+                        complete = false
+                        break
+                    }
+                    // Enough buildings, or the widest radius done: stop widening.
+                    if (found.size >= NEAREST_BUILDINGS) break
+                    if (radius == SEARCH_RADII_M.last()) break
+                }
+                val merged = found.values
+                    .sortedBy { it.distanceM }
+                    .take(NEAREST_BUILDINGS)
+                when {
+                    merged.isNotEmpty() -> {
+                        val withElev = addElevation(merged)
+                        val where = if (widest > SEARCH_RADIUS_M) " within ${widest / 1000} km" else ""
                         val status = "${withElev.size} nearest buildings" +
                             where +
                             (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
@@ -249,27 +265,22 @@ class BuildingSource(http: OkHttpClient) {
                             status = status,
                             fetchedAt = System.currentTimeMillis(),
                         )
-                        return@withContext
                     }
-                    // No server answered this radius: keep the error, do not call it empty.
-                    if (!gotAnswer) {
-                        emptyAnswer = false
-                        break
+                    answeredAny && complete -> {
+                        nextAttemptMs = 0L
+                        val where = String.format(Locale.US, "%.4f, %.4f", observer.lat, observer.lon)
+                        _state.value = UrbanState(
+                            buildings = emptyList(),
+                            centre = observer,
+                            loading = false,
+                            status = "No OSM buildings within ${SEARCH_RADII_M.last() / 1000} km of $where",
+                            fetchedAt = System.currentTimeMillis(),
+                        )
                     }
-                }
-                if (emptyAnswer) {
-                    nextAttemptMs = 0L
-                    val where = String.format(Locale.US, "%.4f, %.4f", observer.lat, observer.lon)
-                    _state.value = UrbanState(
-                        buildings = emptyList(),
-                        centre = observer,
-                        loading = false,
-                        status = "No OSM buildings within ${SEARCH_RADII_M.last() / 1000} km of $where",
-                        fetchedAt = System.currentTimeMillis(),
-                    )
-                } else {
-                    nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
-                    _state.value = prev.copy(loading = false, status = lastError)
+                    else -> {
+                        nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
+                        _state.value = prev.copy(loading = false, status = lastError)
+                    }
                 }
             }
         } catch (e: IOException) {
