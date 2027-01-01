@@ -20,6 +20,7 @@ import okhttp3.Request
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -41,7 +42,9 @@ import kotlin.math.roundToInt
  * - PDOK BAG pand (Netherlands)
  * - OS OpenMap Local Buildings (Great Britain)
  * - LIST Building Footprints (Tasmania, Australia, with height)
- * - Open-Meteo elevation (ground height for each building)
+ * - GlobalBuildingAtlas LoD1 (TUM, worldwide heights; small viewer-session queries)
+ * - AWS Open Data Terrain Tiles (worldwide ground height, z15 Terrarium PNG)
+ * - Open-Meteo elevation (fallback ground height for each building)
  * Microsoft Global ML Building Footprints and Overture Maps are bulk downloads with no
  * point-query API, so they are not fetched here. Missing heights are estimated as
  * levels x 3.2 m, or a two-storey default when the map has neither tag.
@@ -73,6 +76,12 @@ class BuildingSource(http: OkHttpClient) {
         /** LIST Building Footprints: keyless ArcGIS layer for Tasmania, with a height attribute. */
         const val TAS_ENDPOINT =
             "https://services.thelist.tas.gov.au/arcgis/rest/services/Public/TopographyAndRelief/MapServer/35/query"
+
+        /** GlobalBuildingAtlas LoD1 (Technical University of Munich), viewer session + WFS. */
+        const val GBA_BASE = "https://tubvsig-so2sat-vm1.srv.mwn.de"
+
+        /** AWS Open Data Terrain Tiles: keyless Terrarium PNG tiles, zoom 15. */
+        const val TERRAIN_TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium"
 
         /** Public Overpass servers tried in order when the main one fails or is busy. */
         val ENDPOINTS = listOf(
@@ -329,6 +338,8 @@ class BuildingSource(http: OkHttpClient) {
                 val base = found.values.toList() + fema
                 val extra = ArrayList<Building>()
                 val regionRadius = 1_000
+                // GBA: one small box per scan to respect the viewer server's usage limits.
+                extra.addAll(fetchGba(observer, 400, base + extra))
                 extra.addAll(fetchLinz(observer, regionRadius, base + extra))
                 extra.addAll(fetchIgn(observer, regionRadius, base + extra))
                 extra.addAll(fetchBag(observer, regionRadius, base + extra))
@@ -344,6 +355,7 @@ class BuildingSource(http: OkHttpClient) {
                         val labels = withElev.mapNotNull { b ->
                             when {
                                 b.id.startsWith("fema/") -> "FEMA"
+                                b.id.startsWith("gba/") -> "GBA"
                                 b.id.startsWith("linz/") -> "LINZ"
                                 b.id.startsWith("ign/") -> "IGN"
                                 b.id.startsWith("bag/") -> "BAG"
@@ -861,6 +873,63 @@ class BuildingSource(http: OkHttpClient) {
         )
     }
 
+    // ---- GlobalBuildingAtlas LoD1 (TUM) -----------------------------------------------
+
+    @Volatile private var gbaSession: String? = null
+    @Volatile private var gbaSessionExpiresAt = 0L
+
+    /**
+     * GlobalBuildingAtlas LoD1 building footprints with heights. The viewer server asks for a
+     * short viewer session token; one small box per scan keeps the request count low.
+     * Data: (c) Technical University of Munich, CC BY-NC 4.0 / ODbL.
+     */
+    private fun fetchGba(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        val dLat = radiusM / 111_320.0
+        val dLon = dLat / max(0.2, kotlin.math.cos(Math.toRadians(observer.lat)))
+        val bbox = String.format(
+            Locale.US, "%.6f,%.6f,%.6f,%.6f,EPSG:4326",
+            observer.lon - dLon, observer.lat - dLat, observer.lon + dLon, observer.lat + dLat,
+        )
+        val body = gbaQuery(bbox, true) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "gba", "GBA", existing, "height", "GBA height",
+            idOf = { p, _, i -> p.str("id") ?: p.str("ogc_fid") ?: i.toString() },
+            nameOf = { "" },
+            kindOf = { "building" },
+        )
+    }
+
+    private fun gbaQuery(bbox: String, retry: Boolean): String? {
+        val now = System.currentTimeMillis()
+        if (gbaSession == null || now >= gbaSessionExpiresAt - 30_000L) {
+            val sBody = fetchGet("$GBA_BASE/viewer-session".toHttpUrl(), 15) ?: return null
+            val root = runCatching { json.parseToJsonElement(sBody).jsonObject }.getOrNull() ?: return null
+            val token = root.str("viewerSession") ?: return null
+            val expires = root.num("expiresInSeconds") ?: 600.0
+            gbaSession = token
+            gbaSessionExpiresAt = System.currentTimeMillis() + (expires * 1000.0).toLong()
+        }
+        val url = "$GBA_BASE/geoserver/ows".toHttpUrl().newBuilder()
+            .addQueryParameter("service", "WFS")
+            .addQueryParameter("version", "2.0.0")
+            .addQueryParameter("request", "GetFeature")
+            .addQueryParameter("typeNames", "global3D:lod1_global")
+            .addQueryParameter("outputFormat", "application/json")
+            .addQueryParameter("srsName", "EPSG:4326")
+            .addQueryParameter("bbox", bbox)
+            .addQueryParameter("viewerSession", gbaSession)
+            .build()
+        val body = fetchGet(url, 30)
+        if (body == null || body.trimStart().startsWith("{\"error\"")) {
+            if (retry) {
+                gbaSession = null
+                return gbaQuery(bbox, false)
+            }
+            return null
+        }
+        return body
+    }
+
     /** Parses FEMA USA Structures GeoJSON into buildings, skipping ones near [existing]. */
     internal fun parseFema(
         body: String,
@@ -1057,20 +1126,69 @@ class BuildingSource(http: OkHttpClient) {
         return UrbanState(buildings = kept, streets = streets, centre = observer, status = status)
     }
 
-    /** Adds Open-Meteo ground elevation to each building in batches of 100 points. */
+    /**
+     * Adds ground elevation to each building. AWS Terrain Tiles (z15 Terrarium PNG) come first;
+     * Open-Meteo fills any points whose tile could not be read.
+     */
     private suspend fun addElevation(list: List<Building>): List<Building> {
         if (list.isEmpty()) return list
-        val heights = ArrayList<Double?>(list.size)
-        var i = 0
-        while (i < list.size) {
-            val batch = list.subList(i, minOf(i + 100, list.size))
-            val values = fetchElevation(batch.map { it.centre })
-            heights.addAll(values)
-            i += 100
+        val heights = arrayOfNulls<Double>(list.size)
+        for (i in list.indices) {
+            heights[i] = terrariumElevation(list[i].centre.lat, list[i].centre.lon)
+        }
+        val missing = list.indices.filter { heights[it] == null }
+        var j = 0
+        while (j < missing.size) {
+            val batch = missing.subList(j, minOf(j + 100, missing.size))
+            val values = fetchElevation(batch.map { list[it].centre })
+            for (k in batch.indices) {
+                heights[batch[k]] = values.getOrNull(k)
+            }
+            j += 100
         }
         return list.mapIndexed { index, b ->
-            b.copy(baseElevM = heights.getOrNull(index))
+            b.copy(baseElevM = heights[index])
         }
+    }
+
+    // Small cache of Terrarium PNG tile bytes, keyed by "x/y" at zoom 15.
+    private val terrainTiles = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > 24
+        },
+    )
+
+    /** Ground height in metres from an AWS Terrain Tile, or null when it cannot be read. */
+    private fun terrariumElevation(lat: Double, lon: Double): Double? {
+        if (!lat.isFinite() || !lon.isFinite() || lat !in -85.0..85.0) return null
+        return try {
+            val z = 15
+            val n = 1 shl z
+            val fx = Geo.lonToNorm(lon) * n
+            val fy = Geo.latToNorm(lat) * n
+            val tx = ((floor(fx).toInt() % n) + n) % n
+            val ty = floor(fy).toInt().coerceIn(0, n - 1)
+            val px = ((fx - floor(fx)) * 256.0).toInt().coerceIn(0, 255)
+            val py = ((fy - floor(fy)) * 256.0).toInt().coerceIn(0, 255)
+            val key = "$tx/$ty"
+            val png = terrainTiles[key] ?: fetchBytes(
+                "$TERRAIN_TILE_URL/$z/$tx/$ty.png".toHttpUrl(),
+            )?.also { terrainTiles[key] = it } ?: return null
+            val rgb = decodePngPixel(png, px, py) ?: return null
+            terrariumMetres(rgb)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun fetchBytes(url: okhttp3.HttpUrl, timeoutSec: Long = 20): ByteArray? = try {
+        val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
+        client.newBuilder().callTimeout(timeoutSec, TimeUnit.SECONDS).build()
+            .newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.bytes() else null
+            }
+    } catch (e: Exception) {
+        null
     }
 
     private suspend fun fetchElevation(points: List<LatLon>): List<Double?> {
