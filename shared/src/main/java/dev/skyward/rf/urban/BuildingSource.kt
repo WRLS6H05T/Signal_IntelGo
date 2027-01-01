@@ -33,10 +33,18 @@ import kotlin.math.roundToInt
  * to Open-Meteo gives the ground height at each building, so a building on a slope sits on
  * its own ground instead of on a flat plane.
  *
- * USA Structures (FEMA / ORNL) and Microsoft Global ML Building Footprints are bulk
- * downloads, not point-query services: they are not fetched here. Missing heights are
- * estimated as levels x 3.2 m, or two levels when the map has neither tag, and the card
- * names that source.
+ * Keyless public sources pulled together, each only queried inside its own coverage area:
+ * - OpenStreetMap Overpass (worldwide)
+ * - FEMA USA Structures (United States)
+ * - LINZ NZ Building Outlines (New Zealand)
+ * - IGN BD TOPO batiment (France, with height)
+ * - PDOK BAG pand (Netherlands)
+ * - OS OpenMap Local Buildings (Great Britain)
+ * - LIST Building Footprints (Tasmania, Australia, with height)
+ * - Open-Meteo elevation (ground height for each building)
+ * Microsoft Global ML Building Footprints and Overture Maps are bulk downloads with no
+ * point-query API, so they are not fetched here. Missing heights are estimated as
+ * levels x 3.2 m, or a two-storey default when the map has neither tag.
  */
 class BuildingSource(http: OkHttpClient) {
 
@@ -47,6 +55,24 @@ class BuildingSource(http: OkHttpClient) {
         /** FEMA USA Structures feature layer: keyless query by point and distance. */
         const val FEMA_ENDPOINT =
             "https://services2.arcgis.com/FiaPA4ga0iQKduv3/ArcGIS/rest/services/USA_Structures_View/FeatureServer/0/query"
+
+        /** LINZ NZ Building Outlines: keyless ArcGIS layer for New Zealand. */
+        const val LINZ_ENDPOINT =
+            "https://services.arcgis.com/xdsHIIxuCWByZiCB/ArcGIS/rest/services/LINZ_NZ_Building_Outlines/FeatureServer/0/query"
+
+        /** IGN BD TOPO batiment WFS: keyless WFS for France, with a height attribute. */
+        const val IGN_ENDPOINT = "https://data.geopf.fr/wfs/ows"
+
+        /** PDOK BAG pand WFS: keyless building footprints for the Netherlands. */
+        const val BAG_ENDPOINT = "https://service.pdok.nl/lv/bag/wfs/v2_0"
+
+        /** OS OpenMap Local Buildings: keyless ArcGIS layer for Great Britain. */
+        const val OS_UK_ENDPOINT =
+            "https://services.arcgis.com/qHLhLQrcvEnxjtPr/arcgis/rest/services/OS_OpenMap_Local_Buildings/FeatureServer/1/query"
+
+        /** LIST Building Footprints: keyless ArcGIS layer for Tasmania, with a height attribute. */
+        const val TAS_ENDPOINT =
+            "https://services.thelist.tas.gov.au/arcgis/rest/services/Public/TopographyAndRelief/MapServer/35/query"
 
         /** Public Overpass servers tried in order when the main one fails or is busy. */
         val ENDPOINTS = listOf(
@@ -299,14 +325,34 @@ class BuildingSource(http: OkHttpClient) {
                         fema.addAll(parseFema(body, observer, found.values.toList() + fema, fr))
                     }
                 }
-                val merged = (found.values + fema)
+                // Keyless national building databases: queried only where they cover the point.
+                val base = found.values.toList() + fema
+                val extra = ArrayList<Building>()
+                val regionRadius = 1_000
+                extra.addAll(fetchLinz(observer, regionRadius, base + extra))
+                extra.addAll(fetchIgn(observer, regionRadius, base + extra))
+                extra.addAll(fetchBag(observer, regionRadius, base + extra))
+                extra.addAll(fetchOsUk(observer, regionRadius, base + extra))
+                extra.addAll(fetchTas(observer, regionRadius, base + extra))
+                val merged = (base + extra)
                     .sortedBy { it.distanceM }
                     .take(NEAREST_BUILDINGS)
                 when {
                     merged.isNotEmpty() -> {
                         val withElev = addElevation(merged)
                         val where = if (widest > SEARCH_RADIUS_M) " within ${widest / 1000} km" else ""
-                        val sourceNote = if (withElev.any { it.id.startsWith("fema/") }) " · OSM + FEMA" else ""
+                        val labels = withElev.mapNotNull { b ->
+                            when {
+                                b.id.startsWith("fema/") -> "FEMA"
+                                b.id.startsWith("linz/") -> "LINZ"
+                                b.id.startsWith("ign/") -> "IGN"
+                                b.id.startsWith("bag/") -> "BAG"
+                                b.id.startsWith("os/") -> "OS"
+                                b.id.startsWith("tas/") -> "LIST"
+                                else -> null
+                            }
+                        }.distinct()
+                        val sourceNote = if (labels.isEmpty()) "" else " · OSM + " + labels.joinToString(" + ")
                         val status = "${withElev.size} nearest buildings" +
                             where + sourceNote +
                             (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
@@ -585,6 +631,234 @@ class BuildingSource(http: OkHttpClient) {
         } catch (e: Exception) {
             null
         }
+    }
+
+    // ---- Other keyless national building databases -------------------------------------
+
+    private fun inBox(lat: Double, lon: Double, s: Double, n: Double, w: Double, e: Double): Boolean =
+        lat in s..n && lon in w..e
+
+    private fun fetchGet(url: okhttp3.HttpUrl, timeoutSec: Long = 25): String? = try {
+        val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
+        client.newBuilder().callTimeout(timeoutSec, TimeUnit.SECONDS).build()
+            .newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** ArcGIS REST query URL for a point and radius, returning GeoJSON in WGS84. */
+    private fun arcgisUrl(
+        endpoint: String,
+        observer: LatLon,
+        radiusM: Int,
+        outFields: String,
+        limit: Int = 200,
+    ) = endpoint.toHttpUrl().newBuilder()
+        .addQueryParameter("where", "1=1")
+        .addQueryParameter(
+            "geometry",
+            String.format(Locale.US, "%.6f,%.6f", observer.lon, observer.lat),
+        )
+        .addQueryParameter("geometryType", "esriGeometryPoint")
+        .addQueryParameter("inSR", "4326")
+        .addQueryParameter("spatialRel", "esriSpatialRelIntersects")
+        .addQueryParameter("distance", radiusM.toString())
+        .addQueryParameter("units", "esriSRUnit_Meter")
+        .addQueryParameter("outFields", outFields)
+        .addQueryParameter("returnGeometry", "true")
+        .addQueryParameter("outSR", "4326")
+        .addQueryParameter("f", "geojson")
+        .addQueryParameter("resultRecordCount", limit.toString())
+        .build()
+
+    /**
+     * Reads a GeoJSON polygon or multipolygon feature collection into buildings.
+     * Coordinates are [lon, lat] (an optional altitude is ignored).
+     */
+    private fun parseProvider(
+        body: String,
+        observer: LatLon,
+        radiusM: Int,
+        prefix: String,
+        label: String,
+        existing: List<Building>,
+        heightKey: String?,
+        heightSource: String?,
+        idOf: (JsonObject, JsonObject, Int) -> String,
+        nameOf: (JsonObject) -> String,
+        kindOf: (JsonObject) -> String,
+    ): List<Building> {
+        val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val feats = root["features"] as? JsonArray ?: return emptyList()
+        val frame = LocalFrame(observer.lat, observer.lon)
+        val out = ArrayList<Building>()
+        var index = 0
+        for (fe in feats) {
+            index++
+            val f = fe as? JsonObject ?: continue
+            val geom = f["geometry"] as? JsonObject ?: continue
+            val props = f["properties"] as? JsonObject ?: JsonObject(emptyMap())
+            val coords = geom["coordinates"] as? JsonArray ?: continue
+            val rings = when (geom.str("type")) {
+                "Polygon" -> listOfNotNull((coords.firstOrNull() as? JsonArray))
+                "MultiPolygon" -> coords.mapNotNull { poly ->
+                    ((poly as? JsonArray)?.firstOrNull() as? JsonArray)
+                }
+                else -> emptyList()
+            }
+            var bestRing: List<LatLon> = emptyList()
+            var bestArea = 0f
+            for (ringArr in rings) {
+                val ring = ArrayList<LatLon>(ringArr.size)
+                for (c in ringArr) {
+                    val pair = c as? JsonArray ?: continue
+                    val lon = (pair.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
+                    val lat = (pair.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: continue
+                    if (!lat.isFinite() || !lon.isFinite()) continue
+                    ring.add(LatLon(lat, lon))
+                }
+                if (ring.size > 1 && ring.first() == ring.last()) ring.removeAt(ring.size - 1)
+                if (ring.size < 3) continue
+                val a = Earcut.area(ring.map { frame.toLocal(it) })
+                if (a > bestArea) {
+                    bestArea = a
+                    bestRing = ring
+                }
+            }
+            if (bestRing.size < 3 || bestArea < 4f) continue
+            val local = bestRing.map { frame.toLocal(it) }
+            val centre = frame.toLatLon(Earcut.centroid(local))
+            val dist = Geo.distanceM(observer.lat, observer.lon, centre.lat, centre.lon)
+            if (dist > radiusM + 150) continue
+            if (existing.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+            if (out.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+            val hRaw = heightKey?.let { props.num(it) }
+            val hasHeight = hRaw != null && hRaw >= 2.5 && hRaw <= 400.0
+            val height = if (hasHeight) hRaw!! else DEFAULT_HEIGHT_M
+            val source = when {
+                hasHeight -> heightSource ?: "$label height"
+                else -> "$label estimated height"
+            }
+            val kind = runCatching { kindOf(props) }.getOrNull().orEmpty()
+                .trim().lowercase(Locale.US).ifBlank { "building" }
+            val name = runCatching { nameOf(props) }.getOrNull().orEmpty().trim()
+            val id = runCatching { idOf(props, f, index) }.getOrNull().orEmpty().ifBlank { index.toString() }
+            out.add(
+                Building(
+                    id = "$prefix/$id",
+                    footprint = bestRing,
+                    levels = null,
+                    heightM = height.coerceIn(3.0, 400.0),
+                    heightSource = source,
+                    roofShape = "flat",
+                    kind = kind,
+                    name = name,
+                    baseElevM = null,
+                    distanceM = dist,
+                    centre = centre,
+                    areaM2 = bestArea.toDouble(),
+                ),
+            )
+        }
+        out.sortBy { it.distanceM }
+        return out
+    }
+
+    /** LINZ NZ Building Outlines (New Zealand). */
+    private fun fetchLinz(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!inBox(observer.lat, observer.lon, -48.0, -34.0, 166.0, 179.5)) return emptyList()
+        val url = arcgisUrl(LINZ_ENDPOINT, observer, radiusM, "building_id,name,use_")
+        val body = fetchGet(url) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "linz", "LINZ", existing, null, null,
+            idOf = { p, _, i -> p.str("building_id") ?: i.toString() },
+            nameOf = { p -> p.str("name").orEmpty() },
+            kindOf = { p -> p.str("use_").orEmpty() },
+        )
+    }
+
+    /** IGN BD TOPO batiment (France), with real height in metres. */
+    private fun fetchIgn(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!inBox(observer.lat, observer.lon, 41.2, 51.3, -5.5, 9.8)) return emptyList()
+        val dLat = radiusM / 111_320.0
+        val dLon = dLat / max(0.2, kotlin.math.cos(Math.toRadians(observer.lat)))
+        val bbox = String.format(
+            Locale.US, "%.6f,%.6f,%.6f,%.6f,EPSG:4326",
+            observer.lon - dLon, observer.lat - dLat, observer.lon + dLon, observer.lat + dLat,
+        )
+        val url = IGN_ENDPOINT.toHttpUrl().newBuilder()
+            .addQueryParameter("SERVICE", "WFS")
+            .addQueryParameter("VERSION", "2.0.0")
+            .addQueryParameter("REQUEST", "GetFeature")
+            .addQueryParameter("TYPENAMES", "BDTOPO_V3:batiment")
+            .addQueryParameter("SRSNAME", "EPSG:4326")
+            .addQueryParameter("BBOX", bbox)
+            .addQueryParameter("COUNT", "300")
+            .addQueryParameter("OUTPUTFORMAT", "application/json")
+            .build()
+        val body = fetchGet(url) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "ign", "IGN", existing, "hauteur", "BD TOPO height",
+            idOf = { p, _, i -> p.str("cleabs") ?: i.toString() },
+            nameOf = { p -> p.str("nom").orEmpty() },
+            kindOf = { p -> p.str("nature").orEmpty() },
+        )
+    }
+
+    /** PDOK BAG pand (Netherlands). */
+    private fun fetchBag(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!inBox(observer.lat, observer.lon, 50.7, 53.6, 3.2, 7.3)) return emptyList()
+        val dLat = radiusM / 111_320.0
+        val dLon = dLat / max(0.2, kotlin.math.cos(Math.toRadians(observer.lat)))
+        val bbox = String.format(
+            Locale.US, "%.6f,%.6f,%.6f,%.6f,EPSG:4326",
+            observer.lat - dLat, observer.lon - dLon, observer.lat + dLat, observer.lon + dLon,
+        )
+        val url = BAG_ENDPOINT.toHttpUrl().newBuilder()
+            .addQueryParameter("SERVICE", "WFS")
+            .addQueryParameter("VERSION", "2.0.0")
+            .addQueryParameter("REQUEST", "GetFeature")
+            .addQueryParameter("TYPENAMES", "bag:pand")
+            .addQueryParameter("SRSNAME", "EPSG:4326")
+            .addQueryParameter("BBOX", bbox)
+            .addQueryParameter("COUNT", "300")
+            .addQueryParameter("OUTPUTFORMAT", "application/json")
+            .build()
+        val body = fetchGet(url) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "bag", "BAG", existing, null, null,
+            idOf = { p, _, i -> p.str("identificatie") ?: i.toString() },
+            nameOf = { p -> p.str("naam").orEmpty() },
+            kindOf = { p -> "building" },
+        )
+    }
+
+    /** OS OpenMap Local Buildings (Great Britain). */
+    private fun fetchOsUk(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!inBox(observer.lat, observer.lon, 49.8, 61.0, -8.5, 2.0)) return emptyList()
+        val url = arcgisUrl(OS_UK_ENDPOINT, observer, radiusM, "*")
+        val body = fetchGet(url) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "os", "OS", existing, null, null,
+            idOf = { p, _, i -> p.str("ESRIUKCASTID") ?: i.toString() },
+            nameOf = { p -> p.str("NAME").orEmpty() },
+            kindOf = { p -> "building" },
+        )
+    }
+
+    /** LIST Building Footprints (Tasmania, Australia), with a mean height attribute. */
+    private fun fetchTas(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!inBox(observer.lat, observer.lon, -43.7, -39.0, 143.8, 148.5)) return emptyList()
+        val url = arcgisUrl(TAS_ENDPOINT, observer, radiusM, "*")
+        val body = fetchGet(url) ?: return emptyList()
+        return parseProvider(
+            body, observer, radiusM, "tas", "LIST", existing, "MEAN_HGT", "LIST height",
+            idOf = { p, _, i -> p.str("BUILD_ID") ?: i.toString() },
+            nameOf = { p -> p.str("BUILD_NAME").orEmpty() },
+            kindOf = { p -> p.str("BUILD_TY").orEmpty() },
+        )
     }
 
     /** Parses FEMA USA Structures GeoJSON into buildings, skipping ones near [existing]. */
