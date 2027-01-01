@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,18 +49,19 @@ import dev.skyward.rf.urban.Building
 import dev.skyward.rf.urban.BuildingMeshBuilder
 import dev.skyward.rf.urban.BuildingSource
 import dev.skyward.rf.urban.IndoorMap
-import dev.skyward.rf.urban.IndoorRoom
 import dev.skyward.rf.urban.LocalFrame
+import dev.skyward.rf.urban.PlanLine
+import dev.skyward.rf.urban.PlanMark
+import dev.skyward.rf.urban.PlanSketch
 import dev.skyward.rf.urban.Rect2
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
-import kotlinx.coroutines.Dispatchers
+import dev.skyward.rf.urban.snapPlanPoint
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -99,7 +101,9 @@ internal fun UrbanPane(
     var planPanY by remember { mutableStateOf(0f) }
     var planZoom by remember { mutableStateOf(1f) }
     var drawPlan by remember { mutableStateOf(false) }
-    var sketches by remember { mutableStateOf<Map<String, List<List<Vec2>>>>(emptyMap()) }
+    var planTool by remember { mutableStateOf("wall") }
+    var planAnchor by remember { mutableStateOf<Vec2?>(null) }
+    var sketches by remember { mutableStateOf<Map<String, PlanSketch>>(emptyMap()) }
 
     val selected = state.buildings.firstOrNull { it.id == selectedId } ?: state.buildings.firstOrNull()
     LaunchedEffect(selected?.id) {
@@ -123,7 +127,12 @@ internal fun UrbanPane(
 
     Column(modifier.fillMaxSize().background(Desk.bg).padding(14.dp)) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Desk.panel)
+                .border(1.dp, Desk.line, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -162,6 +171,7 @@ internal fun UrbanPane(
                                 state = state,
                                 selected = selected,
                                 indoor = indoorState.map?.takeIf { it.buildingId == selected.id },
+                                sketch = sketches[selected.id],
                                 observer = observer,
                                 csiMode = false,
                                 solo = solo,
@@ -192,6 +202,7 @@ internal fun UrbanPane(
                                 state = state,
                                 selected = selected,
                                 indoor = indoorState.map?.takeIf { it.buildingId == selected.id },
+                                sketch = sketches[selected.id],
                                 observer = observer,
                                 csiMode = true,
                                 solo = solo,
@@ -216,8 +227,25 @@ internal fun UrbanPane(
                             else -> PlanSketchArea(
                                 selected = selected,
                                 indoor = indoorState.map?.takeIf { it.buildingId == selected.id },
-                                strokes = sketches[selected.id].orEmpty(),
-                                onStrokes = { next -> sketches = sketches + (selected.id to next) },
+                                sketch = sketches[selected.id] ?: PlanSketch(),
+                                anchor = planAnchor,
+                                tool = planTool,
+                                onTap = { raw ->
+                                    val pt = snapPlanPoint(raw, 0.25f)
+                                    val cur = sketches[selected.id] ?: PlanSketch()
+                                    if (planTool == "sink") {
+                                        sketches = sketches + (selected.id to cur.copy(marks = cur.marks + PlanMark(pt, "sink")))
+                                    } else {
+                                        val anchor = planAnchor
+                                        if (anchor == null) {
+                                            planAnchor = pt
+                                        } else if (anchor.distanceTo(pt) > 0.05f) {
+                                            val next = cur.copy(lines = cur.lines + PlanLine(anchor, pt, planTool))
+                                            sketches = sketches + (selected.id to next)
+                                            planAnchor = if (planTool == "wall") pt else null
+                                        }
+                                    }
+                                },
                                 panX = planPanX,
                                 panY = planPanY,
                                 zoom = planZoom,
@@ -238,39 +266,65 @@ internal fun UrbanPane(
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
-                    Row(
+                    Column(
                         Modifier.align(Alignment.BottomStart).padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        when (view) {
-                            2 -> {
-                                UChip("DRAW", drawPlan) {
-                                    drawPlan = !drawPlan
-                                    planPanX = 0f
-                                    planPanY = 0f
-                                    planZoom = 1f
+                        if (view == 2 && drawPlan) {
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for ((key, label) in listOf(
+                                    "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
+                                    "counter" to "COUNTER", "sink" to "SINK",
+                                )) {
+                                    UChip(label, planTool == key) {
+                                        planTool = key
+                                        planAnchor = null
+                                    }
                                 }
-                                UChip("-", false) { planZoom = (planZoom / 1.3f).coerceIn(0.3f, 20f) }
-                                UChip("+", false) { planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f) }
-                                UChip("FIT", false) {
-                                    planPanX = 0f
-                                    planPanY = 0f
-                                    planZoom = 1f
-                                }
-                                UChip("CLEAR", sketches[selected?.id].orEmpty().isNotEmpty()) {
-                                    if (selected != null) sketches = sketches + (selected.id to emptyList())
-                                }
+                                UChip("END", false) { planAnchor = null }
                             }
-                            else -> {
-                                UChip("-", false) { zoom = (zoom / 1.25f).coerceIn(0.3f, 20f) }
-                                UChip("+", false) { zoom = (zoom * 1.25f).coerceIn(0.3f, 20f) }
-                                UChip("RESET", false) {
-                                    yaw = 205f
-                                    pitch = 26f
-                                    zoom = 1f
-                                    panE = 0f
-                                    panN = 0f
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when (view) {
+                                2 -> {
+                                    UChip("DRAW", drawPlan) {
+                                        drawPlan = !drawPlan
+                                        planAnchor = null
+                                        planPanX = 0f
+                                        planPanY = 0f
+                                        planZoom = 1f
+                                    }
+                                    UChip("-", false) { planZoom = (planZoom / 1.3f).coerceIn(0.3f, 20f) }
+                                    UChip("+", false) { planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f) }
+                                    UChip("FIT", false) {
+                                        planPanX = 0f
+                                        planPanY = 0f
+                                        planZoom = 1f
+                                    }
+                                    UChip("CLEAR", !(sketches[selected?.id]?.isEmpty ?: true)) {
+                                        if (selected != null) {
+                                            sketches = sketches + (selected.id to PlanSketch())
+                                            planAnchor = null
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    UChip("-", false) { zoom = (zoom / 1.25f).coerceIn(0.3f, 20f) }
+                                    UChip("+", false) { zoom = (zoom * 1.25f).coerceIn(0.3f, 20f) }
+                                    UChip("RESET", false) {
+                                        yaw = 205f
+                                        pitch = 26f
+                                        zoom = 1f
+                                        panE = 0f
+                                        panN = 0f
+                                    }
                                 }
                             }
                         }
@@ -279,8 +333,8 @@ internal fun UrbanPane(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when (view) {
-                        2 -> if (drawPlan) "Drag with the mouse to draw on the real footprint. Pinch is replaced by - and +. CLEAR removes this building's lines."
-                        else "PLAN shows the real OSM indoor map when mapped. Tap DRAW to sketch your own plan. Nothing is generated."
+                        2 -> if (drawPlan) "Click point to point on the real footprint. Lines snap to 0.25 m. WALL keeps going; DOOR, WINDOW and COUNTER take two clicks; SINK takes one. END finishes the wall. Lines show extruded in 3D and CSI 3D."
+                        else "PLAN shows the real OSM indoor map when mapped. Click DRAW to sketch your own point-to-point plan. Nothing is generated."
                         1 -> "CSI 3D MAP: drag orbits, +/- zooms. Green wireframe is the selected building with real indoor data."
                         else -> "3D VIEW: drag orbits, +/- zooms, click a building to select it. SOLO shows only the selected building."
                     },
@@ -311,6 +365,7 @@ internal fun UrbanPane(
                                 planPanX = 0f
                                 planPanY = 0f
                                 planZoom = 1f
+                                planAnchor = null
                             }
                             .padding(horizontal = 7.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -382,6 +437,7 @@ private fun Urban3DCanvas(
     state: dev.skyward.rf.urban.UrbanState,
     selected: Building,
     indoor: IndoorMap?,
+    sketch: PlanSketch? = null,
     observer: LatLon?,
     csiMode: Boolean,
     solo: Boolean,
@@ -649,6 +705,45 @@ private fun Urban3DCanvas(
                 project(Vec3(p.x, p.y, z))?.let { drawCircle(col, 3f, it) }
             }
         }
+        // User-drawn plan walls from PLAN, extruded to building height.
+        if (sketch != null && !sketch.isEmpty) {
+            val c0 = selB.indoorCenter
+            fun sw(p: Vec2) = Vec2(c0.x + p.x, c0.y + p.y)
+            val cyan = Color(0xFF9BEFFF)
+            val tan = Color(0xFFE8B86D)
+            fun slab(a: Vec2, c: Vec2, z0: Float, z1: Float, fill: Color, edge: Color) {
+                face(
+                    listOf(Vec3(a.x, a.y, z0), Vec3(c.x, c.y, z0), Vec3(c.x, c.y, z1), Vec3(a.x, a.y, z1)),
+                    fill, edge, 1.5f,
+                )
+            }
+            for (ln in sketch.lines) {
+                val a = sw(ln.a)
+                val c = sw(ln.b)
+                when (ln.kind) {
+                    "door" -> slab(a, c, 0f, min(selHeight, 2.1f), amber.copy(alpha = 0.28f), amber)
+                    "window" -> {
+                        val z0 = min(selHeight, selHeight * 0.35f)
+                        slab(a, c, z0, min(selHeight, z0 + 1.2f), cyan.copy(alpha = 0.25f), cyan)
+                    }
+                    "counter" -> slab(a, c, 0f, min(selHeight, 0.9f), tan.copy(alpha = 0.30f), tan)
+                    else -> slab(a, c, 0f, selHeight, holo.copy(alpha = 0.12f), holo.copy(alpha = 0.9f))
+                }
+            }
+            for (m in sketch.marks) {
+                if (m.kind == "sink") {
+                    val p = sw(m.at)
+                    val z1 = min(selHeight, 0.85f)
+                    val d = 0.25f
+                    val q = listOf(
+                        Vec2(p.x - d, p.y - d), Vec2(p.x + d, p.y - d),
+                        Vec2(p.x + d, p.y + d), Vec2(p.x - d, p.y + d),
+                    )
+                    face(q.map { Vec3(it.x, it.y, z1) }, cyan.copy(alpha = 0.35f), cyan, 1.4f)
+                    for (pt in q) seg(Vec3(pt.x, pt.y, 0f), Vec3(pt.x, pt.y, z1), cyan, 1.1f)
+                }
+            }
+        }
         if (obsLocal != null && !solo) {
             project(Vec3(obsLocal.x, obsLocal.y, 1.7f))?.let { p ->
                 drawCircle(Desk.cyan.copy(alpha = 0.25f), 10f, p)
@@ -773,8 +868,10 @@ private class DeskPlanView(
 private fun PlanSketchArea(
     selected: Building,
     indoor: IndoorMap?,
-    strokes: List<List<Vec2>>,
-    onStrokes: (List<List<Vec2>>) -> Unit,
+    sketch: PlanSketch,
+    anchor: Vec2?,
+    tool: String,
+    onTap: (Vec2) -> Unit,
     panX: Float,
     panY: Float,
     zoom: Float,
@@ -799,8 +896,7 @@ private fun PlanSketchArea(
         }
         Rect2(minX - 1.5f, minY - 1.5f, maxX + 1.5f, maxY + 1.5f)
     }
-    val latestStrokes = rememberUpdatedState(strokes)
-    val latestOn = rememberUpdatedState(onStrokes)
+    val latestOnTap = rememberUpdatedState(onTap)
     val panXState = rememberUpdatedState(panX)
     val panYState = rememberUpdatedState(panY)
     val zoomState = rememberUpdatedState(zoom)
@@ -809,41 +905,27 @@ private fun PlanSketchArea(
         modifier.pointerInput(selected.id, draw) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (!draw) {
-                    var dragX = 0f
-                    var dragY = 0f
-                    do {
-                        val event = awaitPointerEvent()
-                        val ch = event.changes.firstOrNull { it.pressed } ?: break
-                        dragX += ch.position.x - ch.previousPosition.x
-                        dragY += ch.position.y - ch.previousPosition.y
-                        ch.consume()
-                    } while (true)
-                    if (dragX != 0f || dragY != 0f) onPan(dragX, dragY)
-                } else {
-                    val view0 = DeskPlanView(
+                var moved = 0f
+                var dragX = 0f
+                var dragY = 0f
+                do {
+                    val event = awaitPointerEvent()
+                    val ch = event.changes.firstOrNull { it.pressed } ?: break
+                    val dx = ch.position.x - ch.previousPosition.x
+                    val dy = ch.position.y - ch.previousPosition.y
+                    moved += kotlin.math.abs(dx) + kotlin.math.abs(dy)
+                    dragX += dx
+                    dragY += dy
+                    ch.consume()
+                } while (true)
+                if (moved > 4f) {
+                    onPan(dragX, dragY)
+                } else if (draw) {
+                    val view = DeskPlanView(
                         bounds, size.width.toFloat(), size.height.toFloat(),
                         panXState.value, panYState.value, zoomState.value,
                     )
-                    val start = ArrayList<Vec2>()
-                    start.add(view0.toWorld(down.position))
-                    val committed = latestStrokes.value
-                    latestOn.value(committed + listOf(start.toList()))
-                    var current = start
-                    do {
-                        val event = awaitPointerEvent()
-                        val ch = event.changes.firstOrNull { it.pressed } ?: break
-                        val view = DeskPlanView(
-                            bounds, size.width.toFloat(), size.height.toFloat(),
-                            panXState.value, panYState.value, zoomState.value,
-                        )
-                        val p = view.toWorld(ch.position)
-                        if (current.isEmpty() || current.last().distanceTo(p) >= 0.12f) {
-                            current.add(p)
-                            latestOn.value(committed + listOf(current.toList()))
-                        }
-                        ch.consume()
-                    } while (true)
+                    latestOnTap.value(view.toWorld(down.position))
                 }
             }
         },
@@ -908,15 +990,49 @@ private fun PlanSketchArea(
                 drawCircle(col, 3.5f, p)
             }
         }
-        // Hand-drawn plan strokes.
-        val strokeCol = Color(0xFF35F2A0)
-        for (stroke in strokes) {
-            if (stroke.isEmpty()) continue
-            if (stroke.size == 1) {
-                drawCircle(strokeCol, 3f, view.toScreen(stroke[0]))
-                continue
+        // Point-to-point user plan with door, window, counter and sink marks.
+        val wallCol = Color(0xFF35F2A0)
+        val doorCol = Color(0xFFFFC857)
+        val windowCol = Color(0xFF9BEFFF)
+        val counterCol = Color(0xFFE8B86D)
+        for (ln in sketch.lines) {
+            val a = view.toScreen(ln.a)
+            val b = view.toScreen(ln.b)
+            when (ln.kind) {
+                "door" -> {
+                    drawLine(doorCol, a, b, strokeWidth = 3.2f)
+                    drawCircle(doorCol, 3.5f, a)
+                    drawCircle(doorCol, 3.5f, b)
+                }
+                "window" -> {
+                    drawLine(windowCol, a, b, strokeWidth = 3.6f)
+                    drawLine(Color(0xFF07111B), a, b, strokeWidth = 1.2f)
+                }
+                "counter" -> {
+                    drawLine(counterCol, a, b, strokeWidth = 6f)
+                    drawLine(Color(0xFF07111B), a, b, strokeWidth = 1.6f)
+                }
+                else -> {
+                    drawLine(wallCol, a, b, strokeWidth = 2.2f)
+                    drawCircle(wallCol, 2.8f, a)
+                    drawCircle(wallCol, 2.8f, b)
+                }
             }
-            drawPath(pathOf(stroke), strokeCol, style = Stroke(2.1f))
+        }
+        for (m in sketch.marks) {
+            if (m.kind == "sink") {
+                val p = view.toScreen(m.at)
+                drawCircle(Color(0xFF07111B), 8f, p)
+                drawCircle(windowCol, 8f, p, style = Stroke(2f))
+                drawCircle(windowCol, 3f, p)
+                drawLine(windowCol, Offset(p.x - 3f, p.y - 6f), Offset(p.x + 3f, p.y - 6f), 1.6f)
+            }
+        }
+        if (anchor != null) {
+            val p = view.toScreen(anchor)
+            drawCircle(doorCol.copy(alpha = 0.25f), 10f, p)
+            drawCircle(doorCol, 10f, p, style = Stroke(1.8f))
+            drawCircle(doorCol, 3f, p)
         }
     }
 }

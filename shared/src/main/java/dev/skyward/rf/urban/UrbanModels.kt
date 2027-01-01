@@ -5,6 +5,7 @@ import dev.skyward.rf.core.LatLon
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** A point in the local flat frame around a building, in metres: x east, y north. */
@@ -88,6 +89,26 @@ data class Street(
     val name: String,
     val points: List<LatLon>,
     val kind: String,
+)
+
+/** One straight user-drawn plan line. [kind] is "wall", "door", "window" or "counter". */
+data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
+
+/** One user-placed plan symbol, such as a "sink". */
+data class PlanMark(val at: Vec2, val kind: String)
+
+/** A hand-drawn floor plan in building local metres. Nothing here is generated. */
+data class PlanSketch(
+    val lines: List<PlanLine> = emptyList(),
+    val marks: List<PlanMark> = emptyList(),
+) {
+    val isEmpty: Boolean get() = lines.isEmpty() && marks.isEmpty()
+}
+
+/** Snaps a plan point to a grid in metres, so walls are straight and exact. */
+fun snapPlanPoint(p: Vec2, step: Float = 0.25f): Vec2 = Vec2(
+    (p.x / step).roundToInt() * step,
+    (p.y / step).roundToInt() * step,
 )
 
 /** A loaded set of buildings around a point. */

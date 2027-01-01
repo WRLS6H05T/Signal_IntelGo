@@ -362,7 +362,9 @@ the session caught, and **SETUP** holds the observer, the feeds and the satellit
 **3D** is the desktop Urban Scanner: the same shared real building sources as the phone, with
 solid prisms, the selected building as a green wireframe cutaway using real OpenStreetMap indoor
 data, **SOLO**, the 15 / 30 / 50 building count, **CSI 3D** view, and **PLAN** with real indoor maps
-or a mouse-drawn sketch that can be scaled up. Nothing is simulated.
+or a point-to-point sketch that snaps to a 0.25 m grid and can be scaled up. Sketch tools
+mark **WALL**, **DOOR**, **WINDOW**, **COUNTER** and **SINK**. The lines extrude in the **3D** and
+**CSI 3D** views. Nothing is simulated.
 
 **INTEL** is a dropdown at the top of the sensor rail rather than a panel over the map: a header
 line that opens over the boards, so switching a layer never covers the map being read. Each row is
@@ -517,9 +519,13 @@ stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` schem
 doors, entrances and exits, bright blue is stairs. If no indoor map or site data exists, the
 viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
 solid blue prisms. One finger orbits, pinch zooms, a two-finger drag moves the view.
-On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. One finger
-draws floor plan lines; two fingers move and pinch to scale them up; +, - and CLEAR change
-the scale or clear the lines. The sketch stays on the phone while the scanner is open.
+On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. Drawing is
+point to point: tap a start point, then each next point, and each line snaps to a 0.25 m grid.
+The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER** and **SINK**. WALL keeps going from
+the last point; END finishes the wall run; DOOR, WINDOW and COUNTER take two taps; SINK takes
+one. One finger drags to pan, two fingers pinch to scale; +, - and CLEAR change the scale or
+clear the lines. The drawn walls also show extruded in the 3D and CSI 3D views. The sketch stays
+on the phone while the scanner is open.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside

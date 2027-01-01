@@ -314,6 +314,70 @@ internal fun HoloCanvas3D(
                     }
                 }
             }
+
+            // User-drawn plan walls from PLAN, extruded to real height. Nothing simulated.
+            val sk = scene.sketch
+            if (sk != null && !sk.isEmpty) {
+                val cyan = Color(0xFF9BEFFF)
+                val tan = Color(0xFFE8B86D)
+                for (ln in sk.lines) {
+                    val a = ln.a
+                    val b = ln.b
+                    when (ln.kind) {
+                        "door" -> {
+                            val z1 = min(topZ, selBaseZ + 2.1f)
+                            face(
+                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
+                                amber.copy(alpha = 0.28f), amber, 1.6f,
+                            )
+                        }
+                        "window" -> {
+                            val z0 = min(topZ, selBaseZ + selHeight * 0.35f)
+                            val z1 = min(topZ, z0 + 1.2f)
+                            face(
+                                listOf(Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
+                                cyan.copy(alpha = 0.25f), cyan, 1.6f,
+                            )
+                        }
+                        "counter" -> {
+                            val z1 = min(topZ, selBaseZ + 0.9f)
+                            face(
+                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
+                                tan.copy(alpha = 0.30f), tan, 1.6f,
+                            )
+                        }
+                        else -> {
+                            face(
+                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, topZ), Vec3(a.x, a.y, topZ)),
+                                holo.copy(alpha = 0.12f), holo.copy(alpha = 0.9f), 1.5f,
+                            )
+                        }
+                    }
+                }
+                for (m in sk.marks) {
+                    if (m.kind == "sink") {
+                        val p = m.at
+                        val z1 = min(topZ, selBaseZ + 0.85f)
+                        val d = 0.25f
+                        face(
+                            listOf(
+                                Vec3(p.x - d, p.y - d, selBaseZ), Vec3(p.x + d, p.y - d, selBaseZ),
+                                Vec3(p.x + d, p.y + d, selBaseZ), Vec3(p.x - d, p.y + d, selBaseZ),
+                            ),
+                            cyan.copy(alpha = 0.35f), cyan, 1.4f,
+                        )
+                        face(
+                            listOf(
+                                Vec3(p.x - d, p.y - d, z1), Vec3(p.x + d, p.y - d, z1),
+                                Vec3(p.x + d, p.y + d, z1), Vec3(p.x - d, p.y + d, z1),
+                            ),
+                            cyan.copy(alpha = 0.35f), cyan, 1.4f,
+                        )
+                        vline(Vec2(p.x - d, p.y - d), selBaseZ, z1, cyan, 1.1f)
+                        vline(Vec2(p.x + d, p.y + d), selBaseZ, z1, cyan, 1.1f)
+                    }
+                }
+            }
         }
 
         // Street names above the buildings.
