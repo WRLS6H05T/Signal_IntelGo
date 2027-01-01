@@ -43,6 +43,8 @@ import dev.skyward.rf.wardrive.CableStorage
 import dev.skyward.rf.wardrive.UsbExport
 import dev.skyward.rf.wardrive.WardriveEngine
 import dev.skyward.rf.ui.TileStore
+import dev.skyward.rf.core.CrashLog
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,9 +62,14 @@ import java.util.concurrent.TimeUnit
  */
 class Container(context: Context) {
 
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     private val appContext = context.applicationContext
+
+    /** A failed background job is written to the crash log instead of killing the app. */
+    private val crashHandler = CoroutineExceptionHandler { _, error ->
+        CrashLog.recordQuiet(appContext, "coroutine", error)
+    }
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + crashHandler)
 
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)

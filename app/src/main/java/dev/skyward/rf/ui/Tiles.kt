@@ -383,7 +383,7 @@ class TileStore(
         runCatching { File(context.cacheDir, "tiles").deleteRecursively() }
         runCatching { File(context.cacheDir, "tiles_v2").deleteRecursively() }
     }
-    private val memory = object : LruCache<Long, Bitmap>(96) {
+    private val memory = object : LruCache<Long, Bitmap>(48) {
         override fun sizeOf(key: Long, value: Bitmap): Int = 1
     }
     private val inFlight = ConcurrentHashMap.newKeySet<Long>()
@@ -391,19 +391,19 @@ class TileStore(
     // Drawing wraps each bitmap in an ImageBitmap, and doing that per tile per frame was one
     // object a tile a frame - dozens of allocations a frame for pixels that had not changed.
     // The wrappers are held beside the bitmaps, under the same key.
-    private val images = object : LruCache<Long, ImageBitmap>(96) {
+    private val images = object : LruCache<Long, ImageBitmap>(48) {
         override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
     }
 
     // The coloured basemap is a per-pixel recolour of the same cached tiles, held beside them:
     // switching palette twice must not pay for the pixels twice.
-    private val atlas = object : LruCache<Long, ImageBitmap>(96) {
+    private val atlas = object : LruCache<Long, ImageBitmap>(48) {
         override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
     }
 
     // The dark basemap: the same tiles with the scrim mixed in and the labels re-inked. A
     // per-pixel pass inside a draw call is a stutter on every pan, so it is built once here.
-    private val night = object : LruCache<Long, ImageBitmap>(96) {
+    private val night = object : LruCache<Long, ImageBitmap>(48) {
         override fun sizeOf(key: Long, value: ImageBitmap): Int = 1
     }
 

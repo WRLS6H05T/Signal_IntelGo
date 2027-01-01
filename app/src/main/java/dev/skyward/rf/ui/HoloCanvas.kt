@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
@@ -38,6 +39,7 @@ internal fun HoloCanvas3D(
     fresnelColor: Color? = null,
 ) {
     Canvas(modifier) {
+      try {
         val w = size.width
         val h = size.height
         val selected = scene.buildings.firstOrNull { it.selected }
@@ -103,6 +105,47 @@ internal fun HoloCanvas3D(
             }
             path.close()
             drawPath(path, col)
+        }
+
+        // Named streets from OpenStreetMap: blue-grey lines on the ground, each with its name.
+        if (scene.streets.isNotEmpty()) {
+            val streetLine = Color(0xFF8FA3B8)
+            val streetText = Color(0xFFB4C4D4)
+            val streetPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                textSize = 10f * density
+                color = android.graphics.Color.argb(235, 180, 196, 212)
+                setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
+            }
+            for (st in scene.streets) {
+                if (st.points.size < 2) continue
+                val width = when (st.kind) {
+                    "motorway", "trunk", "primary",
+                    "motorway_link", "trunk_link", "primary_link" -> 4.4f
+                    "secondary", "tertiary", "secondary_link", "tertiary_link" -> 3.2f
+                    else -> 2.3f
+                }
+                for (i in 0 until st.points.size - 1) {
+                    line2(st.points[i], st.points[i + 1], 0.05f, streetLine.copy(alpha = 0.85f), width)
+                }
+                // One label per street, at the middle of its longest segment, when on screen.
+                var bestLen = 0f
+                var mid: Vec2? = null
+                for (i in 0 until st.points.size - 1) {
+                    val a = st.points[i]
+                    val b = st.points[i + 1]
+                    val len = a.distanceTo(b)
+                    if (len > bestLen) {
+                        bestLen = len
+                        mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                    }
+                }
+                val m = mid ?: continue
+                if (bestLen < 4f) continue
+                val p = project(Vec3(m.x, m.y, 0.05f)) ?: continue
+                if (p.x < -80f || p.y < -20f || p.x > w + 80f || p.y > h + 20f) continue
+                drawContext.canvas.nativeCanvas.drawText(st.name, p.x + 4f * density, p.y - 3f * density, streetPaint)
+            }
         }
 
         // Ground grid, faint blue.
@@ -253,6 +296,9 @@ internal fun HoloCanvas3D(
             }
             if (pt != null) drawCircle(Sky.warn, 4f, Offset(pt.x, pt.y))
         }
+      } catch (t: Throwable) {
+        // A bad footprint or projection costs one frame, not the whole app.
+      }
     }
 }
 
@@ -266,6 +312,7 @@ internal fun IndoorPlanCanvas(
     modifier: Modifier,
 ) {
     Canvas(modifier) {
+      try {
         drawRect(Color(0xFF050A11), Offset.Zero, size = size)
         val all = ArrayList<Vec2>()
         for (r in map.rooms) all.addAll(r.poly)
@@ -337,5 +384,8 @@ internal fun IndoorPlanCanvas(
             }
             drawCircle(yellow.copy(alpha = if (d.exit || d.exterior) 1f else 0.8f), r, p)
         }
+      } catch (t: Throwable) {
+        // A bad map frame must not crash the app.
+      }
     }
 }

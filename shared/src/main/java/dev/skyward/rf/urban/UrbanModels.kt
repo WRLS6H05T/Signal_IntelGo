@@ -82,9 +82,18 @@ data class Building(
     val areaM2: Double,
 )
 
+/** A named road from OpenStreetMap, as a line of points in latitude and longitude. */
+data class Street(
+    val id: String,
+    val name: String,
+    val points: List<LatLon>,
+    val kind: String,
+)
+
 /** A loaded set of buildings around a point. */
 data class UrbanState(
     val buildings: List<Building> = emptyList(),
+    val streets: List<Street> = emptyList(),
     val centre: LatLon? = null,
     val loading: Boolean = false,
     val status: String = "No scan yet. Tap SCAN HERE.",

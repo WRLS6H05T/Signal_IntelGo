@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,6 +78,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 3D Urban Scanner: OpenStreetMap buildings around the phone, extruded to 3D.
@@ -100,6 +103,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     val indoorState by c.urban.indoor.collectAsState()
 
     var selectedId by remember { mutableStateOf<String?>(null) }
+    val density = LocalDensity.current.density
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
@@ -211,8 +215,16 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 Vec3(0f, 0f, 1.7f), Vec3(tLocal.x, tLocal.y, roofZ), walls,
             ).blockedFraction
         }
+        val renderedStreets = state.streets.map { st ->
+            SceneStreet(
+                name = st.name,
+                points = st.points.map { frame.toLocal(it.lat, it.lon) },
+                kind = st.kind,
+            )
+        }
         Scene3D(
             buildings = rendered,
+            streets = renderedStreets,
             observer = obsLocal,
             selectedTopZ = roofZ,
             losFrom = fromVec,
@@ -344,6 +356,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 0 -> {
                     val active = scene
                     if (active != null) {
+                        val pickView = rememberUpdatedState(
+                            PickView(active, yaw, pitch, zoom, panE, panN, density),
+                        )
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -352,8 +367,12 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                 .background(Color(0xFF050A11))
                                 .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
                                 .pointerInput(selected?.id) {
+                                    val slop = viewConfiguration.touchSlop
                                     awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val downAt = System.currentTimeMillis()
+                                        var moved = 0f
+                                        var multi = false
                                         var hadTwo = false
                                         do {
                                             val event = awaitPointerEvent()
@@ -363,11 +382,18 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                                 val ch = pressed[0]
                                                 val dx = ch.position.x - ch.previousPosition.x
                                                 val dy = ch.position.y - ch.previousPosition.y
+                                                moved += abs(dx) + abs(dy)
                                                 ch.consume()
-                                                yaw = (yaw - dx * 0.35f) % 360f
-                                                pitch = (pitch + dy * 0.25f).coerceIn(6f, 78f)
+                                                // Small moves are a tap, not an orbit: only turn the
+                                                // view once the finger has passed the tap slop.
+                                                if (moved > slop) {
+                                                    yaw = (yaw - dx * 0.35f) % 360f
+                                                    pitch = (pitch + dy * 0.25f).coerceIn(6f, 78f)
+                                                }
                                                 hadTwo = false
                                             } else {
+                                                multi = true
+                                                moved = slop + 1f
                                                 val a = pressed[0]
                                                 val b = pressed[1]
                                                 val curD = (a.position - b.position).getDistance()
@@ -396,6 +422,26 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                                 b.consume()
                                             }
                                         } while (true)
+                                        // A tap (no drag, no pinch) selects the building under it.
+                                        if (!multi && moved <= slop &&
+                                            System.currentTimeMillis() - downAt < 600L
+                                        ) {
+                                            val pv = pickView.value
+                                            val id = pickBuildingAt(
+                                                pv.scene, pv.yaw, pv.pitch, pv.zoom,
+                                                pv.panE, pv.panN, size.width.toFloat(),
+                                                size.height.toFloat(), down.position.x, down.position.y,
+                                                pv.density,
+                                            )
+                                            if (id != null && id != selectedId) {
+                                                selectedId = id
+                                                yaw = 205f
+                                                pitch = 26f
+                                                zoom = 1f
+                                                panE = 0f
+                                                panN = 0f
+                                            }
+                                        }
                                     }
                                 },
                         ) {
@@ -410,8 +456,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             )
                         }
                         Text(
-                            "One finger orbits · pinch zooms · two-finger drag moves · " +
-                                "${state.buildings.size} nearest buildings mapped" +
+                            "Tap a building to select it · one finger orbits · pinch zooms · " +
+                                "two-finger drag moves · ${state.buildings.size} nearest buildings mapped · " +
+                                "${state.streets.size} named streets" +
                                 (if (csiTop != null) " · Fresnel zone shown for CSI ${csiTop.bssid}" else ""),
                             color = Sky.textDim,
                             fontSize = 9.sp,
@@ -588,8 +635,15 @@ internal data class RenderedBuilding(
     val indoor: IndoorMap? = null,
 )
 
+internal data class SceneStreet(
+    val name: String,
+    val points: List<Vec2>,
+    val kind: String,
+)
+
 internal data class Scene3D(
     val buildings: List<RenderedBuilding>,
+    val streets: List<SceneStreet> = emptyList(),
     val observer: Vec2?,
     val selectedTopZ: Float,
     val losFrom: Vec3?,
@@ -621,6 +675,135 @@ private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {
     if (len2 < 1e-9f) return a
     val t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).coerceIn(0f, 1f)
     return a + ab * t
+}
+
+// ---- Tap picking -------------------------------------------------------------------
+
+internal data class PickView(
+    val scene: Scene3D,
+    val yaw: Float,
+    val pitch: Float,
+    val zoom: Float,
+    val panE: Float,
+    val panN: Float,
+    val density: Float,
+)
+
+/** Finds the building under a tap, with the same camera as HoloCanvas3D. */
+private fun pickBuildingAt(
+    scene: Scene3D,
+    yawDeg: Float,
+    pitchDeg: Float,
+    zoom: Float,
+    panE: Float,
+    panN: Float,
+    w: Float,
+    h: Float,
+    tapX: Float,
+    tapY: Float,
+    density: Float,
+): String? {
+    if (w <= 0f || h <= 0f) return null
+    val selected = scene.buildings.firstOrNull { it.selected }
+    val mesh = selected?.mesh
+    val footprintBounds = mesh?.footprint?.takeIf { it.size >= 3 }
+        ?.let { FloorPlanBuilder.boundsOf(it) }
+    val extent = if (footprintBounds != null) {
+        max(footprintBounds.width, footprintBounds.height)
+    } else 20f
+    val selHeight = if (mesh != null) max(2f, mesh.topZ - mesh.baseZ) else 6f
+    val selBaseZ = mesh?.baseZ ?: 0f
+    val focusZ = selBaseZ + selHeight * 0.45f
+    val target = Vec3(panE, panN, focusZ)
+    val yaw = Math.toRadians(yawDeg.toDouble())
+    val pitch = Math.toRadians(pitchDeg.toDouble())
+    val dist = (extent * 2.2f + 18f).coerceIn(30f, 520f) / zoom
+    val cam = Vec3(
+        target.x + (cos(pitch) * cos(yaw) * dist).toFloat(),
+        target.y + (cos(pitch) * sin(yaw) * dist).toFloat(),
+        target.z + (sin(pitch) * dist).toFloat(),
+    )
+    val fwd = normalize(target - cam)
+    val right = normalize(cross(fwd, Vec3(0f, 0f, 1f)))
+    val up = cross(right, fwd)
+    val focal = min(w, h) * 1.15f
+
+    fun project(v: Vec3): Vec3? {
+        val d = v - cam
+        val dz = dot(d, fwd)
+        if (dz <= 1f) return null
+        val dx = dot(d, right)
+        val dy = dot(d, up)
+        return Vec3(w / 2f + dx / dz * focal, h / 2f - dy / dz * focal, dz)
+    }
+
+    fun inside(pts: List<Vec2>, z: Float): List<Vec2>? {
+        val out = ArrayList<Vec2>(pts.size)
+        for (p in pts) {
+            val q = project(Vec3(p.x, p.y, z)) ?: return null
+            out.add(Vec2(q.x, q.y))
+        }
+        return out
+    }
+
+    fun contains(poly: List<Vec2>, x: Float, y: Float): Boolean {
+        var hit = false
+        var j = poly.size - 1
+        for (i in poly.indices) {
+            val a = poly[i]
+            val b = poly[j]
+            if (((a.y > y) != (b.y > y)) &&
+                (x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x)
+            ) hit = !hit
+            j = i
+        }
+        return hit
+    }
+
+    fun segDist(a: Vec2, b: Vec2, x: Float, y: Float): Float {
+        val abx = b.x - a.x
+        val aby = b.y - a.y
+        val len2 = abx * abx + aby * aby
+        val t = if (len2 < 1e-6f) 0f else (((x - a.x) * abx + (y - a.y) * aby) / len2).coerceIn(0f, 1f)
+        val px = a.x + abx * t
+        val py = a.y + aby * t
+        return sqrt((px - x) * (px - x) + (py - y) * (py - y))
+    }
+
+    val maxDist = 26f * density
+    var bestId: String? = null
+    var bestScore = Float.MAX_VALUE
+    for (rb in scene.buildings) {
+        val fp = rb.mesh.footprint
+        if (fp.size < 3) continue
+        val top = inside(fp, rb.mesh.topZ) ?: continue
+        val base = inside(fp, rb.mesh.baseZ) ?: top
+        val hit = contains(top, tapX, tapY) || contains(base, tapX, tapY)
+        var cx = 0f
+        var cy = 0f
+        for (p in top) {
+            cx += p.x
+            cy += p.y
+        }
+        cx /= top.size
+        cy /= top.size
+        val score = if (hit) {
+            sqrt((cx - tapX) * (cx - tapX) + (cy - tapY) * (cy - tapY))
+        } else {
+            var edge = Float.MAX_VALUE
+            for (i in top.indices) {
+                edge = min(edge, segDist(top[i], top[(i + 1) % top.size], tapX, tapY))
+                edge = min(edge, segDist(base[i], base[(i + 1) % base.size], tapX, tapY))
+            }
+            if (edge > maxDist) continue
+            edge + 10_000f
+        }
+        if (score < bestScore) {
+            bestScore = score
+            bestId = rb.building.id
+        }
+    }
+    return bestId
 }
 
 // ---- CSI environment map ----------------------------------------------------------
@@ -696,6 +879,7 @@ private fun CsiEnvironmentCanvas(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier) {
+      try {
         drawRect(Color(0xFF07111B), Offset.Zero, size = size)
         val centre = Offset(size.width / 2f, size.height / 2f)
         val mapR = minOf(size.width, size.height) / 2f - 18f
@@ -768,6 +952,9 @@ private fun CsiEnvironmentCanvas(
         drawCircle(Sky.cyan.copy(alpha = 0.22f), 10f, centre)
         drawCircle(Sky.cyan, 10f, centre, style = Stroke(width = 2f))
         drawCircle(Sky.text, 3f, centre)
+      } catch (t: Throwable) {
+        // A bad map frame must not crash the app.
+      }
     }
 }
 

@@ -83,6 +83,10 @@ class BuildingSource(http: OkHttpClient) {
                 appendLine("  relation(around:$radiusM,$lat,$lon)[\"building\"];")
                 appendLine("  way(around:$radiusM,$lat,$lon)[\"shop\"];")
                 appendLine("  relation(around:$radiusM,$lat,$lon)[\"shop\"];")
+                // Named streets, drawn as blue-grey lines with their names in the 3D viewer.
+                appendLine(
+                    "  way(around:$radiusM,$lat,$lon)[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service|pedestrian|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$\"];"
+                )
                 appendLine(");")
                 append("out geom;")
             }
@@ -229,6 +233,7 @@ class BuildingSource(http: OkHttpClient) {
                 var lastError = "Buildings: network error"
                 val deadline = now + TOTAL_BUDGET_MS
                 val found = LinkedHashMap<String, Building>()
+                val streetMap = LinkedHashMap<String, Street>()
                 var answeredAny = false
                 var widest = SEARCH_RADIUS_M
                 var complete = true
@@ -272,6 +277,7 @@ class BuildingSource(http: OkHttpClient) {
                         answeredAny = true
                         widest = radius
                         for (b in parsed.buildings) found.putIfAbsent(b.id, b)
+                        for (st in parsed.streets) streetMap.putIfAbsent(st.id, st)
                         break
                     }
                     // No server answered this radius: stop and use what earlier radii found.
@@ -307,6 +313,7 @@ class BuildingSource(http: OkHttpClient) {
                         nextAttemptMs = 0L
                         _state.value = UrbanState(
                             buildings = withElev,
+                            streets = streetMap.values.toList(),
                             centre = observer,
                             loading = false,
                             status = status,
@@ -318,6 +325,7 @@ class BuildingSource(http: OkHttpClient) {
                         val where = String.format(Locale.US, "%.4f, %.4f", observer.lat, observer.lon)
                         _state.value = UrbanState(
                             buildings = emptyList(),
+                            streets = streetMap.values.toList(),
                             centre = observer,
                             loading = false,
                             status = "No OSM buildings within ${SEARCH_RADII_M.last() / 1000} km of $where",
@@ -673,6 +681,7 @@ class BuildingSource(http: OkHttpClient) {
         }
         val frame = LocalFrame(observer.lat, observer.lon)
         val out = ArrayList<Building>(elements.size)
+        val streets = ArrayList<Street>()
         val seen = HashSet<String>()
         for (el in elements) {
             val o = runCatching { el.jsonObject }.getOrNull() ?: continue
@@ -682,6 +691,23 @@ class BuildingSource(http: OkHttpClient) {
             val tags = (o["tags"] as? JsonObject)?.entries
                 ?.associate { (k, v) -> k to ((v as? JsonPrimitive)?.contentOrNull.orEmpty()) }
                 ?: emptyMap()
+            val highway = tags["highway"]?.trim()?.lowercase(Locale.US).orEmpty()
+            if (highway.isNotEmpty() && type == "way") {
+                // Named roads only: the viewer labels every street it draws, and an unnamed
+                // service lane would add a blue-grey line with no name on it.
+                val name = tags["name"]?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    val line = ringOf(o["geometry"] as? JsonArray)
+                    if (line.size >= 2) {
+                        val mid = Earcut.centroid(line.map { frame.toLocal(it) })
+                        val dist = mid.length()
+                        if (dist <= radiusM + 150) {
+                            streets.add(Street("$type/$id", name, line, highway))
+                        }
+                    }
+                }
+                continue
+            }
             val buildingTag = tags["building"]?.trim()?.lowercase(Locale.US).orEmpty()
             val shopTag = tags["shop"]?.trim()?.lowercase(Locale.US).orEmpty()
             if (buildingTag == "no") continue
@@ -746,7 +772,7 @@ class BuildingSource(http: OkHttpClient) {
         } else {
             "${kept.size} nearest buildings"
         }
-        return UrbanState(buildings = kept, centre = observer, status = status)
+        return UrbanState(buildings = kept, streets = streets, centre = observer, status = status)
     }
 
     /** Adds Open-Meteo ground elevation to each building in batches of 100 points. */
