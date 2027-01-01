@@ -79,6 +79,8 @@ import dev.skyward.rf.wardrive.WardrivePoint
 import dev.skyward.rf.desktop.wardrive.UsbImport
 import dev.skyward.rf.desktop.wardrive.mergeSignals
 import dev.skyward.rf.peer.PeerProtocol
+import dev.skyward.rf.urban.BuildingSource
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -92,6 +94,7 @@ enum class DeskTab(val label: String) {
     MAP("MAP"),
     BOARD("BOARD"),
     LOG("LOG"),
+    URBAN("3D"),
     SETUP("SETUP"),
 }
 
@@ -119,6 +122,10 @@ fun CommandCenter(
     val skyState by sky.state.collectAsState()
     val cfg by settings.state.collectAsState()
     val peerState by peer.state.collectAsState()
+    val urban = remember { BuildingSource(OkHttpClient()) }
+    val urbanLimit = cfg.urbanBuildings
+        .takeIf { it in BuildingSource.NEAREST_BUILDINGS_OPTIONS }
+        ?: BuildingSource.NEAREST_BUILDINGS
     // A drive picked in Setup, drawn on the map until another is picked. Its fixes carry the
     // scores and the radios heard there, which is what the phone's dots are made of.
     var peerDrive by remember { mutableStateOf<List<WardrivePoint>>(emptyList()) }
@@ -347,6 +354,14 @@ fun CommandCenter(
                 onShowDrive = { showDrive(it) },
             )
 
+            DeskTab.URBAN -> UrbanPane(
+                modifier = Modifier.weight(1f),
+                observer = skyState.observer,
+                urban = urban,
+                limit = urbanLimit,
+                onLimit = { n -> settings.update { it.copy(urbanBuildings = n) } },
+            )
+
             DeskTab.SETUP -> SetupPane(
                 modifier = Modifier.weight(1f),
                 sky = sky,
@@ -446,6 +461,7 @@ private fun TabButton(tab: DeskTab, on: Boolean, onClick: () -> Unit) {
                     "MAP" -> Glyph.MAP
                     "BOARD" -> Glyph.BOARD
                     "LOG" -> Glyph.LOG
+                    "3D" -> Glyph.MAP
                     else -> Glyph.SETUP
                 },
                 if (on) Desk.accent else Desk.dim,

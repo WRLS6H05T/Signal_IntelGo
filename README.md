@@ -346,7 +346,7 @@ The installer carries the same version as the APK - `Signal_IntelGo-Desktop-1.2.
 version. The bundle brings its own runtime:
 nothing has to be installed first.
 
-The tabs are the app's own four, with the app's own glyphs. **MAP** is the globe turning under its
+The tabs are the app's own, with the app's own glyphs. **MAP** is the globe turning under its
 own momentum (`SPIN OFF` / `1X` / `3X`, the phone's 4.5 degrees per second per step) and, zoomed
 past the hand-off, OpenStreetMap street tiles: the ball's radius is derived from the same zoom as
 the map's scale and the two meet where they agree on pixels per degree, so the curl into a plane
@@ -359,6 +359,10 @@ the board reported, mesh nodes from the same Meshtastic and MeshCore MQTT broker
 and BLE Remote ID drones decoded by the app's own parser, plus the live cyber attacks from
 Check Point's public threat map feed shown as shooting arcs. **BOARD** is the console, **LOG** is what
 the session caught, and **SETUP** holds the observer, the feeds and the satellite groups.
+**3D** is the desktop Urban Scanner: the same shared real building sources as the phone, with
+solid prisms, the selected building as a green wireframe cutaway using real OpenStreetMap indoor
+data, **SOLO**, the 15 / 30 / 50 building count, **CSI 3D** view, and **PLAN** with real indoor maps
+or a mouse-drawn sketch that can be scaled up. Nothing is simulated.
 
 **INTEL** is a dropdown at the top of the sensor rail rather than a panel over the map: a header
 line that opens over the boards, so switching a layer never covers the map being read. Each row is
