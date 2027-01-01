@@ -364,6 +364,52 @@ class UrbanTest {
         assertTrue(open.clear)
     }
 
+    // ---- Interior scan ------------------------------------------------------------------
+
+    @Test
+    fun `interior scan has floors, stairs, people, fence and walkway`() {
+        val b = bigBuilding("office")
+        val m = InteriorBuilder.build(b)
+        assertEquals(4, m.levels)
+        assertEquals(3.2f, m.floorHeightM, 0.001f)
+        assertEquals(12.8f, m.heightM, 0.001f)
+        assertTrue("rooms ${m.plan.rooms.size}", m.plan.rooms.size >= 4)
+        assertEquals(3, m.stairs.size)
+        assertEquals(3.2f, m.stairs[1].bottomZ, 0.001f)
+        assertEquals(6.4f, m.stairs[1].topZ, 0.001f)
+        val floor = m.stairs[1].bottomLeft
+        assertTrue("stair inside corridor", Earcut.contains(m.plan.corridor, floor))
+        assertTrue("people ${m.people.size}", m.people.size > 0)
+        assertTrue(m.people.size <= InteriorBuilder.MAX_PEOPLE)
+        assertTrue(m.people.any { it.floor == 3 })
+        assertEquals(4, m.fence.size)
+        assertEquals(5, m.walkway.size)
+    }
+
+    @Test
+    fun `interior scan caps levels and skips stairs in a one-room building`() {
+        val tall = InteriorBuilder.buildFromFootprint(
+            "id-tall",
+            listOf(Vec2(-10f, -8f), Vec2(10f, -8f), Vec2(10f, 8f), Vec2(-10f, 8f)),
+            "house",
+            40f,
+            null,
+        )
+        assertEquals(InteriorBuilder.MAX_LEVELS, tall.levels)
+        assertEquals(InteriorBuilder.MAX_LEVELS.toFloat(), tall.heightM / tall.floorHeightM, 0.001f)
+        assertTrue(tall.stairs.isNotEmpty())
+        val shed = InteriorBuilder.buildFromFootprint(
+            "id-shed",
+            listOf(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f)),
+            "shed",
+            3f,
+            null,
+        )
+        assertEquals(1, shed.levels)
+        assertTrue(shed.stairs.isEmpty())
+        assertTrue(shed.people.isNotEmpty())
+    }
+
     // ---- Exports ----------------------------------------------------------------------
 
     @Test

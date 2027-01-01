@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -55,6 +56,8 @@ import dev.skyward.rf.urban.Earcut
 import dev.skyward.rf.urban.EvacResult
 import dev.skyward.rf.urban.FloorPlan
 import dev.skyward.rf.urban.FloorPlanBuilder
+import dev.skyward.rf.urban.InteriorBuilder
+import dev.skyward.rf.urban.InteriorModel
 import dev.skyward.rf.urban.LocalFrame
 import dev.skyward.rf.urban.MultipathRay
 import dev.skyward.rf.urban.ObbFit
@@ -81,7 +84,9 @@ import kotlin.math.sin
  * 3D Urban Scanner: OpenStreetMap buildings around the phone, extruded to 3D.
  *
  * The screen has three pages:
- * - 3D: orbitable buildings. Drag to turn, zoom buttons to move in and out.
+ * - 3D: green holographic interior scan of the selected building: wireframe floors,
+ *   rooms, doors, stairs and people, with a yard fence and HUD. Drag to orbit, zoom
+ *   buttons to move in and out.
  * - PLAN: a procedural interior for the selected building: corridor, rooms, doors, exits,
  *   with optional RF heat map and evacuation routes. Exports to OBJ, GeoJSON and DXF.
  * - SIM: line of sight, 2.4 GHz link prediction and evacuation readout.
@@ -170,6 +175,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                 building = b,
                 mesh = BuildingMeshBuilder.build(poly, b.heightM.toFloat(), b.roofShape, baseZ),
                 selected = b.id == sel.id,
+                interior = if (b.id == sel.id) InteriorBuilder.build(b) else null,
             )
         }
         val obsLocal = observer?.let { frame.toLocal(it.lat, it.lon) }
@@ -364,6 +370,19 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                             color = Sky.textDim,
                             fontSize = 9.sp,
                         )
+                        val scanModel = scene?.buildings?.firstOrNull { it.selected }?.interior
+                        if (scanModel != null) {
+                            Text(
+                                "Green wireframe: ${scanModel.levels} level(s), " +
+                                    "${scanModel.plan.rooms.size} rooms, " +
+                                    "${scanModel.plan.doors.size + scanModel.plan.exits.size} doors and exits, " +
+                                    "${scanModel.people.size} people, stairs and fence. " +
+                                    "Procedural from the footprint; not a surveyed plan.",
+                                color = Sky.textDim,
+                                fontSize = 9.sp,
+                                lineHeight = 13.sp,
+                            )
+                        }
                         if (selected != null) {
                             BuildingInfoCard(selected, los?.let { if (it.clear) "CLEAR" else "BLOCKED" })
                         }
@@ -564,6 +583,7 @@ private data class RenderedBuilding(
     val building: Building,
     val mesh: BuildingMesh,
     val selected: Boolean,
+    val interior: InteriorModel? = null,
 )
 
 private data class Scene3D(
@@ -589,14 +609,22 @@ private fun Canvas3D(
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val selectedMesh = scene.buildings.firstOrNull { it.selected }?.mesh
-        val focusZ = if (selectedMesh != null) {
-            (selectedMesh.baseZ + selectedMesh.topZ) * 0.5f
-        } else 5f
+        val selected = scene.buildings.firstOrNull { it.selected }
+        val interior = selected?.interior
+        val green = Color(0xFF3CFF9A)
+        val greenDim = Color(0xFF1FA866)
+        val greenFaint = Color(0xFF0E5A38)
+        val amber = Color(0xFFFFC233)
+
+        val footprintBounds = interior?.let { FloorPlanBuilder.boundsOf(it.footprint) }
+        val extent = if (footprintBounds != null) {
+            max(footprintBounds.width, footprintBounds.height)
+        } else 20f
+        val focusZ = if (interior != null) interior.heightM * 0.45f else 5f
         val target = Vec3(0f, 0f, focusZ)
         val yaw = Math.toRadians(yawDeg.toDouble())
         val pitch = Math.toRadians(pitchDeg.toDouble())
-        val dist = 260f / zoom
+        val dist = (extent * 2.2f + 18f).coerceIn(30f, 520f) / zoom
         val cam = Vec3(
             target.x + (cos(pitch) * cos(yaw) * dist).toFloat(),
             target.y + (cos(pitch) * sin(yaw) * dist).toFloat(),
@@ -605,7 +633,7 @@ private fun Canvas3D(
         val fwd = normalize(target - cam)
         val right = normalize(cross(fwd, Vec3(0f, 0f, 1f)))
         val up = cross(right, fwd)
-        val focal = min(w, h) * 1.25f
+        val focal = min(w, h) * 1.15f
 
         fun project(v: Vec3): Vec3? {
             val d = v - cam
@@ -615,24 +643,234 @@ private fun Canvas3D(
             val dy = dot(d, up)
             return Vec3(w / 2f + dx / dz * focal, h / 2f - dy / dz * focal, dz)
         }
+        fun line(a: Vec3, b: Vec3, col: Color, width: Float = 1.2f) {
+            val pa = project(a) ?: return
+            val pb = project(b) ?: return
+            drawLine(col, Offset(pa.x, pa.y), Offset(pb.x, pb.y), strokeWidth = width)
+        }
+        fun line2(a: Vec2, b: Vec2, z: Float, col: Color, width: Float = 1.2f) =
+            line(Vec3(a.x, a.y, z), Vec3(b.x, b.y, z), col, width)
+        fun vline(p: Vec2, z0: Float, z1: Float, col: Color, width: Float = 1.2f) =
+            line(Vec3(p.x, p.y, z0), Vec3(p.x, p.y, z1), col, width)
 
-        // Ground grid at z = 0, relative to the scene's reference ground.
-        val gridColor = Color(0xFF122232)
-        val groundZ = 0f
-        var g = -300
-        while (g <= 300) {
-            val gf = g.toFloat()
-            val a1 = project(Vec3(gf, -300f, groundZ))
-            val b1 = project(Vec3(gf, 300f, groundZ))
-            if (a1 != null && b1 != null) {
-                drawLine(gridColor, Offset(a1.x, a1.y), Offset(b1.x, b1.y), strokeWidth = 1f)
+        // Ground grid, faint green.
+        val gridColor = Color(0xFF0C2A1C)
+        val gridStep = if (extent > 40f) 40f else 12f
+        val gridExtent = if (extent > 40f) 400f else 120f
+        var g = -gridExtent
+        while (g <= gridExtent) {
+            line2(Vec2(g, -gridExtent), Vec2(g, gridExtent), 0f, gridColor, 1f)
+            line2(Vec2(-gridExtent, g), Vec2(gridExtent, g), 0f, gridColor, 1f)
+            g += gridStep
+        }
+
+        // Other mapped buildings: dim wireframe shells.
+        for (rb in scene.buildings) {
+            if (rb.selected) continue
+            val mesh = rb.mesh
+            val seen = HashSet<Long>()
+            for (t in mesh.triangles) {
+                val pairs = arrayOf(t.a to t.b, t.b to t.c, t.c to t.a)
+                for ((i, j) in pairs) {
+                    val lo = min(i, j)
+                    val hi = max(i, j)
+                    val key = (lo.toLong() shl 32) or (hi.toLong() and 0xFFFFFFFFL)
+                    if (!seen.add(key)) continue
+                    line(mesh.vertices[lo], mesh.vertices[hi], greenFaint.copy(alpha = 0.7f), 1f)
+                }
             }
-            val a2 = project(Vec3(-300f, gf, groundZ))
-            val b2 = project(Vec3(300f, gf, groundZ))
-            if (a2 != null && b2 != null) {
-                drawLine(gridColor, Offset(a2.x, a2.y), Offset(b2.x, b2.y), strokeWidth = 1f)
+        }
+
+        if (interior != null) {
+            val plan = interior.plan
+            val fh = interior.floorHeightM
+
+            // Yard fence: rails, posts and top wire.
+            val fence = interior.fence
+            if (fence.size >= 3) {
+                val fenceCol = greenDim.copy(alpha = 0.55f)
+                val topCol = greenFaint.copy(alpha = 0.6f)
+                val zRail = 0.9f
+                val zTop = 1.5f
+                for (i in fence.indices) {
+                    val a = fence[i]
+                    val b = fence[(i + 1) % fence.size]
+                    line2(a, b, 0.05f, fenceCol, 1.1f)
+                    line2(a, b, zRail, fenceCol, 1f)
+                    line2(a, b, zTop, topCol, 1f)
+                    vline(a, 0.05f, zTop, fenceCol, 1.1f)
+                    val len = a.distanceTo(b)
+                    val posts = (len / 4f).roundToInt().coerceIn(1, 8)
+                    val dir = unit2(b - a)
+                    for (k in 1 until posts) {
+                        val p = a + dir * (len * k / posts)
+                        vline(p, 0.05f, zTop, fenceCol, 1f)
+                    }
+                }
             }
-            g += 40
+            // Crosswalk stripes from the exit to the fence.
+            for ((p, q) in interior.walkway) {
+                line2(p, q, 0.06f, amber.copy(alpha = 0.85f), 2.2f)
+            }
+
+            // Floor slabs and outer walls.
+            for (f in 0 until interior.levels) {
+                val z0 = f * fh
+                val z1 = z0 + fh
+                val pts = interior.footprint.map { project(Vec3(it.x, it.y, z0)) }
+                if (pts.all { it != null }) {
+                    val path = Path()
+                    val p0 = pts[0]!!
+                    path.moveTo(p0.x, p0.y)
+                    for (i in 1 until pts.size) {
+                        val p = pts[i]!!
+                        path.lineTo(p.x, p.y)
+                    }
+                    path.close()
+                    drawPath(path, green.copy(alpha = 0.05f))
+                }
+                val top = f == interior.levels - 1
+                for (i in interior.footprint.indices) {
+                    val a = interior.footprint[i]
+                    val b = interior.footprint[(i + 1) % interior.footprint.size]
+                    line2(
+                        a, b, z0,
+                        green.copy(alpha = if (top) 0.95f else 0.62f),
+                        if (top) 1.8f else 1.3f,
+                    )
+                }
+                val wallCol = green.copy(alpha = 0.32f)
+                for (p in interior.footprint) vline(p, z0, z1, wallCol, 1f)
+            }
+            // Open top floor: show the roof outline at full height.
+            val topZ = interior.levels * fh
+            for (i in interior.footprint.indices) {
+                val a = interior.footprint[i]
+                val b = interior.footprint[(i + 1) % interior.footprint.size]
+                line2(a, b, topZ, green.copy(alpha = 0.9f), 1.6f)
+            }
+
+            // Interior partition walls as glass-like quads.
+            val interiorWalls = plan.walls.filter {
+                it.lossDb <= FloorPlanBuilder.INTERIOR_LOSS_DB + 0.01
+            }
+            for (f in 0 until interior.levels) {
+                val z0 = f * fh
+                val z1 = z0 + fh
+                for (s in interiorWalls) {
+                    val a0 = project(Vec3(s.a.x, s.a.y, z0)) ?: continue
+                    val b0 = project(Vec3(s.b.x, s.b.y, z0)) ?: continue
+                    val b1 = project(Vec3(s.b.x, s.b.y, z1)) ?: continue
+                    val a1 = project(Vec3(s.a.x, s.a.y, z1)) ?: continue
+                    val path = Path()
+                    path.moveTo(a0.x, a0.y)
+                    path.lineTo(b0.x, b0.y)
+                    path.lineTo(b1.x, b1.y)
+                    path.lineTo(a1.x, a1.y)
+                    path.close()
+                    drawPath(path, green.copy(alpha = 0.055f))
+                    drawLine(green.copy(alpha = 0.42f), Offset(a0.x, a0.y), Offset(b0.x, b0.y), 1.1f)
+                    drawLine(green.copy(alpha = 0.32f), Offset(a1.x, a1.y), Offset(b1.x, b1.y), 1.1f)
+                    drawLine(green.copy(alpha = 0.28f), Offset(a0.x, a0.y), Offset(a1.x, a1.y), 1f)
+                    drawLine(green.copy(alpha = 0.28f), Offset(b0.x, b0.y), Offset(b1.x, b1.y), 1f)
+                }
+            }
+
+            // Stairs.
+            for (st in interior.stairs) {
+                var prevL: Vec3? = null
+                var prevR: Vec3? = null
+                val col = green.copy(alpha = 0.85f)
+                for (k in 0..st.steps) {
+                    val t = k.toFloat() / st.steps
+                    val z = st.bottomZ + (st.topZ - st.bottomZ) * t
+                    val l2 = st.bottomLeft + (st.topLeft - st.bottomLeft) * t
+                    val r2 = st.bottomRight + (st.topRight - st.bottomRight) * t
+                    val l = Vec3(l2.x, l2.y, z)
+                    val r = Vec3(r2.x, r2.y, z)
+                    line(l, r, col, 1.2f)
+                    val pl = prevL
+                    val pr = prevR
+                    if (pl != null) line(pl, l, col, 1.3f)
+                    if (pr != null) line(pr, r, col, 1.3f)
+                    prevL = l
+                    prevR = r
+                }
+            }
+
+            // Doors and exits in amber.
+            val sp = plan.spine
+            val along = if (sp.size >= 2 && sp[0].distanceTo(sp[1]) > 0.1f) unit2(sp[1] - sp[0]) else Vec2(1f, 0f)
+            val across = Vec2(-along.y, along.x)
+            fun portal(p: Vec2, half: Vec2, w: Float, hgt: Float, z0: Float, col: Color) {
+                val a = p + half
+                val b = p - half
+                vline(a, z0, z0 + hgt, col, w)
+                vline(b, z0, z0 + hgt, col, w)
+                line(Vec3(a.x, a.y, z0 + hgt), Vec3(b.x, b.y, z0 + hgt), col, w)
+            }
+            for (f in 0 until interior.levels) {
+                val z0 = f * fh
+                for (d in plan.doors) {
+                    if (d.exterior) {
+                        val c = Earcut.centroid(plan.footprint)
+                        val away = d.at - c
+                        val dir = if (away.length() > 0.1f) unit2(away) else across
+                        val n = Vec2(-dir.y, dir.x)
+                        portal(d.at, n * (d.width / 2f), 1.8f, 2.15f, z0, amber.copy(alpha = 0.95f))
+                        portal(d.at, dir * (d.width / 2f), 2.2f, 2.15f, z0, amber.copy(alpha = 0.95f))
+                    } else {
+                        portal(d.at, along * (d.width / 2f), 1.4f, 2.05f, z0, amber.copy(alpha = 0.6f))
+                    }
+                }
+                for (e in plan.exits) {
+                    portal(e, across * (0.95f / 2f), 2.4f, 2.25f, z0, amber)
+                }
+            }
+
+            // People silhouettes.
+            val personCol = green.copy(alpha = 0.82f)
+            for (p in interior.people) {
+                val zFeet = p.floor * fh
+                val feet = project(Vec3(p.at.x, p.at.y, zFeet)) ?: continue
+                val head = project(Vec3(p.at.x, p.at.y, zFeet + p.heightM)) ?: continue
+                val hpx = feet.y - head.y
+                if (hpx < 4f) continue
+                val u = hpx / 1.72f
+                val cx = (feet.x + head.x) / 2f
+                val headR = 0.11f * u
+                drawCircle(personCol, headR.coerceAtLeast(1.2f), Offset(cx, head.y + headR))
+                val neck = Offset(cx, head.y + headR * 2f)
+                val hip = Offset(cx, feet.y - 0.78f * u)
+                val wLine = (0.11f * u).coerceAtLeast(1.1f)
+                drawLine(personCol, neck, hip, wLine)
+                val shoulder = Offset(cx, head.y + 0.32f * u)
+                drawLine(personCol, shoulder, Offset(cx - 0.20f * u, hip.y - 0.08f * u), wLine * 0.8f)
+                drawLine(personCol, shoulder, Offset(cx + 0.20f * u, hip.y - 0.08f * u), wLine * 0.8f)
+                drawLine(personCol, hip, Offset(cx - 0.13f * u, feet.y), wLine)
+                drawLine(personCol, hip, Offset(cx + 0.13f * u, feet.y), wLine)
+            }
+
+            // Amber scan reticle near the building centre.
+            val c2 = footprintBounds?.centre
+            if (c2 != null) {
+                val rp = project(Vec3(c2.x, c2.y, fh * 0.9f))
+                if (rp != null) {
+                    val rc = Offset(rp.x, rp.y)
+                    drawCircle(amber.copy(alpha = 0.20f), 22f, rc)
+                    drawCircle(amber.copy(alpha = 0.9f), 22f, rc, style = Stroke(2f))
+                    drawCircle(amber, 4f, rc)
+                    val ticks = listOf(22f to 0f, -22f to 0f, 0f to 22f, 0f to -22f)
+                    for ((dx, dy) in ticks) {
+                        drawLine(
+                            amber.copy(alpha = 0.7f),
+                            Offset(rc.x + dx, rc.y + dy),
+                            Offset(rc.x + dx * 1.35f, rc.y + dy * 1.35f),
+                            1.5f,
+                        )
+                    }
+                }
+            }
         }
 
         // First Fresnel ellipsoid between the observer and the selected roof edge.
@@ -654,7 +892,7 @@ private fun Canvas3D(
             }
         }
 
-        // Lines of sight from the observer to the selected roof edge.
+        // Observer marker and line of sight.
         val from = scene.losFrom
         if (from != null) {
             val pf = project(from)
@@ -664,60 +902,94 @@ private fun Canvas3D(
                 drawCircle(Sky.cyan, 5f, Offset(pf.x, pf.y))
                 drawCircle(Sky.cyan.copy(alpha = 0.35f), 11f, Offset(pf.x, pf.y), style = Stroke(1.5f))
             }
-            val to = scene.losTo
-            val pt = project(to)
+            val pt = project(scene.losTo)
             if (pt != null && pf != null) {
-                drawLine(Sky.cyan.copy(alpha = 0.55f), Offset(pf.x, pf.y), Offset(pt.x, pt.y), 1.5f)
+                drawLine(Sky.cyan.copy(alpha = 0.45f), Offset(pf.x, pf.y), Offset(pt.x, pt.y), 1.2f)
             }
             if (pt != null) drawCircle(Sky.warn, 4f, Offset(pt.x, pt.y))
         }
 
-        // Painter's algorithm over every triangle.
-        data class TriDraw(val depth: Float, val a: Offset, val b: Offset, val c: Offset, val color: Color)
-        val draws = ArrayList<TriDraw>(scene.buildings.size * 16)
-        val light = normalize(Vec3(0.45f, -0.6f, 0.8f))
-        for (rb in scene.buildings) {
-            val mesh = rb.mesh
-            if (mesh.triangles.isEmpty()) continue
-            val projected = Array(mesh.vertices.size) { project(mesh.vertices[it]) }
-            val base = if (rb.selected) Color(0xFFF59E0B) else kindColor(rb.building.kind)
-            val roof = if (rb.selected) Color(0xFFFBBF24) else Color(
-                min(1f, base.red * 1.15f + 0.08f),
-                min(1f, base.green * 1.15f + 0.08f),
-                min(1f, base.blue * 1.15f + 0.08f),
+        // ---- HUD ----------------------------------------------------------------
+        val hud = green.copy(alpha = 0.55f)
+        val hm = 10f
+        val hl = 18f
+        drawLine(hud, Offset(hm, hm), Offset(hm + hl, hm), 1.4f)
+        drawLine(hud, Offset(hm, hm), Offset(hm, hm + hl), 1.4f)
+        drawLine(hud, Offset(w - hm, hm), Offset(w - hm - hl, hm), 1.4f)
+        drawLine(hud, Offset(w - hm, hm), Offset(w - hm, hm + hl), 1.4f)
+        drawLine(hud, Offset(hm, h - hm), Offset(hm + hl, h - hm), 1.4f)
+        drawLine(hud, Offset(hm, h - hm), Offset(hm, h - hm - hl), 1.4f)
+        drawLine(hud, Offset(w - hm, h - hm), Offset(w - hm - hl, h - hm), 1.4f)
+        drawLine(hud, Offset(w - hm, h - hm), Offset(w - hm, h - hm - hl), 1.4f)
+
+        // Radar sweep, top right.
+        val rc = Offset(w - 44f, 44f)
+        val rr = 26f
+        drawCircle(hud, rr, rc, style = Stroke(1.3f))
+        drawCircle(greenFaint.copy(alpha = 0.5f), rr * 0.55f, rc, style = Stroke(1f))
+        val sweepRad = Math.toRadians(((yawDeg * 2f) % 360f).toDouble())
+        val wedge = Path()
+        wedge.moveTo(rc.x, rc.y)
+        wedge.lineTo(
+            (rc.x + cos(sweepRad).toFloat() * rr).toFloat(),
+            (rc.y + sin(sweepRad).toFloat() * rr).toFloat(),
+        )
+        wedge.lineTo(
+            (rc.x + cos(sweepRad + 0.6).toFloat() * rr).toFloat(),
+            (rc.y + sin(sweepRad + 0.6).toFloat() * rr).toFloat(),
+        )
+        wedge.close()
+        drawPath(wedge, green.copy(alpha = 0.22f))
+        drawLine(
+            hud, rc,
+            Offset(
+                (rc.x + cos(sweepRad).toFloat() * rr).toFloat(),
+                (rc.y + sin(sweepRad).toFloat() * rr).toFloat(),
+            ),
+            1.4f,
+        )
+        drawCircle(amber, 3f, Offset(rc.x - rr * 0.4f, rc.y - rr * 0.3f))
+
+        // Left icon tiles.
+        val tile = 30f
+        val gap = 8f
+        for (i in 0 until 4) {
+            val x = 10f
+            val y = 30f + i * (tile + gap)
+            drawRoundRect(
+                color = hud,
+                topLeft = Offset(x, y),
+                size = Size(tile, tile),
+                cornerRadius = CornerRadius(6f, 6f),
+                style = Stroke(1.2f),
             )
-            for (t in mesh.triangles) {
-                val pa = projected[t.a] ?: continue
-                val pb = projected[t.b] ?: continue
-                val pc = projected[t.c] ?: continue
-                val va = mesh.vertices[t.a]
-                val vb = mesh.vertices[t.b]
-                val vc = mesh.vertices[t.c]
-                val n = normalize(cross(vb - va, vc - va))
-                val shade = 0.42f + 0.58f * abs(dot(n, light))
-                val c0 = if (t.part == PART_ROOF) roof else base
-                val col = Color(
-                    (c0.red * shade).coerceIn(0f, 1f),
-                    (c0.green * shade).coerceIn(0f, 1f),
-                    (c0.blue * shade).coerceIn(0f, 1f),
-                )
-                draws.add(
-                    TriDraw(
-                        (pa.z + pb.z + pc.z) / 3f,
-                        Offset(pa.x, pa.y), Offset(pb.x, pb.y), Offset(pc.x, pc.y), col,
-                    ),
-                )
+            val cx = x + tile / 2f
+            val cy = y + tile / 2f
+            when (i) {
+                0 -> { // cube
+                    val r = 7f
+                    drawRect(hud, Offset(cx - r, cy - r * 0.6f), Size(r * 2f, r * 1.7f), style = Stroke(1.2f))
+                    drawLine(hud, Offset(cx - r, cy - r * 0.6f), Offset(cx - r * 0.4f, cy - r * 1.2f), 1.1f)
+                    drawLine(hud, Offset(cx + r, cy - r * 0.6f), Offset(cx + r * 0.4f, cy - r * 1.2f), 1.1f)
+                    drawLine(hud, Offset(cx - r * 0.4f, cy - r * 1.2f), Offset(cx + r * 0.4f, cy - r * 1.2f), 1.1f)
+                }
+                1 -> { // dot grid
+                    for (a in -1..1) {
+                        for (b in -1..1) drawCircle(hud, 1.6f, Offset(cx + a * 7f, cy + b * 7f))
+                    }
+                }
+                2 -> { // person
+                    drawCircle(hud, 3f, Offset(cx, cy - 6f), style = Stroke(1.2f))
+                    drawLine(hud, Offset(cx, cy - 2f), Offset(cx, cy + 5f), 1.4f)
+                    drawLine(hud, Offset(cx, cy - 1f), Offset(cx - 5f, cy + 3f), 1.2f)
+                    drawLine(hud, Offset(cx, cy - 1f), Offset(cx + 5f, cy + 3f), 1.2f)
+                }
+                else -> { // crosshair
+                    drawCircle(hud, 6f, Offset(cx, cy), style = Stroke(1.2f))
+                    drawLine(hud, Offset(cx - 9f, cy), Offset(cx + 9f, cy), 1.1f)
+                    drawLine(hud, Offset(cx, cy - 9f), Offset(cx, cy + 9f), 1.1f)
+                }
             }
-        }
-        draws.sortByDescending { it.depth }
-        val path = Path()
-        for (d in draws) {
-            path.reset()
-            path.moveTo(d.a.x, d.a.y)
-            path.lineTo(d.b.x, d.b.y)
-            path.lineTo(d.c.x, d.c.y)
-            path.close()
-            drawPath(path, d.color)
         }
     }
 }
@@ -731,6 +1003,11 @@ private fun kindColor(kind: String): Color = when (kind.lowercase()) {
     "garage", "garages", "parking", "carport", "shed", "roof" -> Color(0xFF475569)
     "school", "university", "hospital", "church", "civic", "government", "kindergarten" -> Color(0xFF7DD3FC)
     else -> Color(0xFF60A5FA)
+}
+
+private fun unit2(v: Vec2): Vec2 {
+    val l = v.length()
+    return if (l < 1e-6f) Vec2(1f, 0f) else Vec2(v.x / l, v.y / l)
 }
 
 private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {

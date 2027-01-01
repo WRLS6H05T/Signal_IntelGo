@@ -502,6 +502,10 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 ## 3D Urban Scanner
 
 The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
+The selected building is drawn as a green holographic interior scan: wireframe floors,
+rooms, doors, stairs and people, with a yard fence, crosswalk stripes and a small HUD
+(corner brackets, radar, icon tiles). The interior is procedural from the footprint.
+Other nearby buildings are dim wireframe shells.
 It is keyless: one Overpass request (`way` and `relation` with `building`) finds candidate
 footprints with `building`, `building:levels`, `height` and `roof:shape`; the scanner sorts
 them by distance and maps only the nearest 10 around the phone. Open-Meteo gives the ground
@@ -518,8 +522,10 @@ more than 60 m. GPS restarts as soon as the first location permission is granted
 search widens to 2 km and then 5 km on the same server. The header shows the fix position,
 and the status names the position when no building is mapped within 5 km.
 
-- **3D**: footprints extruded to their height with flat, gabled, hipped or pyramidal roofs.
-  Drag to orbit, `+`/`-` to zoom, tap a building in the list to select it.
+- **3D**: green wireframe interior scan of the selected building. Floors come from the
+  height or levels tag, capped at 6. Rooms, walls, doors, stairs, people, the yard fence and
+  the amber crosswalk are generated from the footprint. Drag to orbit, `+`/`-` to zoom, tap
+  a building in the list to select it.
 - **PLAN**: a procedural interior from the footprint: a corridor along the long axis, rooms
   cut by binary space partitioning on each side (sized by building type), a door from every
   room to the corridor, exits at the corridor ends. `RF MAP` shows predicted 2.4 GHz RSSI
