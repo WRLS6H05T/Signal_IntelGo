@@ -113,61 +113,55 @@ internal fun HoloCanvas3D(
             drawPath(path, fill)
             drawPath(path, outline, style = Stroke(width))
         }
-        fun prism(fp: List<Vec2>, z0: Float, z1: Float, fill: Color, line: Color, width: Float, roofFill: Color, roofLine: Color) {
+        fun shade(c: Color, k: Float): Color = Color(
+            red = (c.red * k).coerceIn(0f, 1f),
+            green = (c.green * k).coerceIn(0f, 1f),
+            blue = (c.blue * k).coerceIn(0f, 1f),
+            alpha = c.alpha,
+        )
+        fun prism(
+            fp: List<Vec2>, z0: Float, z1: Float,
+            wallBase: Color, roofBase: Color, edge: Color,
+            width: Float, roofEdge: Color = edge,
+        ) {
             if (fp.size < 3) return
+            var area2 = 0.0
             for (i in fp.indices) {
                 val a = fp[i]
                 val b = fp[(i + 1) % fp.size]
+                area2 += a.x.toDouble() * b.y - b.x.toDouble() * a.y
+            }
+            val ccw = area2 >= 0.0
+            for (i in fp.indices) {
+                val a = fp[i]
+                val b = fp[(i + 1) % fp.size]
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                if (dx * dx + dy * dy < 1e-6f) continue
+                // Outward normal of this wall, so hidden walls are culled.
+                val nx = if (ccw) dy else -dy
+                val ny = if (ccw) -dx else dx
+                val mx = (a.x + b.x) / 2f
+                val my = (a.y + b.y) / 2f
+                if (nx * (cam.x - mx) + ny * (cam.y - my) <= 0f) continue
+                val nl = kotlin.math.sqrt(nx * nx + ny * ny).coerceAtLeast(1e-5f)
+                val ux = nx / nl
+                val uy = ny / nl
+                val lum = (0.68f + 0.32f * (ux * -0.55f + uy * 0.83f)).coerceIn(0.45f, 1.05f)
                 face(
                     listOf(
                         Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0),
                         Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1),
                     ),
-                    fill, line, width,
+                    shade(wallBase, lum), edge, width,
                 )
             }
-            face(fp.map { Vec3(it.x, it.y, z1) }, roofFill, roofLine, width + 0.4f)
-        }
-
-        // Named streets from OpenStreetMap: blue-grey lines on the ground, each with its name.
-        if (scene.streets.isNotEmpty()) {
-            val streetLine = Color(0xFF8FA3B8)
-            val streetText = Color(0xFFB4C4D4)
-            val streetPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                textSize = 10f * density
-                color = android.graphics.Color.argb(235, 180, 196, 212)
-                setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
-            }
-            for (st in scene.streets) {
-                val width = when (st.kind) {
-                    "motorway", "trunk", "primary",
-                    "motorway_link", "trunk_link", "primary_link" -> 4.4f
-                    "secondary", "tertiary", "secondary_link", "tertiary_link" -> 3.2f
-                    else -> 2.3f
-                }
-                var bestLen = 0f
-                var mid: Vec2? = null
-                for (seg in st.lines) {
-                    if (seg.size < 2) continue
-                    for (i in 0 until seg.size - 1) {
-                        val a = seg[i]
-                        val b = seg[i + 1]
-                        line2(a, b, 0.05f, streetLine.copy(alpha = 0.85f), width)
-                        val len = a.distanceTo(b)
-                        if (len > bestLen) {
-                            bestLen = len
-                            mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
-                        }
-                    }
-                }
-                val m = mid ?: continue
-                if (bestLen < 4f) continue
-                val p = project(Vec3(m.x, m.y, 0.05f)) ?: continue
-                if (p.x < -80f || p.y < -20f || p.x > w + 80f || p.y > h + 20f) continue
-                drawContext.canvas.nativeCanvas.drawText(st.name, p.x + 4f * density, p.y - 3f * density, streetPaint)
+            if (cam.z > z1) {
+                face(fp.map { Vec3(it.x, it.y, z1) }, shade(roofBase, 1.0f), roofEdge, width + 0.5f)
             }
         }
+        val streetCol = Color(0xFF8FA3B8)
+        val streetLabels = ArrayList<Pair<Vec2, String>>()
 
         // Ground grid, faint blue.
         val gridColor = Color(0xFF0C2338)
@@ -180,7 +174,34 @@ internal fun HoloCanvas3D(
             g += gridStep
         }
 
-        // Other mapped buildings: clean solid prisms, far to near.
+        // Named streets from OpenStreetMap: blue-grey lines on the ground.
+        for (st in scene.streets) {
+            val width = when (st.kind) {
+                "motorway", "trunk", "primary",
+                "motorway_link", "trunk_link", "primary_link" -> 4.4f
+                "secondary", "tertiary", "secondary_link", "tertiary_link" -> 3.2f
+                else -> 2.3f
+            }
+            var bestLen = 0f
+            var mid: Vec2? = null
+            for (seg in st.lines) {
+                if (seg.size < 2) continue
+                for (i in 0 until seg.size - 1) {
+                    val a = seg[i]
+                    val b = seg[i + 1]
+                    line2(a, b, 0.05f, streetCol.copy(alpha = 0.88f), width)
+                    val len = a.distanceTo(b)
+                    if (len > bestLen) {
+                        bestLen = len
+                        mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                    }
+                }
+            }
+            val m = mid
+            if (m != null && bestLen >= 4f) streetLabels.add(m to st.name)
+        }
+
+        // Other mapped buildings: solid shaded prisms with hidden walls culled, far to near.
         val others = scene.buildings.filter { !it.selected }.sortedByDescending { rb ->
             val fp = rb.mesh.footprint
             if (fp.isEmpty()) 0f else {
@@ -189,17 +210,19 @@ internal fun HoloCanvas3D(
                 kotlin.math.hypot(cx - cam.x, cy - cam.y).toFloat()
             }
         }
+        val wallBase = Color(0xFF0B3F5E)
+        val roofBase = Color(0xFF125B82)
         for (rb in others) {
             val bm = rb.mesh
             val fp = bm.footprint
             if (fp.size < 3) continue
             prism(
                 fp, bm.baseZ, bm.topZ,
-                fill = blue.copy(alpha = 0.10f),
-                line = blueFaint.copy(alpha = 0.95f),
+                wallBase = wallBase,
+                roofBase = roofBase,
+                edge = blue.copy(alpha = 0.75f),
                 width = 1.0f,
-                roofFill = blue.copy(alpha = 0.18f),
-                roofLine = blue.copy(alpha = 0.80f),
+                roofEdge = blue.copy(alpha = 0.90f),
             )
         }
 
@@ -209,11 +232,11 @@ internal fun HoloCanvas3D(
             val topZ = selBaseZ + selHeight
             prism(
                 fp, selBaseZ, topZ,
-                fill = blue.copy(alpha = 0.20f),
-                line = blue.copy(alpha = 0.95f),
+                wallBase = Color(0xFF145E86),
+                roofBase = Color(0xFF1B6F99),
+                edge = blue.copy(alpha = 0.98f),
                 width = 1.8f,
-                roofFill = blue.copy(alpha = 0.32f),
-                roofLine = blue.copy(alpha = 0.98f),
+                roofEdge = brightBlue.copy(alpha = 0.98f),
             )
 
             // Real site and indoor data from OpenStreetMap, when mapped.
@@ -273,6 +296,21 @@ internal fun HoloCanvas3D(
                         drawCircle(col, r, Offset(base.x, base.y))
                     }
                 }
+            }
+        }
+
+        // Street names above the buildings.
+        if (streetLabels.isNotEmpty()) {
+            val streetPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                textSize = 10f * density
+                color = android.graphics.Color.argb(235, 180, 196, 212)
+                setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
+            }
+            for ((m, name) in streetLabels) {
+                val p = project(Vec3(m.x, m.y, 0.05f)) ?: continue
+                if (p.x < -80f || p.y < -20f || p.x > w + 80f || p.y > h + 20f) continue
+                drawContext.canvas.nativeCanvas.drawText(name, p.x + 4f * density, p.y - 3f * density, streetPaint)
             }
         }
 

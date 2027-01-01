@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -65,6 +66,7 @@ import dev.skyward.rf.urban.LocalFrame
 import dev.skyward.rf.urban.MultipathRay
 import dev.skyward.rf.urban.RfGrid
 import dev.skyward.rf.urban.RfLink
+import dev.skyward.rf.urban.Street
 import dev.skyward.rf.urban.UrbanExport
 import dev.skyward.rf.urban.UrbanSim
 import dev.skyward.rf.urban.Vec2
@@ -147,8 +149,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     }
 
     val selected = state.buildings.firstOrNull { it.id == selectedId } ?: state.buildings.firstOrNull()
-    val refElev = remember(state.buildings) {
-        state.buildings.mapNotNull { it.baseElevM }.firstOrNull() ?: 0.0
+    val refElev = remember(selected?.id, state.buildings) {
+        selected?.baseElevM ?: state.buildings.mapNotNull { it.baseElevM }.firstOrNull() ?: 0.0
     }
     // Load the real OpenStreetMap indoor map for the selected building once it is known.
     LaunchedEffect(selected?.id, settings.offlineMode) {
@@ -229,28 +231,14 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             ).blockedFraction
         }
         // Only the street pieces near this building, clipped cleanly at the circle edge.
-        val streetRadius = max(focusExtent * 3.0f, 150f).coerceAtMost(320f)
-        fun clipToCircle(a: Vec2, b: Vec2, r: Float): Pair<Vec2, Vec2>? {
-            val ab = b - a
-            val A = ab.x * ab.x + ab.y * ab.y
-            val C = a.x * a.x + a.y * a.y - r * r
-            if (A < 1e-6f) return if (C <= 0f) a to b else null
-            val B = 2f * (a.x * ab.x + a.y * ab.y)
-            val disc = B * B - 4f * A * C
-            if (disc < 0f) return null
-            val sq = sqrt(disc)
-            val t0 = ((-B - sq) / (2f * A)).coerceIn(0f, 1f)
-            val t1 = ((-B + sq) / (2f * A)).coerceIn(0f, 1f)
-            if (t0 >= t1) return null
-            return Vec2(a.x + ab.x * t0, a.y + ab.y * t0) to Vec2(a.x + ab.x * t1, a.y + ab.y * t1)
-        }
+        val streetRadius = max(focusExtent * 4.0f, 260f).coerceAtMost(480f)
         val renderedStreets = ArrayList<SceneStreet>()
         for (st in state.streets) {
             val pts = st.points.map { frame.toLocal(it.lat, it.lon) }
             val lines = ArrayList<List<Vec2>>()
             var current: ArrayList<Vec2>? = null
             for (i in 0 until pts.size - 1) {
-                val clipped = clipToCircle(pts[i], pts[i + 1], streetRadius)
+                val clipped = clipSegmentToCircle(pts[i], pts[i + 1], streetRadius)
                 if (clipped == null) {
                     current = null
                     continue
@@ -335,7 +323,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 CsiEnvironmentCanvas(
                     origin, state.buildings, csiEchoes, selected?.id,
                     csiYaw, csiPitch, csiZoom,
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize(), state.streets,
                 )
             }
             // Thin header bar.
@@ -1111,6 +1099,21 @@ private fun unit2(v: Vec2): Vec2 {
     return if (l < 1e-6f) Vec2(1f, 0f) else Vec2(v.x / l, v.y / l)
 }
 
+private fun clipSegmentToCircle(a: Vec2, b: Vec2, r: Float): Pair<Vec2, Vec2>? {
+    val ab = b - a
+    val qa = ab.x * ab.x + ab.y * ab.y
+    val c = a.x * a.x + a.y * a.y - r * r
+    if (qa < 1e-6f) return if (c <= 0f) a to b else null
+    val qb = 2f * (a.x * ab.x + a.y * ab.y)
+    val disc = qb * qb - 4f * qa * c
+    if (disc < 0f) return null
+    val sq = sqrt(disc)
+    val t0 = ((-qb - sq) / (2f * qa)).coerceIn(0f, 1f)
+    val t1 = ((-qb + sq) / (2f * qa)).coerceIn(0f, 1f)
+    if (t0 >= t1) return null
+    return Vec2(a.x + ab.x * t0, a.y + ab.y * t0) to Vec2(a.x + ab.x * t1, a.y + ab.y * t1)
+}
+
 private fun closestPoint(a: Vec2, b: Vec2, p: Vec2): Vec2 {
     val ab = b - a
     val len2 = ab.x * ab.x + ab.y * ab.y
@@ -1325,6 +1328,7 @@ private fun CsiEnvironmentCanvas(
     pitchDeg: Float = 32f,
     zoom: Float = 1f,
     modifier: Modifier = Modifier,
+    streets: List<Street> = emptyList(),
 ) {
     Canvas(modifier) {
       try {
@@ -1392,6 +1396,28 @@ private fun CsiEnvironmentCanvas(
             }
         }
 
+        fun shade(c: Color, k: Float): Color = Color(
+            red = (c.red * k).coerceIn(0f, 1f),
+            green = (c.green * k).coerceIn(0f, 1f),
+            blue = (c.blue * k).coerceIn(0f, 1f),
+            alpha = c.alpha,
+        )
+        fun facePath(pts: List<Vec3>): List<Offset>? {
+            val out = ArrayList<Offset>(pts.size)
+            for (v in pts) out.add(project(v) ?: return null)
+            return out
+        }
+        fun fillFace(pts: List<Vec3>, fill: Color, edge: Color, width: Float) {
+            val p = facePath(pts) ?: return
+            if (p.size < 3) return
+            val path = Path()
+            path.moveTo(p[0].x, p[0].y)
+            for (i in 1 until p.size) path.lineTo(p[i].x, p[i].y)
+            path.close()
+            drawPath(path, fill)
+            drawPath(path, edge, style = Stroke(width))
+        }
+
         // Ground grid and range circles around the observer.
         val step = if (half > 100f) 40f else 12f
         val gridR = half * 1.5f
@@ -1405,52 +1431,105 @@ private fun CsiEnvironmentCanvas(
             groundCircle(half * i / 4f, Sky.cyan.copy(alpha = 0.14f), 1f, 0.03f)
         }
 
-        // Buildings as real extruded prisms, far to near.
-        for ((b, poly, height) in local.sortedByDescending { bld ->
-            val n0 = max(1, bld.second.size)
-            val cx = bld.second.sumOf { it.x.toDouble() } / n0
-            val cy = bld.second.sumOf { it.y.toDouble() } / n0
-            kotlin.math.hypot(cx - cam.x, cy - cam.y)
-        }) {
+        // Named streets on the ground, clipped to the map circle.
+        val streetCol = Color(0xFF8FA3B8)
+        val streetLabels = ArrayList<Pair<Vec2, String>>()
+        for (st in streets) {
+            val width = when (st.kind) {
+                "motorway", "trunk", "primary",
+                "motorway_link", "trunk_link", "primary_link" -> 4.4f
+                "secondary", "tertiary", "secondary_link", "tertiary_link" -> 3.2f
+                else -> 2.3f
+            }
+            val pts = st.points.map { frame.toLocal(it.lat, it.lon) }
+            var bestLen = 0f
+            var mid: Vec2? = null
+            for (i in 0 until pts.size - 1) {
+                val clipped = clipSegmentToCircle(pts[i], pts[i + 1], half) ?: continue
+                val (a, b) = clipped
+                seg(Vec3(a.x, a.y, 0.04f), Vec3(b.x, b.y, 0.04f), streetCol.copy(alpha = 0.85f), width)
+                val len = a.distanceTo(b)
+                if (len > bestLen) {
+                    bestLen = len
+                    mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                }
+            }
+            val m = mid
+            if (m != null && bestLen >= 4f) streetLabels.add(m to st.name)
+        }
+
+        // Buildings as solid shaded prisms with hidden walls culled, far to near.
+        val elevRef = buildings.mapNotNull { it.baseElevM }.firstOrNull() ?: 0.0
+        val ordered = local.filter { it.first.id == selectedId } +
+            local.filter { it.first.id != selectedId }.sortedByDescending { bld ->
+                val n0 = max(1, bld.second.size)
+                val cx = bld.second.sumOf { it.x.toDouble() } / n0
+                val cy = bld.second.sumOf { it.y.toDouble() } / n0
+                kotlin.math.hypot(cx - cam.x, cy - cam.y)
+            }
+        for ((b, poly, height) in ordered) {
             if (poly.size < 3) continue
-            val base = poly.map { project(Vec3(it.x, it.y, 0f)) }
-            val top = poly.map { project(Vec3(it.x, it.y, height)) }
-            if (base.any { it == null } || top.any { it == null }) continue
+            val baseZ = ((b.baseElevM ?: elevRef) - elevRef).toFloat().coerceIn(-40f, 40f)
+            val topZ = baseZ + height
             val selected = b.id == selectedId
             val baseCol = kindColor(b.kind)
-            val wallCol = if (selected) Sky.text else baseCol
             val n = poly.size
+            var area2 = 0.0
             for (i in 0 until n) {
-                val j = (i + 1) % n
-                val p0 = base[i]!!
-                val p1 = base[j]!!
-                val p2 = top[j]!!
-                val p3 = top[i]!!
-                val wall = Path().apply {
-                    moveTo(p0.x, p0.y)
-                    lineTo(p1.x, p1.y)
-                    lineTo(p2.x, p2.y)
-                    lineTo(p3.x, p3.y)
-                    close()
-                }
-                drawPath(wall, wallCol.copy(alpha = if (selected) 0.22f else 0.14f))
-                drawPath(wall, wallCol.copy(alpha = if (selected) 0.95f else 0.70f), style = Stroke(if (selected) 1.8f else 1.1f))
+                val a = poly[i]
+                val c = poly[(i + 1) % n]
+                area2 += a.x.toDouble() * c.y - c.x.toDouble() * a.y
             }
-            val roof = Path().apply {
-                val p0 = top[0]!!
-                moveTo(p0.x, p0.y)
-                for (i in 1 until n) {
-                    val q = top[i]!!
-                    lineTo(q.x, q.y)
-                }
-                close()
+            val ccw = area2 >= 0.0
+            for (i in 0 until n) {
+                val a = poly[i]
+                val c = poly[(i + 1) % n]
+                val dx = c.x - a.x
+                val dy = c.y - a.y
+                if (dx * dx + dy * dy < 1e-6f) continue
+                val nx = if (ccw) dy else -dy
+                val ny = if (ccw) -dx else dx
+                val mx = (a.x + c.x) / 2f
+                val my = (a.y + c.y) / 2f
+                if (nx * (cam.x - mx) + ny * (cam.y - my) <= 0f) continue
+                val nl = kotlin.math.sqrt(nx * nx + ny * ny).coerceAtLeast(1e-5f)
+                val ux = nx / nl
+                val uy = ny / nl
+                val lum = (0.68f + 0.32f * (ux * -0.55f + uy * 0.83f)).coerceIn(0.45f, 1.05f)
+                val fill = shade(baseCol, if (selected) lum * 1.12f else lum)
+                fillFace(
+                    listOf(
+                        Vec3(a.x, a.y, baseZ), Vec3(c.x, c.y, baseZ),
+                        Vec3(c.x, c.y, topZ), Vec3(a.x, a.y, topZ),
+                    ),
+                    fill,
+                    if (selected) Sky.text else shade(baseCol, 1.25f).copy(alpha = 0.9f),
+                    if (selected) 1.8f else 1.1f,
+                )
             }
-            drawPath(roof, baseCol.copy(alpha = if (selected) 0.45f else 0.30f))
-            drawPath(
-                roof,
-                if (selected) Sky.text else baseCol.copy(alpha = 0.95f),
-                style = Stroke(if (selected) 2.4f else 1.3f),
-            )
+            if (cam.z > topZ) {
+                fillFace(
+                    poly.map { Vec3(it.x, it.y, topZ) },
+                    shade(baseCol, if (selected) 1.25f else 1.05f),
+                    if (selected) Sky.text else shade(baseCol, 1.35f),
+                    if (selected) 2.4f else 1.3f,
+                )
+            }
+        }
+
+        // Street names above the buildings.
+        if (streetLabels.isNotEmpty()) {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                textSize = 10f * density
+                color = android.graphics.Color.argb(235, 180, 196, 212)
+                setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
+            }
+            for ((m, name) in streetLabels) {
+                val p = project(Vec3(m.x, m.y, 0.05f)) ?: continue
+                if (p.x < -80f || p.y < -20f || p.x > w + 80f || p.y > h + 20f) continue
+                drawContext.canvas.nativeCanvas.drawText(name, p.x + 4f * density, p.y - 3f * density, paint)
+            }
         }
 
         // CSI links drawn on the 3D ground plane.

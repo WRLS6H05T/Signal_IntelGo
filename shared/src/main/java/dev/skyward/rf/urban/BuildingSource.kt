@@ -96,6 +96,9 @@ class BuildingSource(http: OkHttpClient) {
         )
         const val SEARCH_RADIUS_M = 600
 
+        /** Radius of the separate street query, wider than the first building scan. */
+        const val STREET_RADIUS_M = 2_000
+
         /** Search radii tried in order while the map has no footprints nearby. */
         val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
         const val NEAREST_BUILDINGS = 60
@@ -126,6 +129,22 @@ class BuildingSource(http: OkHttpClient) {
                 // Named streets, drawn as blue-grey lines with their names in the 3D viewer.
                 appendLine(
                     "  way(around:$radiusM,$lat,$lon)[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service|pedestrian|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$\"];"
+                )
+                appendLine(");")
+                append("out geom;")
+            }
+        }
+
+        /** One Overpass request for named roads around a point, with inline geometry. */
+        fun streetQuery(observer: LatLon, radiusM: Int = STREET_RADIUS_M): String {
+            val lat = String.format(Locale.US, "%.5f", observer.lat)
+            val lon = String.format(Locale.US, "%.5f", observer.lon)
+            val timeout = if (radiusM > 1_000) 40 else 25
+            return buildString {
+                appendLine("[out:json][timeout:$timeout];")
+                appendLine("(")
+                appendLine(
+                    "  way(around:$radiusM,$lat,$lon)[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service|pedestrian|road|track|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$\"];"
                 )
                 appendLine(");")
                 append("out geom;")
@@ -328,6 +347,11 @@ class BuildingSource(http: OkHttpClient) {
                     // Enough buildings, or the widest radius done: stop widening.
                     if (found.size >= NEAREST_BUILDINGS) break
                     if (radius == SEARCH_RADII_M.last()) break
+                }
+                // Named streets come from a separate, wider query so the 3D views show the
+                // street grid around the selected building, not only the first 600 m circle.
+                runCatching { fetchStreets(observer) }.getOrNull()?.forEach { st ->
+                    streetMap.putIfAbsent(st.id, st)
                 }
                 // FEMA USA Structures fills gaps with real footprints (US only, keyless).
                 // Homes and shops are often there when OpenStreetMap has few footprints.
@@ -877,6 +901,33 @@ class BuildingSource(http: OkHttpClient) {
         )
     }
 
+    /** Named roads from Overpass around [observer], with the same server fallbacks. */
+    private fun fetchStreets(observer: LatLon, radiusM: Int = STREET_RADIUS_M): List<Street> {
+        val q = streetQuery(observer, radiusM)
+        for (endpoint in ENDPOINTS) {
+            try {
+                val attemptClient = client.newBuilder()
+                    .callTimeout(20, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url(endpoint.toHttpUrl())
+                    .header("User-Agent", UA)
+                    .post(FormBody.Builder().add("data", q).build())
+                    .build()
+                val streets = attemptClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val body = resp.body?.string().orEmpty()
+                    val parsed = parse(body, observer, radiusM)
+                    if (parsed.status.startsWith("Overpass")) emptyList() else parsed.streets
+                }
+                if (streets.isNotEmpty()) return streets
+            } catch (e: Exception) {
+                // Try the next public Overpass server.
+            }
+        }
+        return emptyList()
+    }
+
     // ---- GlobalBuildingAtlas LoD1 via Source Cooperative Parquet mirror -----------------
 
     /**
@@ -1109,6 +1160,7 @@ class BuildingSource(http: OkHttpClient) {
                 // Named roads only: the viewer labels every street it draws, and an unnamed
                 // service lane would add a blue-grey line with no name on it.
                 val name = tags["name"]?.trim().orEmpty()
+                    .ifEmpty { tags["ref"]?.trim().orEmpty() }
                 if (name.isNotEmpty()) {
                     val line = ringOf(o["geometry"] as? JsonArray)
                     if (line.size >= 2) {
