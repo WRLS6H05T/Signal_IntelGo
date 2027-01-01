@@ -68,6 +68,7 @@ import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
@@ -101,12 +102,21 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
 
-    // Run on the app scope and key only on having a fix, so GPS updates do not cancel
-    // a building request that is still downloading.
+    // Runs on the app scope, keyed only on having a fix, so GPS updates do not cancel a
+    // request that is still downloading. It retries while no scan has succeeded yet, and
+    // reloads after a move of more than 60 m. BuildingSource throttles failed retries.
     LaunchedEffect(observer != null, settings.offlineMode) {
-        val o = observer
-        if (o != null && state.centre == null && !state.loading && !settings.offlineMode) {
-            c.scope.launch { c.urban.refresh(o) }
+        if (observer == null || settings.offlineMode) return@LaunchedEffect
+        while (true) {
+            val o = c.observer.value
+            val s = c.urban.state.value
+            if (o != null && !s.loading) {
+                val c0 = s.centre
+                val needs = c0 == null ||
+                    Geo.distanceM(c0.lat, c0.lon, o.lat, o.lon) > 60.0
+                if (needs && !s.loading) c.urban.refresh(o)
+            }
+            delay(5_000L)
         }
     }
 

@@ -56,6 +56,12 @@ class BuildingSource(http: OkHttpClient) {
         const val DEFAULT_LEVELS = 2
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
 
+        /** Longer waits than a normal feed: Overpass queues a request before it scans. */
+        private const val TOTAL_BUDGET_MS = 150_000L
+
+        /** Gap before an automatic retry after a failed scan. */
+        private const val RETRY_GAP_MS = 15_000L
+
         /** One Overpass request for building footprints and tags around a point. */
         fun query(observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): String {
             val lat = String.format(Locale.US, "%.5f", observer.lat)
@@ -104,10 +110,15 @@ class BuildingSource(http: OkHttpClient) {
         }
     }
 
+    /**
+     * Each Overpass attempt gets a share of [TOTAL_BUDGET_MS], because the server can queue a
+     * request for longer than the query itself takes. The earlier 40 s limit cancelled slow
+     * answers before they arrived, and the tab then stayed empty for good.
+     */
     private val client: OkHttpClient = http.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -118,9 +129,14 @@ class BuildingSource(http: OkHttpClient) {
     @Volatile
     private var inFlight = false
 
+    @Volatile
+    private var nextAttemptMs = 0L
+
     /** Fetches the nearest buildings and their terrain height around [observer]. */
     suspend fun refresh(observer: LatLon, force: Boolean = false) {
         if (inFlight) return
+        val now = System.currentTimeMillis()
+        if (!force && now < nextAttemptMs) return
         val prev = _state.value
         if (!force && prev.centre != null &&
             Geo.distanceM(prev.centre.lat, prev.centre.lon, observer.lat, observer.lon) < 30.0 &&
@@ -134,7 +150,15 @@ class BuildingSource(http: OkHttpClient) {
             withContext(Dispatchers.IO) {
                 var lastError = "Buildings: network error"
                 val q = query(observer)
-                for (endpoint in ENDPOINTS) {
+                val deadline = now + TOTAL_BUDGET_MS
+                for ((index, endpoint) in ENDPOINTS.withIndex()) {
+                    val left = ENDPOINTS.size - index
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining < 5_000L) break
+                    val budget = maxOf(5_000L, remaining / left)
+                    val attemptClient = client.newBuilder()
+                        .callTimeout(budget, TimeUnit.MILLISECONDS)
+                        .build()
                     val label = endpoint.substringAfter("://").substringBefore("/")
                     val parsed = try {
                         val req = Request.Builder()
@@ -142,7 +166,7 @@ class BuildingSource(http: OkHttpClient) {
                             .header("User-Agent", UA)
                             .post(FormBody.Builder().add("data", q).build())
                             .build()
-                        client.newCall(req).execute().use { resp ->
+                        attemptClient.newCall(req).execute().use { resp ->
                             val body = resp.body?.string().orEmpty()
                             if (!resp.isSuccessful) {
                                 lastError = "Overpass HTTP ${resp.code} ($label)"
@@ -162,6 +186,7 @@ class BuildingSource(http: OkHttpClient) {
                     if (parsed == null) continue
 
                     if (parsed.buildings.isEmpty()) {
+                        nextAttemptMs = 0L
                         _state.value = UrbanState(
                             buildings = emptyList(),
                             centre = observer,
@@ -174,6 +199,7 @@ class BuildingSource(http: OkHttpClient) {
                     val withElev = addElevation(parsed.buildings, observer)
                     val status = "${withElev.size} nearest buildings" +
                         (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
+                    nextAttemptMs = 0L
                     _state.value = UrbanState(
                         buildings = withElev,
                         centre = observer,
@@ -183,11 +209,14 @@ class BuildingSource(http: OkHttpClient) {
                     )
                     return@withContext
                 }
+                nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
                 _state.value = prev.copy(loading = false, status = lastError)
             }
         } catch (e: IOException) {
+            nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
             _state.value = prev.copy(loading = false, status = "Buildings: ${e.message ?: "network error"}")
         } catch (e: Exception) {
+            nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
             _state.value = prev.copy(loading = false, status = "Buildings: ${e.message ?: "error"}")
         } finally {
             inFlight = false
@@ -200,6 +229,12 @@ class BuildingSource(http: OkHttpClient) {
             ?: return UrbanState(status = "Overpass: bad answer")
         val elements = root["elements"] as? JsonArray
             ?: return UrbanState(status = "Overpass: no elements")
+        // A server timeout or busy signal can come back as HTTP 200 with a remark and no
+        // elements. That is a failed query, not an empty map, so the next server is tried.
+        val remark = root.str("remark")?.trim().orEmpty()
+        if (remark.isNotEmpty() && elements.isEmpty()) {
+            return UrbanState(status = "Overpass: $remark")
+        }
         val frame = LocalFrame(observer.lat, observer.lon)
         val out = ArrayList<Building>(elements.size)
         val seen = HashSet<String>()

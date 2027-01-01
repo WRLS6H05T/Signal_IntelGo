@@ -78,6 +78,10 @@ fun AppRoot(c: Container) {
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        // The first launch asks for location after Container.start() already ran, so the
+        // tracker skipped itself for lack of permission. Start it again as soon as the
+        // user grants the permission, or no feature gets a GPS fix until the next launch.
+        if (c.settingsStore.current.gpsEnabled) c.location.start()
         if (c.settingsStore.current.watchHudEnabled) c.watchHud.retryNow()
     }
 

@@ -141,6 +141,19 @@ class UrbanTest {
     }
 
     @Test
+    fun `an Overpass remark with no elements is an error, not an empty map`() {
+        val source = BuildingSource(OkHttpClient())
+        val timedOut = source.parse(
+            """{"version":0.6,"remark":"runtime error: Query timed out","elements":[]}""",
+            here,
+        )
+        assertTrue(timedOut.status.startsWith("Overpass"))
+        assertTrue(timedOut.buildings.isEmpty())
+        val empty = source.parse("""{"version":0.6,"elements":[]}""", here)
+        assertEquals("No mapped buildings near you", empty.status)
+    }
+
+    @Test
     fun `elevation answer is read in order`() {
         val source = BuildingSource(OkHttpClient())
         val values = source.parseElevation("""{"elevation":[12.5,13.2]}""", 2)

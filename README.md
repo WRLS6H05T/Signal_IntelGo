@@ -510,7 +510,11 @@ the map has neither tag; the card and the GeoJSON name that source. USA Structur
 ORNL) and Microsoft Global ML Building Footprints are bulk downloads rather than point
 queries, so they are not fetched. The scan starts when the phone has a fix and does not
 cancel when the GPS updates. It sends a POST request and tries two fallback Overpass servers
-if the main server fails or is busy. Tap `SCAN HERE` to force a new scan.
+if the main server fails or is busy. A request waits up to 150 s in total, because Overpass
+queues a request before it scans. A busy or timed-out answer is not taken as an empty map.
+While no scan has succeeded, the tab retries every 15 s, and it loads again after moving
+more than 60 m. GPS restarts as soon as the first location permission is granted. Tap
+`SCAN HERE` to force a new scan.
 
 - **3D**: footprints extruded to their height with flat, gabled, hipped or pyramidal roofs.
   Drag to orbit, `+`/`-` to zoom, tap a building in the list to select it.
