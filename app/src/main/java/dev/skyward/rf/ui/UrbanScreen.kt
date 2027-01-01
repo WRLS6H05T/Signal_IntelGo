@@ -64,6 +64,7 @@ import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
 import dev.skyward.rf.urban.LocalFrame
 import dev.skyward.rf.urban.MultipathRay
+import dev.skyward.rf.urban.Rect2
 import dev.skyward.rf.urban.RfGrid
 import dev.skyward.rf.urban.RfLink
 import dev.skyward.rf.urban.Street
@@ -114,6 +115,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     var selectedId by remember { mutableStateOf<String?>(null) }
     val density = LocalDensity.current.density
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
+    // SOLO hides every other building, street and marker in both 3D views.
+    var soloSelected by remember { mutableStateOf(false) }
+    // Hand-drawn plan strokes per building, in building local metres.
+    var sketches by remember { mutableStateOf<Map<String, List<List<Vec2>>>>(emptyMap()) }
+    var drawPlan by remember { mutableStateOf(false) }
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -189,13 +195,17 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         else UrbanSim.losToBuilding(o, refElev, selected, state.buildings)
     }
     // 3D scene: frame at the selected building's centre, observer at its true offset.
-    val scene = remember(selected?.id, state.buildings, observer, refElev, indoorState.map) {
+    val scene = remember(selected?.id, state.buildings, observer, refElev, indoorState.map, soloSelected) {
         val sel = selected
         if (sel == null) return@remember null
         val frame = LocalFrame(sel.centre.lat, sel.centre.lon)
-        // Draw every building in the scan, the same set the CSI 3D map shows.
-        val list = state.buildings
-            .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
+        // Draw every building in the scan, or only the selected one when SOLO is on.
+        val list = if (soloSelected) {
+            listOf(sel)
+        } else {
+            state.buildings
+                .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
+        }
         val rendered = list.map { b ->
             val poly = b.footprint.map { frame.toLocal(it.lat, it.lon) }
             // All buildings sit on the same flat ground grid. Terrain height is shown on
@@ -263,18 +273,18 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     current = line
                 }
             }
-            if (lines.isNotEmpty()) {
+            if (lines.isNotEmpty() && !soloSelected) {
                 renderedStreets.add(SceneStreet(st.name, lines, st.kind))
             }
         }
         Scene3D(
             buildings = rendered,
             streets = renderedStreets,
-            observer = obsLocal,
+            observer = if (soloSelected) null else obsLocal,
             selectedTopZ = roofZ,
-            losFrom = fromVec,
+            losFrom = if (soloSelected) null else fromVec,
             losTo = toVec,
-            fresnelRings = rings,
+            fresnelRings = if (soloSelected) emptyList() else rings,
             fresnelMidM = midR,
             fresnelBlocked = blocked,
         )
@@ -331,9 +341,13 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     },
             ) {
                 CsiEnvironmentCanvas(
-                    origin, state.buildings, csiEchoes, selected?.id,
+                    origin,
+                    if (soloSelected) listOfNotNull(selected) else state.buildings,
+                    if (soloSelected) emptyList() else csiEchoes, selected?.id,
                     csiYaw, csiPitch, csiZoom,
-                    Modifier.fillMaxSize(), state.streets,
+                    Modifier.fillMaxSize(),
+                    if (soloSelected) emptyList() else state.streets,
+                    indoorState.map?.takeIf { it.buildingId == selected?.id },
                 )
             }
             // Thin header bar.
@@ -367,6 +381,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 BuildingLimitChips(limit, chooseLimit)
+                UrbanChip("SOLO", soloSelected, enabled = selected != null) {
+                    soloSelected = !soloSelected
+                }
             }
             // Bottom-left info.
             Column(
@@ -604,6 +621,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 BuildingLimitChips(limit, chooseLimit)
+                UrbanChip("SOLO", soloSelected, enabled = selected != null) {
+                    soloSelected = !soloSelected
+                }
             }
             // Compact selected-building line at the bottom left.
             if (selected != null) {
@@ -731,6 +751,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 BuildingLimitChips(limit, chooseLimit)
+                UrbanChip("SOLO", soloSelected, enabled = selected != null) {
+                    soloSelected = !soloSelected
+                }
                 Spacer(Modifier.weight(1f))
                 UrbanChip(
                     if (state.loading) "SCANNING..." else "SCAN HERE",
@@ -956,25 +979,133 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 1 -> {
                     val sel = selected
                     if (sel != null) {
+                        val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
+                        val localFp = remember(sel.id, sel.footprint) {
+                            sel.footprint.map { frameObj.toLocal(it.lat, it.lon) }
+                        }
                         val map = indoorState.map?.takeIf { it.buildingId == sel.id }
-                        if (map == null || (map.isEmpty && map.parking.isEmpty())) {
+                        val fpBounds = remember(sel.id, localFp) { FloorPlanBuilder.boundsOf(localFp) }
+                        val sketchBounds = remember(fpBounds) {
+                            Rect2(fpBounds.minX - 1.5f, fpBounds.minY - 1.5f, fpBounds.maxX + 1.5f, fpBounds.maxY + 1.5f)
+                        }
+                        val selStrokes = sketches[sel.id].orEmpty()
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            UrbanChip("FIT", false, enabled = true) {
+                                planPanX = 0f
+                                planPanY = 0f
+                                planZoom = 1f
+                            }
+                            UrbanChip("DRAW", drawPlan, enabled = true) {
+                                drawPlan = !drawPlan
+                                planPanX = 0f
+                                planPanY = 0f
+                                planZoom = 1f
+                            }
+                            UrbanChip("-", false, enabled = true) {
+                                planZoom = (planZoom / 1.3f).coerceIn(0.3f, 20f)
+                            }
+                            UrbanChip("+", false, enabled = true) {
+                                planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f)
+                            }
+                            if (drawPlan) {
+                                UrbanChip("CLEAR", false, enabled = selStrokes.isNotEmpty()) {
+                                    sketches = sketches + (sel.id to emptyList())
+                                }
+                            }
+                        }
+                        if (drawPlan) {
+                            val latestStrokes = rememberUpdatedState(selStrokes)
+                            val latestOnStrokes = rememberUpdatedState<(List<List<Vec2>>) -> Unit> { next ->
+                                sketches = sketches + (sel.id to next)
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF05071A))
+                                    .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
+                                    .pointerInput(sel.id, drawPlan) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val view0 = SketchView(
+                                                sketchBounds, size.width.toFloat(), size.height.toFloat(),
+                                                planPanX, planPanY, planZoom,
+                                            )
+                                            val committed = latestStrokes.value
+                                            var stroke: ArrayList<Vec2>? = ArrayList<Vec2>().also { list ->
+                                                list.add(view0.toWorld(down.position))
+                                                latestOnStrokes.value(committed + listOf(list.toList()))
+                                            }
+                                            var hadTwo = false
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                val pressed = event.changes.filter { it.pressed }
+                                                if (pressed.isEmpty()) break
+                                                if (pressed.size == 1 && stroke != null) {
+                                                    val ch = pressed[0]
+                                                    val view = SketchView(
+                                                        sketchBounds, size.width.toFloat(), size.height.toFloat(),
+                                                        planPanX, planPanY, planZoom,
+                                                    )
+                                                    val point = view.toWorld(ch.position)
+                                                    if (stroke.isEmpty() || stroke.last().distanceTo(point) >= 0.12f) {
+                                                        stroke.add(point)
+                                                        latestOnStrokes.value(committed + listOf(stroke.toList()))
+                                                    }
+                                                    ch.consume()
+                                                    hadTwo = false
+                                                } else {
+                                                    stroke = null
+                                                    val a = pressed[0]
+                                                    val b = pressed[1]
+                                                    val curD = (a.position - b.position).getDistance()
+                                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                                    if (!hadTwo) {
+                                                        hadTwo = true
+                                                    } else {
+                                                        if (prevD > 1f && curD > 1f) {
+                                                            planZoom = (planZoom * (curD / prevD))
+                                                                .coerceIn(0.3f, 20f)
+                                                        }
+                                                        val pan = (a.position + b.position) / 2f -
+                                                            (a.previousPosition + b.previousPosition) / 2f
+                                                        planPanX += pan.x
+                                                        planPanY += pan.y
+                                                    }
+                                                    a.consume()
+                                                    b.consume()
+                                                }
+                                            } while (true)
+                                        }
+                                    },
+                            ) {
+                                PlanSketchCanvas(
+                                    sketchBounds, localFp, selStrokes,
+                                    planPanX, planPanY, planZoom,
+                                    Modifier.fillMaxWidth().height(360.dp),
+                                )
+                            }
+                            Text(
+                                "Draw a plan with one finger inside the real footprint outline. " +
+                                    "Two fingers move and pinch to scale it up. + and - also scale. " +
+                                    "CLEAR removes the lines for ${sel.name.ifBlank { sel.id }}. " +
+                                    "The sketch stays on this phone while the scanner is open.",
+                                color = Sky.textDim,
+                                fontSize = 9.sp,
+                                lineHeight = 13.sp,
+                            )
+                        } else if (map == null || (map.isEmpty && map.parking.isEmpty())) {
                             UrbanHint(
                                 if (indoorState.loading) {
                                     indoorState.status
                                 } else {
                                     "No public indoor map or parking lots on OpenStreetMap for " +
-                                        "${sel.name.ifBlank { sel.id }}. Nothing is drawn because the " +
-                                        "real room layout is not mapped."
+                                        "${sel.name.ifBlank { sel.id }}. Tap DRAW to sketch your own floor " +
+                                        "plan on the real footprint. Nothing is generated."
                                 },
                             )
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                UrbanChip("FIT", false, enabled = true) {
-                                    planPanX = 0f
-                                    planPanY = 0f
-                                    planZoom = 1f
-                                }
-                            }
                             Box(
                                 Modifier
                                     .fillMaxWidth()
@@ -1006,7 +1137,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                                     } else {
                                                         if (prevD > 1f && curD > 1f) {
                                                             planZoom = (planZoom * (curD / prevD))
-                                                                .coerceIn(0.3f, 12f)
+                                                                .coerceIn(0.3f, 20f)
                                                         }
                                                         val pan = (a.position + b.position) / 2f -
                                                             (a.previousPosition + b.previousPosition) / 2f
@@ -1033,16 +1164,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                     "${map.stairs.size} stairs, ${map.doors.size} doors and entrances, " +
                                     "${map.doors.count { it.exit }} exits, ${map.parking.size} parking lots. " +
                                     "Blue: rooms, corridors and parking lots. Yellow: doors and exits. Bright blue: stairs. " +
-                                    "One finger drags · pinch zooms · FIT shows the whole plan again.",
+                                    "One finger drags · pinch zooms · FIT shows the whole plan again · DRAW sketches a plan.",
                                 color = Sky.textDim,
                                 fontSize = 9.sp,
                                 lineHeight = 13.sp,
                             )
                         }
-                        val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
-                        val meshObj = remember(sel.id) {
+                        val meshObj = remember(sel.id, localFp) {
                             BuildingMeshBuilder.build(
-                                sel.footprint.map { frameObj.toLocal(it.lat, it.lon) },
+                                localFp,
                                 sel.heightM.toFloat(),
                                 sel.roofShape,
                             )
@@ -1359,6 +1489,7 @@ private fun CsiEnvironmentCanvas(
     zoom: Float = 1f,
     modifier: Modifier = Modifier,
     streets: List<Street> = emptyList(),
+    indoor: IndoorMap? = null,
 ) {
     Canvas(modifier) {
       try {
@@ -1502,6 +1633,83 @@ private fun CsiEnvironmentCanvas(
             val baseZ = 0f
             val topZ = baseZ + height
             val selected = b.id == selectedId
+            if (selected) {
+                // Selected building: green hologram wireframe, like a cutaway. Real mapped
+                // indoor rooms, stairs and doors come from OpenStreetMap; nothing is simulated.
+                val holo = Color(0xFF35F2A0)
+                val amber = Color(0xFFFFC857)
+                val n = poly.size
+                for (i in 0 until n) {
+                    val a = poly[i]
+                    val c = poly[(i + 1) % n]
+                    seg(Vec3(a.x, a.y, baseZ), Vec3(c.x, c.y, baseZ), holo.copy(alpha = 0.7f), 1.1f)
+                    seg(Vec3(a.x, a.y, topZ), Vec3(c.x, c.y, topZ), holo.copy(alpha = 0.95f), 1.5f)
+                    seg(Vec3(a.x, a.y, baseZ), Vec3(a.x, a.y, topZ), holo.copy(alpha = 0.35f), 1f)
+                }
+                val map = indoor?.takeIf { it.buildingId == b.id }
+                if (map != null && (!map.isEmpty || map.parking.isNotEmpty())) {
+                    val c0 = frame.toLocal(b.centre.lat, b.centre.lon)
+                    fun world(p: Vec2) = Vec2(c0.x + p.x, c0.y + p.y)
+                    val span = (map.maxLevel - map.minLevel + 1).coerceAtLeast(1)
+                    val fh = height / span
+                    fun lz(level: Int) = baseZ + (level - map.minLevel) * fh
+                    fun contour(points: List<Vec2>, z: Float, fill: Color, edge: Color, width: Float): List<Vec2>? {
+                        if (points.size < 3) return null
+                        val pts = ArrayList<Offset>(points.size)
+                        for (p in points) {
+                            val o = project(Vec3(p.x, p.y, z)) ?: return null
+                            pts.add(o)
+                        }
+                        val path = Path()
+                        path.moveTo(pts[0].x, pts[0].y)
+                        for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+                        path.close()
+                        drawPath(path, fill)
+                        drawPath(path, edge, style = Stroke(width))
+                        return points
+                    }
+                    for (lot in map.parking) {
+                        contour(lot.map { world(it) }, baseZ + 0.04f, holo.copy(alpha = 0.04f), holo.copy(alpha = 0.45f), 1.2f)
+                    }
+                    for (r in map.rooms) {
+                        val pts = r.poly.map { world(it) }
+                        val z = lz(r.level)
+                        val drawn = contour(
+                            pts, z,
+                            holo.copy(alpha = if (r.kind == "corridor") 0.03f else 0.07f),
+                            holo.copy(alpha = 0.85f), 1.2f,
+                        )
+                        if (drawn != null) {
+                            for (p in drawn) {
+                                seg(Vec3(p.x, p.y, z), Vec3(p.x, p.y, z + fh * 0.9f), holo.copy(alpha = 0.16f), 1f)
+                            }
+                        }
+                    }
+                    for (st in map.stairs) {
+                        val pts = st.poly.map { world(it) }
+                        val z0 = lz(st.level)
+                        val z1 = z0 + fh
+                        val drawn = contour(pts, z0, amber.copy(alpha = 0.18f), amber.copy(alpha = 0.95f), 1.8f)
+                        if (drawn != null) {
+                            val m = drawn.size
+                            for (i in 0 until m) {
+                                val a = drawn[i]
+                                val c = drawn[(i + 1) % m]
+                                seg(Vec3(a.x, a.y, z1), Vec3(c.x, c.y, z1), amber.copy(alpha = 0.75f), 1.4f)
+                                seg(Vec3(a.x, a.y, z0), Vec3(a.x, a.y, z1), amber.copy(alpha = 0.55f), 1.4f)
+                            }
+                        }
+                    }
+                    for (d in map.doors) {
+                        val p = world(d.at)
+                        val z = lz(d.level)
+                        val col = if (d.exit || d.exterior) amber else holo
+                        seg(Vec3(p.x, p.y, z), Vec3(p.x, p.y, z + 2.1f), col, 1.8f)
+                        project(Vec3(p.x, p.y, z))?.let { drawCircle(col, 3f, it) }
+                    }
+                }
+                continue
+            }
             val baseCol = kindColor(b.kind)
             val n = poly.size
             var area2 = 0.0
@@ -1600,6 +1808,95 @@ private fun CsiEnvironmentCanvas(
 }
 
 // ---- Floor plan -------------------------------------------------------------------
+
+/** Screen and metre mapping for the plan sketch, with pan and zoom. */
+private class SketchView(
+    private val bounds: Rect2,
+    val w: Float,
+    val h: Float,
+    private val panX: Float,
+    private val panY: Float,
+    private val zoom: Float,
+) {
+    private val bw = max(1f, bounds.width)
+    private val bh = max(1f, bounds.height)
+    private val pad = 20f
+    val baseScale = min((w - pad * 2) / bw, (h - pad * 2) / bh)
+    private val ox = (w - bw * baseScale) / 2f - bounds.minX * baseScale
+    private val oy = (h - bh * baseScale) / 2f + bounds.maxY * baseScale
+
+    fun toScreen(p: Vec2): Offset {
+        val bx = ox + p.x * baseScale
+        val by = oy - p.y * baseScale
+        return Offset(
+            w / 2f + panX + (bx - w / 2f) * zoom,
+            h / 2f + panY + (by - h / 2f) * zoom,
+        )
+    }
+
+    fun toWorld(o: Offset): Vec2 {
+        val bx = (o.x - w / 2f - panX) / zoom + w / 2f
+        val by = (o.y - h / 2f - panY) / zoom + h / 2f
+        return Vec2((bx - ox) / baseScale, (oy - by) / baseScale)
+    }
+}
+
+/** Hand-drawn floor plan strokes over the real building footprint, on a metre grid. */
+@Composable
+private fun PlanSketchCanvas(
+    bounds: Rect2,
+    footprint: List<Vec2>,
+    strokes: List<List<Vec2>>,
+    panX: Float,
+    panY: Float,
+    zoom: Float,
+    modifier: Modifier,
+) {
+    Canvas(modifier) {
+        drawRect(Color(0xFF07111B), Offset.Zero, size = size)
+        val view = SketchView(bounds, size.width, size.height, panX, panY, zoom)
+        val gridCol = Color(0xFF0C2338)
+        val step = if (max(bounds.width, bounds.height) > 60f) 5f else 1f
+        var gx = floor(bounds.minX / step) * step
+        while (gx <= bounds.maxX) {
+            drawLine(gridCol, view.toScreen(Vec2(gx, bounds.minY)), view.toScreen(Vec2(gx, bounds.maxY)), 1f)
+            gx += step
+        }
+        var gy = floor(bounds.minY / step) * step
+        while (gy <= bounds.maxY) {
+            drawLine(gridCol, view.toScreen(Vec2(bounds.minX, gy)), view.toScreen(Vec2(bounds.maxX, gy)), 1f)
+            gy += step
+        }
+        if (footprint.size >= 3) {
+            val path = Path()
+            val p0 = view.toScreen(footprint[0])
+            path.moveTo(p0.x, p0.y)
+            for (i in 1 until footprint.size) {
+                val p = view.toScreen(footprint[i])
+                path.lineTo(p.x, p.y)
+            }
+            path.close()
+            drawPath(path, Color(0xFF38B6FF).copy(alpha = 0.06f))
+            drawPath(path, Color(0xFF38B6FF).copy(alpha = 0.80f), style = Stroke(1.8f))
+        }
+        val strokeCol = Color(0xFF35F2A0)
+        for (stroke in strokes) {
+            if (stroke.isEmpty()) continue
+            if (stroke.size == 1) {
+                drawCircle(strokeCol, 3f, view.toScreen(stroke[0]))
+                continue
+            }
+            val path = Path()
+            val first = view.toScreen(stroke[0])
+            path.moveTo(first.x, first.y)
+            for (i in 1 until stroke.size) {
+                val p = view.toScreen(stroke[i])
+                path.lineTo(p.x, p.y)
+            }
+            drawPath(path, strokeCol, style = Stroke(2.1f))
+        }
+    }
+}
 
 @Composable
 private fun FloorPlanCanvas(

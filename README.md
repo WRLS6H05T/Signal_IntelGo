@@ -504,13 +504,18 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 ## 3D Urban Scanner
 
 The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
-The selected building is drawn as a blue wireframe: footprint, height and levels from
-OpenStreetMap. Rooms, corridors, doors, entrances, exits, stairs and parking lots are drawn
+The selected building is drawn as a green hologram wireframe, like a cutaway, in both the 3D
+view and the CSI 3D map. The **SOLO** button shows only the selected building and hides the
+other buildings, streets and links. The wireframe shows the real footprint and height from
+OpenStreetMap; it does not invent floors, people or furniture. Rooms, corridors, doors, entrances, exits, stairs and parking lots are drawn
 only when OpenStreetMap has real public data for that building (`indoor=room|corridor|door|
 stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` scheme). Yellow is
 doors, entrances and exits, bright blue is stairs. If no indoor map or site data exists, the
 viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
-dim wireframe shells. One finger orbits, pinch zooms, a two-finger drag moves the view.
+solid blue prisms. One finger orbits, pinch zooms, a two-finger drag moves the view.
+On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. One finger
+draws floor plan lines; two fingers move and pinch to scale them up; +, - and CLEAR change
+the scale or clear the lines. The sketch stays on the phone while the scanner is open.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside

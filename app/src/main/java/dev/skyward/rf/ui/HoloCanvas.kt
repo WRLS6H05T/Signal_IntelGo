@@ -241,27 +241,29 @@ internal fun HoloCanvas3D(
             )
         }
 
-        // Selected building: bright solid prism from its real footprint and height.
+        // Selected building: green hologram wireframe, like a cutaway. Real mapped indoor
+        // rooms, stairs and doors come from OpenStreetMap; nothing is simulated.
         if (mesh != null && footprintBounds != null) {
             val fp = mesh.footprint
             val topZ = selBaseZ + selHeight
-            prism(
-                fp, selBaseZ, topZ,
-                wallBase = Color(0xFF145E86),
-                roofBase = Color(0xFF1B6F99),
-                edge = blue.copy(alpha = 0.98f),
-                width = 1.8f,
-                roofEdge = brightBlue.copy(alpha = 0.98f),
-            )
+            val holo = Color(0xFF35F2A0)
+            val amber = Color(0xFFFFC857)
+            for (i in fp.indices) {
+                val a = fp[i]
+                val b = fp[(i + 1) % fp.size]
+                line(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), holo.copy(alpha = 0.70f), 1.1f)
+                line(Vec3(a.x, a.y, topZ), Vec3(b.x, b.y, topZ), holo.copy(alpha = 0.95f), 1.5f)
+                line(Vec3(a.x, a.y, selBaseZ), Vec3(a.x, a.y, topZ), holo.copy(alpha = 0.35f), 1f)
+            }
 
             // Real site and indoor data from OpenStreetMap, when mapped.
             if (indoor != null && (!indoor.isEmpty || indoor.parking.isNotEmpty())) {
                 for (lot in indoor.parking) {
-                    fillPoly(lot, selBaseZ + 0.04f, blue.copy(alpha = 0.06f))
+                    fillPoly(lot, selBaseZ + 0.04f, holo.copy(alpha = 0.04f))
                     for (i in lot.indices) {
                         val a = lot[i]
                         val b = lot[(i + 1) % lot.size]
-                        line2(a, b, selBaseZ + 0.05f, blue.copy(alpha = 0.55f), 1.4f)
+                        line2(a, b, selBaseZ + 0.05f, holo.copy(alpha = 0.45f), 1.2f)
                     }
                 }
                 val span = (indoor.maxLevel - indoor.minLevel + 1).coerceAtLeast(1)
@@ -271,30 +273,30 @@ internal fun HoloCanvas3D(
                 for (r in indoor.rooms) {
                     val z = lz(r.level)
                     val poly = r.poly
-                    fillPoly(poly, z, blue.copy(alpha = if (r.kind == "corridor") 0.05f else 0.09f))
+                    fillPoly(poly, z, holo.copy(alpha = if (r.kind == "corridor") 0.03f else 0.07f))
                     for (i in poly.indices) {
-                        line2(poly[i], poly[(i + 1) % poly.size], z, blue.copy(alpha = 0.8f), 1.3f)
+                        line2(poly[i], poly[(i + 1) % poly.size], z, holo.copy(alpha = 0.85f), 1.2f)
                     }
                     if (r.kind != "corridor") {
-                        for (p in poly) vline(p, z, z + inFh * 0.95f, blue.copy(alpha = 0.16f), 1f)
+                        for (p in poly) vline(p, z, z + inFh * 0.9f, holo.copy(alpha = 0.16f), 1f)
                     }
                 }
                 for (s in indoor.stairs) {
                     val z0 = lz(s.level)
                     val z1 = z0 + inFh
                     val poly = s.poly
-                    fillPoly(poly, z0, brightBlue.copy(alpha = 0.16f))
+                    fillPoly(poly, z0, amber.copy(alpha = 0.18f))
                     for (i in poly.indices) {
                         val a = poly[i]
                         val b = poly[(i + 1) % poly.size]
-                        line2(a, b, z0, brightBlue.copy(alpha = 0.95f), 2.2f)
-                        line2(a, b, z1, brightBlue.copy(alpha = 0.8f), 1.8f)
+                        line2(a, b, z0, amber.copy(alpha = 0.95f), 2.0f)
+                        line2(a, b, z1, amber.copy(alpha = 0.75f), 1.6f)
                     }
-                    for (p in poly) vline(p, z0, z1, brightBlue.copy(alpha = 0.6f), 1.8f)
+                    for (p in poly) vline(p, z0, z1, amber.copy(alpha = 0.55f), 1.4f)
                 }
                 for (d in indoor.doors) {
                     val z = lz(d.level)
-                    val col = yellow.copy(alpha = if (d.exit || d.exterior) 1f else 0.75f)
+                    val col = amber.copy(alpha = if (d.exit || d.exterior) 1f else 0.75f)
                     val wd = when {
                         d.exit -> 2.8f
                         d.exterior -> 2.1f
