@@ -222,12 +222,25 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 Vec3(0f, 0f, 1.7f), Vec3(tLocal.x, tLocal.y, roofZ), walls,
             ).blockedFraction
         }
-        val renderedStreets = state.streets.map { st ->
-            SceneStreet(
-                name = st.name,
-                points = st.points.map { frame.toLocal(it.lat, it.lon) },
-                kind = st.kind,
-            )
+        // Only the street pieces near this building, not every street in the scan circle.
+        val streetRadius = max(focusExtent * 2.2f, 70f).coerceAtMost(200f)
+        val renderedStreets = ArrayList<SceneStreet>()
+        for (st in state.streets) {
+            val pts = st.points.map { frame.toLocal(it.lat, it.lon) }
+            val lines = ArrayList<List<Vec2>>()
+            for (i in 0 until pts.size - 1) {
+                val a = pts[i]
+                val b = pts[i + 1]
+                val ab = b - a
+                val len2 = ab.x * ab.x + ab.y * ab.y
+                val t = if (len2 < 1e-6f) 0f else (-(a.x * ab.x + a.y * ab.y) / len2).coerceIn(0f, 1f)
+                val px = a.x + ab.x * t
+                val py = a.y + ab.y * t
+                if (sqrt(px * px + py * py) <= streetRadius) lines.add(listOf(a, b))
+            }
+            if (lines.isNotEmpty()) {
+                renderedStreets.add(SceneStreet(st.name, lines, st.kind))
+            }
         }
         Scene3D(
             buildings = rendered,
@@ -343,55 +356,41 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     fresnelColor = fresnelColor,
                 )
             }
-            // Top overlay: title, pages, scan and map spot.
-            Column(
+            // Thin header bar across the top.
+            Row(
                 Modifier
                     .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Sky.surface.copy(alpha = 0.88f))
-                    .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .fillMaxWidth()
+                    .background(Sky.surface.copy(alpha = 0.94f))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("3D URBAN SCANNER", style = SkywardThemeLabel(), color = Sky.text, fontSize = 11.sp)
-                    if (versionName.isNotEmpty()) {
-                        Spacer(Modifier.width(6.dp))
-                        Text("v$versionName", color = Sky.textDim, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                    }
+                Text("3D URBAN SCANNER", style = SkywardThemeLabel(), color = Sky.text, fontSize = 10.sp)
+                if (versionName.isNotEmpty()) {
+                    Text("v$versionName", color = Sky.textDim, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
                 }
                 Text(
-                    state.status,
-                    color = if (state.loading) Sky.cyan else Sky.text,
-                    fontSize = 10.sp,
+                    if (customSpot != null) "MAP SPOT · " + state.status else state.status,
+                    color = if (state.loading) Sky.cyan else Sky.textDim,
+                    fontSize = 8.sp,
                     maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UrbanChip("3D", true, enabled = true) { }
-                    UrbanChip("PLAN", false, enabled = state.buildings.isNotEmpty()) { page = 1 }
-                    UrbanChip("CSI MAP", false, enabled = true) { page = 3 }
-                    UrbanChip(
-                        if (state.loading) "SCANNING..." else "SCAN HERE",
-                        active = true,
-                        enabled = site != null && !state.loading && !settings.offlineMode,
-                    ) { scan() }
-                }
+                UrbanChip("3D", true, enabled = true) { }
+                UrbanChip("PLAN", false, enabled = state.buildings.isNotEmpty()) { page = 1 }
+                UrbanChip("CSI MAP", false, enabled = true) { page = 3 }
+                UrbanChip(
+                    if (state.loading) "..." else "SCAN",
+                    active = true,
+                    enabled = site != null && !state.loading && !settings.offlineMode,
+                ) { scan() }
                 if (customSpot != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "MAP SPOT",
-                            color = Sky.textDim,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        UrbanChip("USE GPS", false, enabled = observer != null) {
-                            customSpot = null
-                            val o = observer
-                            if (o != null && !settings.offlineMode) {
-                                c.scope.launch { c.urban.refresh(o, force = true) }
-                            }
+                    UrbanChip("GPS", false, enabled = observer != null) {
+                        customSpot = null
+                        val o = observer
+                        if (o != null && !settings.offlineMode) {
+                            c.scope.launch { c.urban.refresh(o, force = true) }
                         }
                     }
                 }
@@ -886,7 +885,7 @@ internal data class RenderedBuilding(
 
 internal data class SceneStreet(
     val name: String,
-    val points: List<Vec2>,
+    val lines: List<List<Vec2>>,
     val kind: String,
 )
 

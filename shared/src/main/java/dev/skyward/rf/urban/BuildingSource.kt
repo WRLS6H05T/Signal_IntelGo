@@ -338,6 +338,9 @@ class BuildingSource(http: OkHttpClient) {
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // The screen was left: this is not a failed scan.
+            throw e
         } catch (e: IOException) {
             nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
             _state.value = prev.copy(loading = false, status = "Buildings: ${e.message ?: "network error"}")
@@ -430,6 +433,9 @@ class BuildingSource(http: OkHttpClient) {
                     map = null,
                 )
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // The screen was left: keep the last state and do not show a fake error.
+            throw e
         } catch (e: Exception) {
             _indoor.value = IndoorState(
                 buildingId = b.id,

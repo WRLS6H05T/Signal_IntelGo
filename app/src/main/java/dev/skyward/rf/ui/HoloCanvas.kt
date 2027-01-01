@@ -118,26 +118,25 @@ internal fun HoloCanvas3D(
                 setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
             }
             for (st in scene.streets) {
-                if (st.points.size < 2) continue
                 val width = when (st.kind) {
                     "motorway", "trunk", "primary",
                     "motorway_link", "trunk_link", "primary_link" -> 4.4f
                     "secondary", "tertiary", "secondary_link", "tertiary_link" -> 3.2f
                     else -> 2.3f
                 }
-                for (i in 0 until st.points.size - 1) {
-                    line2(st.points[i], st.points[i + 1], 0.05f, streetLine.copy(alpha = 0.85f), width)
-                }
-                // One label per street, at the middle of its longest segment, when on screen.
                 var bestLen = 0f
                 var mid: Vec2? = null
-                for (i in 0 until st.points.size - 1) {
-                    val a = st.points[i]
-                    val b = st.points[i + 1]
-                    val len = a.distanceTo(b)
-                    if (len > bestLen) {
-                        bestLen = len
-                        mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                for (seg in st.lines) {
+                    if (seg.size < 2) continue
+                    for (i in 0 until seg.size - 1) {
+                        val a = seg[i]
+                        val b = seg[i + 1]
+                        line2(a, b, 0.05f, streetLine.copy(alpha = 0.85f), width)
+                        val len = a.distanceTo(b)
+                        if (len > bestLen) {
+                            bestLen = len
+                            mid = Vec2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                        }
                     }
                 }
                 val m = mid ?: continue
