@@ -253,6 +253,8 @@ The continent outline is Natural Earth 110m land, simplified to 0.01° and bundl
 | Wi-Fi | `WifiManager` scan table | BSSID/SSID/RSSI/channel/security. |
 | BLE | `BluetoothLeScanner` (low latency) | Address/name/RSSI, plus Remote ID payloads. |
 | Cyber attacks | Check Point threat map public event stream (`threatmap-api.checkpoint.com`) | Server-sent stream of `attack` records with source and destination latitude/longitude, keyless. Kept four seconds for the shooting-arc animation; 80 attacks at most. Public endpoint, not a documented API: personal, non-commercial use. |
+| 3D Urban Scanner buildings | OpenStreetMap Overpass; FEMA USA Structures; LINZ NZ Building Outlines; IGN BD TOPO (France); PDOK BAG (Netherlands); OS OpenMap Local Buildings (Great Britain); LIST Building Footprints (Tasmania); GlobalBuildingAtlas LoD1 via the pre-merged Parquet mirror on Source Cooperative (`data.source.coop/tge-labs/globalbuildingatlas-lod1`) | GBA LoD1: (c) Technical University of Munich (Zhu lab), CC BY-NC 4.0 (heights and LoD1) / ODbL 1.0 (OpenStreetMap-derived polygons), fetched by small HTTP byte ranges from the Parquet mirror, never from the GBA viewer server. Other national layers are keyless public services. |
+| 3D Urban Scanner ground height | AWS Open Data Terrain Tiles (`s3.amazonaws.com/elevation-tiles-prod`, Terrarium PNG, zoom 15), Open-Meteo elevation fallback | Keyless. Terrarium RGB decodes to metres as (R x 256 + G + B / 256) - 32768. |
 
 **WADAMESH direct radio link.** WADAMESH runs the MeshCore companion protocol on Wi-Fi
 port 5000. Setup -> Mesh -> *WADAMESH radio (MeshCore)* takes the address shown on the
@@ -511,14 +513,20 @@ viewer says so and draws only the shell. Nothing is generated. Other nearby buil
 dim wireframe shells. One finger orbits, pinch zooms, a two-finger drag moves the view.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
-USA Structures is queried by point through its public ArcGIS service to fill gaps with real
-homes, shops and other structures (US only). The scanner sorts them by distance and maps
-the nearest 24 around the phone. Open-Meteo gives the ground height at each building.
-Missing heights are estimated as levels x 3.2 m when levels are tagged; a building with no
-height and no levels tag is shown as one level with a 4.5 m default height. The card names
-that source. Overture, Microsoft, Google Open Buildings, DOE BPD, Census permits and county
-portals are bulk downloads or local records without a simple keyless point query, so they
-are not fetched. The scan starts when the phone has a fix and does not
+USA Structures fills gaps in the US. Other keyless national layers are queried only inside
+their coverage: LINZ (New Zealand), IGN BD TOPO (France, with height), PDOK BAG
+(Netherlands), OS OpenMap Local Buildings (Great Britain) and LIST Building Footprints
+(Tasmania, with height). GlobalBuildingAtlas LoD1 comes from the pre-merged Parquet mirror
+on Source Cooperative (Taylor Geospatial), read by small HTTP byte-range requests for the
+row groups near the phone; the app does not call the GBA viewer server. GBA data is CC
+BY-NC 4.0 / ODbL 1.0, (c) Technical University of Munich (Zhu lab), for non-commercial use.
+The scanner sorts merged buildings by distance and maps the nearest 60 around the phone.
+Ground height comes from AWS Open Data Terrain Tiles (Terrarium PNG, zoom 15), with
+Open-Meteo as a fallback. Missing heights are estimated as levels x 3.2 m when levels are
+tagged; a building with no height and no levels tag is shown with a 7 m default height and
+the status names the source. Overture raw files, Microsoft, Google Open Buildings, DOE BPD,
+Census permits and county portals are bulk downloads or local records without a simple
+keyless point query, so they are not fetched. The scan starts when the phone has a fix and does not
 cancel when the GPS updates. It sends a POST request and tries two fallback Overpass servers
 if the main server fails or is busy. A request waits up to 150 s in total, because Overpass
 queues a request before it scans. A busy or timed-out answer is not taken as an empty map.

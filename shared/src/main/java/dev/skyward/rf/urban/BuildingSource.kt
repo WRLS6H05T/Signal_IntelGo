@@ -42,6 +42,8 @@ import kotlin.math.roundToInt
  * - PDOK BAG pand (Netherlands)
  * - OS OpenMap Local Buildings (Great Britain)
  * - LIST Building Footprints (Tasmania, Australia, with height)
+ * - GlobalBuildingAtlas LoD1 (TUM) through the pre-merged Parquet mirror on Source Cooperative
+ *   (tge-labs/globalbuildingatlas-lod1), read by HTTP byte ranges per row group
  * - AWS Open Data Terrain Tiles (worldwide ground height, z15 Terrarium PNG)
  * - Open-Meteo elevation (fallback ground height for each building)
  * Microsoft Global ML Building Footprints and Overture Maps are bulk downloads with no
@@ -78,6 +80,9 @@ class BuildingSource(http: OkHttpClient) {
 
         /** AWS Open Data Terrain Tiles: keyless Terrarium PNG tiles, zoom 15. */
         const val TERRAIN_TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium"
+
+        /** Pre-merged GlobalBuildingAtlas LoD1 Parquet mirror (Taylor Geospatial / Source Cooperative). */
+        const val GBA_MIRROR = "https://data.source.coop/tge-labs/globalbuildingatlas-lod1"
 
         /** Public Overpass servers tried in order when the main one fails or is busy. */
         val ENDPOINTS = listOf(
@@ -334,6 +339,7 @@ class BuildingSource(http: OkHttpClient) {
                 val base = found.values.toList() + fema
                 val extra = ArrayList<Building>()
                 val regionRadius = 1_000
+                extra.addAll(fetchGba(observer, 400, base + extra))
                 extra.addAll(fetchLinz(observer, regionRadius, base + extra))
                 extra.addAll(fetchIgn(observer, regionRadius, base + extra))
                 extra.addAll(fetchBag(observer, regionRadius, base + extra))
@@ -349,6 +355,7 @@ class BuildingSource(http: OkHttpClient) {
                         val labels = withElev.mapNotNull { b ->
                             when {
                                 b.id.startsWith("fema/") -> "FEMA"
+                                b.id.startsWith("gba/") -> "GBA"
                                 b.id.startsWith("linz/") -> "LINZ"
                                 b.id.startsWith("ign/") -> "IGN"
                                 b.id.startsWith("bag/") -> "BAG"
@@ -864,6 +871,123 @@ class BuildingSource(http: OkHttpClient) {
             nameOf = { p -> p.str("BUILD_NAME").orEmpty() },
             kindOf = { p -> p.str("BUILD_TY").orEmpty() },
         )
+    }
+
+    // ---- GlobalBuildingAtlas LoD1 via Source Cooperative Parquet mirror -----------------
+
+    /**
+     * GlobalBuildingAtlas LoD1 footprints and heights from the pre-merged Parquet mirror on
+     * Source Cooperative (Taylor Geospatial). Reads only the row groups near [observer] by
+     * HTTP range requests; no calls go to the GBA viewer server.
+     * Data: (c) Technical University of Munich (Zhu lab), CC BY-NC 4.0 / ODbL.
+     */
+    private fun fetchGba(observer: LatLon, radiusM: Int, existing: List<Building>): List<Building> {
+        if (!observer.lat.isFinite() || !observer.lon.isFinite()) return emptyList()
+        if (observer.lat < -60.0 || observer.lat > 85.0) return emptyList()
+        return try {
+            val tile = gbaTileName(observer.lat, observer.lon)
+            val file = ParquetFile(HttpRangeSource(client, "$GBA_MIRROR/$tile", UA))
+            parseGbaFile(file, tile, observer, radiusM, existing)
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    internal fun parseGbaFile(
+        file: ParquetFile,
+        tile: String,
+        observer: LatLon,
+        radiusM: Int,
+        existing: List<Building>,
+    ): List<Building> {
+        run {
+            val dLat = radiusM / 111_320.0
+            val dLon = dLat / max(0.2, kotlin.math.cos(Math.toRadians(observer.lat)))
+            val minLon = observer.lon - dLon
+            val maxLon = observer.lon + dLon
+            val minLat = observer.lat - dLat
+            val maxLat = observer.lat + dLat
+            val frame = LocalFrame(observer.lat, observer.lon)
+            val out = ArrayList<Building>()
+            for ((rgIndex, rg) in file.rowGroups.withIndex()) {
+                val xminCol = rg.columns["bbox.xmin"] ?: continue
+                val yminCol = rg.columns["bbox.ymin"] ?: continue
+                val xmaxCol = rg.columns["bbox.xmax"] ?: continue
+                val ymaxCol = rg.columns["bbox.ymax"] ?: continue
+                val heightCol = rg.columns["height"] ?: continue
+                val geomCol = rg.columns["geometry"] ?: continue
+                // Row-group statistics skip every group that cannot touch the small box.
+                if (xminCol.minDouble != null && xminCol.minDouble > maxLon) continue
+                if (xmaxCol.maxDouble != null && xmaxCol.maxDouble < minLon) continue
+                if (yminCol.minDouble != null && yminCol.minDouble > maxLat) continue
+                if (ymaxCol.maxDouble != null && ymaxCol.maxDouble < minLat) continue
+                val xs0 = file.readPlainBytes(xminCol)
+                val ys0 = file.readPlainBytes(yminCol)
+                val xs1 = file.readPlainBytes(xmaxCol)
+                val ys1 = file.readPlainBytes(ymaxCol)
+                val rows = rg.numRows.coerceAtMost(
+                    minOf(xs0.size, ys0.size, xs1.size, ys1.size),
+                )
+                val hits = ArrayList<Int>()
+                for (i in 0 until rows) {
+                    val a = xs0[i] ?: continue
+                    val b = ys0[i] ?: continue
+                    val c = xs1[i] ?: continue
+                    val d = ys1[i] ?: continue
+                    if (a.size < 8 || b.size < 8 || c.size < 8 || d.size < 8) continue
+                    val x0 = doubleLE(a); val y0 = doubleLE(b); val x1 = doubleLE(c); val y1 = doubleLE(d)
+                    if (x1 < minLon || x0 > maxLon || y1 < minLat || y0 > maxLat) continue
+                    hits.add(i)
+                }
+                if (hits.isEmpty()) continue
+                val heights = file.readPlainBytes(heightCol)
+                val geoms = file.readPlainBytes(geomCol)
+                for (i in hits) {
+                    val gBytes = geoms.getOrNull(i) ?: continue
+                    val rings = wkbRings(gBytes)
+                    var bestRing: List<LatLon> = emptyList()
+                    var bestArea = 0f
+                    for (ring in rings) {
+                        if (ring.size < 3) continue
+                        val a = Earcut.area(ring.map { frame.toLocal(it) })
+                        if (a > bestArea) {
+                            bestArea = a
+                            bestRing = ring
+                        }
+                    }
+                    if (bestRing.size < 3 || bestArea < 4f) continue
+                    val local = bestRing.map { frame.toLocal(it) }
+                    val centre = frame.toLatLon(Earcut.centroid(local))
+                    val dist = Geo.distanceM(observer.lat, observer.lon, centre.lat, centre.lon)
+                    if (dist > radiusM + 150) continue
+                    if (existing.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+                    if (out.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+                    val hRaw = heights.getOrNull(i)?.takeIf { it.size >= 8 }?.let { doubleLE(it) }
+                    val hasHeight = hRaw != null && hRaw >= 2.5 && hRaw <= 400.0
+                    val height = if (hasHeight) hRaw!! else DEFAULT_HEIGHT_M
+                    out.add(
+                        Building(
+                            id = "gba/${tile.removeSuffix(".parquet")}_${rgIndex}_$i",
+                            footprint = bestRing,
+                            levels = null,
+                            heightM = height.coerceIn(3.0, 400.0),
+                            heightSource = if (hasHeight) "GBA height" else "GBA estimated height",
+                            roofShape = "flat",
+                            kind = "building",
+                            name = "",
+                            baseElevM = null,
+                            distanceM = dist,
+                            centre = centre,
+                            areaM2 = bestArea.toDouble(),
+                        ),
+                    )
+                }
+            }
+            out.sortBy { it.distanceM }
+            return out
+        }
+        @Suppress("UNREACHABLE_CODE")
+        return emptyList()
     }
 
     /** Parses FEMA USA Structures GeoJSON into buildings, skipping ones near [existing]. */
