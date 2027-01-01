@@ -165,8 +165,9 @@ internal fun HoloCanvas3D(
 
         // Ground grid, faint blue.
         val gridColor = Color(0xFF0C2338)
-        val gridStep = if (extent > 40f) 40f else 12f
-        val gridExtent = if (extent > 40f) 400f else 120f
+        val gridStep = if (extent > 40f) 40f else 20f
+        // Cover the full building and street range, so far buildings never sit past the edge.
+        val gridExtent = 520f
         var g = -gridExtent
         while (g <= gridExtent) {
             line2(Vec2(g, -gridExtent), Vec2(g, gridExtent), 0f, gridColor, 1f)

@@ -203,7 +203,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
         val rendered = list.map { b ->
             val poly = b.footprint.map { frame.toLocal(it.lat, it.lon) }
-            val baseZ = ((b.baseElevM ?: refElev) - refElev).toFloat()
+            // All buildings sit on the same flat ground grid. Terrain height is shown on
+            // the card, but is not used here because the viewer has no terrain surface.
+            val baseZ = 0f
             RenderedBuilding(
                 building = b,
                 mesh = BuildingMeshBuilder.build(poly, b.heightM.toFloat(), b.roofShape, baseZ),
@@ -212,7 +214,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             )
         }
         val obsLocal = observer?.let { frame.toLocal(it.lat, it.lon) }
-        val selBase = ((sel.baseElevM ?: refElev) - refElev).toFloat()
+        val selBase = 0f
         val selPoly = Earcut.clean(sel.footprint.map { frame.toLocal(it.lat, it.lon) })
         val roofZ = selBase + sel.heightM.toFloat()
         var nearPt = Vec2(0f, 0f)
@@ -1485,7 +1487,6 @@ private fun CsiEnvironmentCanvas(
         }
 
         // Buildings as solid shaded prisms with hidden walls culled, far to near.
-        val elevRef = buildings.mapNotNull { it.baseElevM }.firstOrNull() ?: 0.0
         val ordered = local.filter { it.first.id == selectedId } +
             local.filter { it.first.id != selectedId }.sortedByDescending { bld ->
                 val n0 = max(1, bld.second.size)
@@ -1495,7 +1496,8 @@ private fun CsiEnvironmentCanvas(
             }
         for ((b, poly, height) in ordered) {
             if (poly.size < 3) continue
-            val baseZ = ((b.baseElevM ?: elevRef) - elevRef).toFloat().coerceIn(-40f, 40f)
+            // Flat ground plane: the viewer draws no terrain surface, so no vertical offset.
+            val baseZ = 0f
             val topZ = baseZ + height
             val selected = b.id == selectedId
             val baseCol = kindColor(b.kind)
