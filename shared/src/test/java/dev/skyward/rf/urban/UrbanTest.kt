@@ -63,7 +63,7 @@ class UrbanTest {
     }
 
     @Test
-    fun `an explicit height tag wins, and a building with no tags gets two levels`() {
+    fun `an explicit height tag wins, and a building with no tags gets one default level`() {
         val source = BuildingSource(OkHttpClient())
         val body = overpassBody(
             way(
@@ -83,8 +83,9 @@ class UrbanTest {
         assertEquals(2, state.buildings.size)
         assertEquals(18.0, state.buildings[0].heightM, 0.001)
         assertEquals("height tag", state.buildings[0].heightSource)
-        assertEquals(6.4, state.buildings[1].heightM, 0.001)
-        assertEquals("default 2 levels", state.buildings[1].heightSource)
+        assertEquals(4.5, state.buildings[1].heightM, 0.001)
+        assertEquals("default single level height", state.buildings[1].heightSource)
+        assertNull(state.buildings[1].levels)
     }
 
     @Test
@@ -373,6 +374,9 @@ class UrbanTest {
         assertTrue(q.contains("[out:json][timeout:25];"))
         assertTrue(q.contains("nwr[\"indoor\"]("))
         assertTrue(q.contains("nwr[\"room\"]("))
+        assertTrue(q.contains("nwr[\"entrance\"]("))
+        assertTrue(q.contains("node[\"door\"]("))
+        assertTrue(q.contains("way[\"amenity\"=\"parking\"]("))
         assertTrue(q.contains("out geom;"))
         assertEquals(0, BuildingSource.parseLevelTag("0"))
         assertEquals(-1, BuildingSource.parseLevelTag("-1"))
@@ -395,8 +399,13 @@ class UrbanTest {
         val doorLl = frame.toLatLon(Vec2(-20f, 0f))
         val door = """{"type":"node","id":14,"lat":${doorLl.lat},"lon":${doorLl.lon},"tags":{"indoor":"door","level":"1"}}"""
         val outside = """{"type":"way","id":15,"geometry":[${wayGeom(listOf(Vec2(60f, 60f), Vec2(62f, 60f), Vec2(62f, 62f), Vec2(60f, 62f)))}],"tags":{"indoor":"room","level":"1"}}"""
+        val entLl = frame.toLatLon(Vec2(-5f, -7f))
+        val entrance = """{"type":"node","id":16,"lat":${entLl.lat},"lon":${entLl.lon},"tags":{"entrance":"main"}}"""
+        val exitLl = frame.toLatLon(Vec2(5f, 7f))
+        val exitNode = """{"type":"node","id":17,"lat":${exitLl.lat},"lon":${exitLl.lon},"tags":{"entrance":"exit"}}"""
+        val parking = """{"type":"way","id":18,"geometry":[${wayGeom(listOf(Vec2(-40f, -20f), Vec2(-25f, -20f), Vec2(-25f, -10f), Vec2(-40f, -10f)))}],"tags":{"amenity":"parking"}}"""
         val state = BuildingSource(OkHttpClient()).parseIndoor(
-            overpassBody(room, corridor, stairs, door, outside), b,
+            overpassBody(room, corridor, stairs, door, outside, entrance, exitNode, parking), b,
         )
         val map = state.map!!
         assertEquals(2, map.rooms.size)
@@ -405,8 +414,15 @@ class UrbanTest {
         assertEquals(1, map.rooms.first { it.id == "way/11" }.level)
         assertEquals(1, map.stairs.size)
         assertEquals(0, map.stairs[0].level)
-        assertEquals(1, map.doors.size)
-        assertTrue(map.doors[0].exterior)
+        assertEquals(3, map.doors.size)
+        assertTrue(map.doors.first { it.id == "node/14" }.exterior)
+        val ent = map.doors.first { it.id == "node/16" }
+        assertTrue(ent.exterior)
+        assertFalse(ent.exit)
+        val exit = map.doors.first { it.id == "node/17" }
+        assertTrue(exit.exterior)
+        assertTrue(exit.exit)
+        assertEquals(1, map.parking.size)
         assertEquals(0, map.minLevel)
         assertEquals(1, map.maxLevel)
     }
@@ -423,6 +439,40 @@ class UrbanTest {
         )
         assertNull(remark.map)
         assertTrue(remark.status.startsWith("Overpass:"))
+    }
+
+    // ---- FEMA USA Structures -----------------------------------------------------------
+
+    @Test
+    fun `FEMA structures are read from GeoJSON and duplicates are skipped`() {
+        val frame = LocalFrame(here.lat, here.lon)
+        fun ringStr(points: List<Vec2>): String = points.joinToString(",") {
+            val ll = frame.toLatLon(it)
+            "[${ll.lon},${ll.lat}]"
+        }
+        fun feat(id: Int, occ: String, prim: String, pts: List<Vec2>, height: String = "null"): String {
+            val ring = "[[" + ringStr(pts + pts.first()) + "]]"
+            return """{"type":"Feature","properties":{"BUILD_ID":$id,"OCC_CLS":"$occ","PRIM_OCC":"$prim","HEIGHT":$height,"PROP_ADDR":"12 Main St","PROP_CITY":"Boaz"},"geometry":{"type":"Polygon","coordinates":$ring}}"""
+        }
+        val house = feat(101, "Residential", "Single Family Dwelling", listOf(Vec2(-20f, 5f), Vec2(-8f, 5f), Vec2(-8f, 13f), Vec2(-20f, 13f)))
+        val store = feat(102, "Commercial", "Mercantile", listOf(Vec2(10f, 10f), Vec2(25f, 10f), Vec2(25f, 20f), Vec2(10f, 20f)), "\"6.0\"")
+        // Centroid about 1 m from the existing building centre: must be skipped.
+        val dup = feat(103, "Residential", "Single Family Dwelling", listOf(Vec2(-0.5f, 0.5f), Vec2(0.5f, 0.5f), Vec2(0.5f, 1.5f), Vec2(-0.5f, 1.5f)))
+        val body = """{"type":"FeatureCollection","features":[$house,$store,$dup]}"""
+        val out = BuildingSource(OkHttpClient()).parseFema(body, here, listOf(bigBuilding("house")), 2_000)
+        assertEquals(2, out.size)
+        val h = out.first { it.id == "fema/101" }
+        assertEquals("house", h.kind)
+        assertEquals(4.5, h.heightM, 0.001)
+        assertEquals("FEMA single level height", h.heightSource)
+        assertEquals("12 Main St, Boaz", h.name)
+        assertNull(h.levels)
+        val s = out.first { it.id == "fema/102" }
+        assertEquals("retail", s.kind)
+        assertEquals(6.0, s.heightM, 0.001)
+        assertEquals("FEMA height", s.heightSource)
+        assertEquals("house", BuildingSource.femaKind("Residential", "Mobile Home"))
+        assertEquals("apartments", BuildingSource.femaKind("Residential", "Multi-Family Dwelling"))
     }
 
     // ---- Exports ----------------------------------------------------------------------

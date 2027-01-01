@@ -18,7 +18,6 @@ import dev.skyward.rf.urban.normalize
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -56,8 +55,8 @@ internal fun HoloCanvas3D(
         } else 20f
         val selHeight = if (mesh != null) max(2f, mesh.topZ - mesh.baseZ) else 6f
         val selBaseZ = mesh?.baseZ ?: 0f
-        val levels = (selected?.building?.levels ?: (selHeight / 3.2f).roundToInt().coerceAtLeast(1))
-            .coerceIn(1, 8)
+        // Only the mapped levels tag gives a storey count. Untagged buildings are one level.
+        val levels = (selected?.building?.levels ?: 1).coerceIn(1, 8)
         val fh = selHeight / levels
         val focusZ = selBaseZ + selHeight * 0.45f
         val target = Vec3(panE, panN, focusZ)
@@ -159,8 +158,16 @@ internal fun HoloCanvas3D(
             }
             for (p in fp) vline(p, selBaseZ, topZ, blue.copy(alpha = 0.2f), 1f)
 
-            // Real indoor map from OpenStreetMap, if the building has one.
-            if (indoor != null && !indoor.isEmpty) {
+            // Real site and indoor data from OpenStreetMap, when mapped.
+            if (indoor != null && (!indoor.isEmpty || indoor.parking.isNotEmpty())) {
+                for (lot in indoor.parking) {
+                    fillPoly(lot, selBaseZ + 0.04f, blue.copy(alpha = 0.06f))
+                    for (i in lot.indices) {
+                        val a = lot[i]
+                        val b = lot[(i + 1) % lot.size]
+                        line2(a, b, selBaseZ + 0.05f, blue.copy(alpha = 0.55f), 1.4f)
+                    }
+                }
                 val span = (indoor.maxLevel - indoor.minLevel + 1).coerceAtLeast(1)
                 val inFh = selHeight / span
                 fun lz(level: Int) = selBaseZ + (level - indoor.minLevel) * inFh
@@ -191,11 +198,21 @@ internal fun HoloCanvas3D(
                 }
                 for (d in indoor.doors) {
                     val z = lz(d.level)
-                    val col = yellow.copy(alpha = if (d.exterior) 1f else 0.75f)
-                    vline(d.at, z, z + 2.1f, col, if (d.exterior) 2.4f else 1.5f)
+                    val col = yellow.copy(alpha = if (d.exit || d.exterior) 1f else 0.75f)
+                    val wd = when {
+                        d.exit -> 2.8f
+                        d.exterior -> 2.1f
+                        else -> 1.5f
+                    }
+                    vline(d.at, z, z + 2.1f, col, wd)
                     val base = project(Vec3(d.at.x, d.at.y, z))
                     if (base != null) {
-                        drawCircle(col, if (d.exterior) 3.5f else 2.2f, Offset(base.x, base.y))
+                        val r = when {
+                            d.exit -> 4.5f
+                            d.exterior -> 3.2f
+                            else -> 2.2f
+                        }
+                        drawCircle(col, r, Offset(base.x, base.y))
                     }
                 }
             }
@@ -254,6 +271,7 @@ internal fun IndoorPlanCanvas(
         for (r in map.rooms) all.addAll(r.poly)
         for (s in map.stairs) all.addAll(s.poly)
         for (d in map.doors) all.add(d.at)
+        for (lot in map.parking) all.addAll(lot)
         if (all.isEmpty()) return@Canvas
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -297,6 +315,9 @@ internal fun IndoorPlanCanvas(
             drawPath(path, fill)
             drawPath(path, outline, style = Stroke(width))
         }
+        for (lot in map.parking) {
+            poly(lot, blue.copy(alpha = 0.5f), blue.copy(alpha = 0.06f), 1.3f)
+        }
         for (r in map.rooms) {
             if (r.kind == "corridor") {
                 poly(r.poly, blue.copy(alpha = 0.55f), blue.copy(alpha = 0.10f), 1.4f)
@@ -309,7 +330,12 @@ internal fun IndoorPlanCanvas(
         }
         for (d in map.doors) {
             val p = pt(d.at)
-            drawCircle(yellow.copy(alpha = if (d.exterior) 1f else 0.8f), if (d.exterior) 5f else 3.5f, p)
+            val r = when {
+                d.exit -> 6f
+                d.exterior -> 5f
+                else -> 3.5f
+            }
+            drawCircle(yellow.copy(alpha = if (d.exit || d.exterior) 1f else 0.8f), r, p)
         }
     }
 }

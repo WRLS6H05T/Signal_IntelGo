@@ -503,19 +503,22 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 
 The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
 The selected building is drawn as a blue wireframe: footprint, height and levels from
-OpenStreetMap. Rooms, corridors, doors and stairs are drawn only when OpenStreetMap has
-real public indoor data for that building (`indoor=room|corridor|door|stairs`, `level=*`, or
-the older `room=*` scheme). Yellow is doors and exits, bright blue is stairs. If no indoor
-map exists, the viewer says so and draws only the shell. Nothing is generated. Other nearby
-buildings are dim wireframe shells. One finger orbits, pinch zooms, a two-finger drag moves
-the view.
-It is keyless: one Overpass request (`way` and `relation` with `building`) finds candidate
-footprints with `building`, `building:levels`, `height` and `roof:shape`; the scanner sorts
-them by distance and maps only the nearest 10 around the phone. Open-Meteo gives the ground
-height at each building. Missing heights are estimated as levels x 3.2 m, or two levels when
-the map has neither tag; the card and the GeoJSON name that source. USA Structures (FEMA /
-ORNL) and Microsoft Global ML Building Footprints are bulk downloads rather than point
-queries, so they are not fetched. The scan starts when the phone has a fix and does not
+OpenStreetMap. Rooms, corridors, doors, entrances, exits, stairs and parking lots are drawn
+only when OpenStreetMap has real public data for that building (`indoor=room|corridor|door|
+stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` scheme). Yellow is
+doors, entrances and exits, bright blue is stairs. If no indoor map or site data exists, the
+viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
+dim wireframe shells. One finger orbits, pinch zooms, a two-finger drag moves the view.
+It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
+candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
+USA Structures is queried by point through its public ArcGIS service to fill gaps with real
+homes, shops and other structures (US only). The scanner sorts them by distance and maps
+the nearest 24 around the phone. Open-Meteo gives the ground height at each building.
+Missing heights are estimated as levels x 3.2 m when levels are tagged; a building with no
+height and no levels tag is shown as one level with a 4.5 m default height. The card names
+that source. Overture, Microsoft, Google Open Buildings, DOE BPD, Census permits and county
+portals are bulk downloads or local records without a simple keyless point query, so they
+are not fetched. The scan starts when the phone has a fix and does not
 cancel when the GPS updates. It sends a POST request and tries two fallback Overpass servers
 if the main server fails or is busy. A request waits up to 150 s in total, because Overpass
 queues a request before it scans. A busy or timed-out answer is not taken as an empty map.
@@ -527,13 +530,14 @@ are found, so homes, shops, schools and other nearby buildings are included. The
 shows the fix position, and the status names the position when no building is mapped
 within 5 km.
 
-- **3D**: blue wireframe of the selected building. Floors come from the levels tag or the
-  height. Real indoor rooms and stairs from OpenStreetMap appear when mapped. One finger
-  orbits, pinch zooms, two-finger drag moves. Tap a building in the list to select it.
-- **PLAN**: real public indoor map from OpenStreetMap when the selected building has one:
-  rooms and corridors blue, doors yellow, stairs bright blue. One finger drags, pinch zooms,
-  `FIT` resets the view. When the building has no indoor map, the tab says so and draws
-  nothing; no layout is generated. OBJ export of the building shell stays.
+- **3D**: blue wireframe of the selected building. Floors come from the `building:levels`
+  tag only; untagged buildings are one level. Real rooms, stairs, doors, entrances, exits
+  and parking lots from OpenStreetMap appear when mapped. One finger orbits, pinch zooms,
+  two-finger drag moves. Tap a building in the list to select it.
+- **PLAN**: real indoor map and site from OpenStreetMap when mapped: rooms, corridors and
+  parking lots blue, doors yellow, stairs bright blue. One finger drags, pinch zooms, `FIT`
+  resets the view. When the building has no indoor map or parking lots, the tab says so and
+  draws nothing; no layout is generated. OBJ export of the building shell stays.
 - **Exports**: OBJ mesh of the building shell through the Android share sheet.
 
 The SIM tab is removed for now. The generated floor plan is no longer shown: rooms, stairs

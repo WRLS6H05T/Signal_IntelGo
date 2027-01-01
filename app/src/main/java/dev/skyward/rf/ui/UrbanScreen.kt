@@ -265,7 +265,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
             if (state.buildings.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${state.buildings.size} footprints · OpenStreetMap Overpass · terrain Open-Meteo",
+                    "${state.buildings.size} footprints · OSM Overpass + FEMA USA Structures · terrain Open-Meteo",
                     color = Sky.textDim,
                     fontSize = 9.sp,
                 )
@@ -422,9 +422,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                 indoorState.loading -> indoorState.status
                                 indoorState.buildingId == selected.id && indoorState.status.isNotEmpty() ->
                                     indoorState.status
-                                selModel != null && !selModel.isEmpty ->
+                                selModel != null && (!selModel.isEmpty || selModel.parking.isNotEmpty()) ->
                                     "${selModel.rooms.size} rooms · ${selModel.stairs.size} stairs · " +
-                                        "${selModel.doors.size} doors from OpenStreetMap"
+                                        "${selModel.doors.size} doors and entrances · " +
+                                        "${selModel.doors.count { it.exit }} exits · " +
+                                        "${selModel.parking.size} parking lots from OpenStreetMap"
                                 else -> "Reading indoor map from OpenStreetMap..."
                             }
                             Text(
@@ -457,12 +459,12 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                     val sel = selected
                     if (sel != null) {
                         val map = indoorState.map?.takeIf { it.buildingId == sel.id }
-                        if (map == null || map.isEmpty) {
+                        if (map == null || (map.isEmpty && map.parking.isEmpty())) {
                             UrbanHint(
                                 if (indoorState.loading) {
                                     indoorState.status
                                 } else {
-                                    "No public indoor map on OpenStreetMap for " +
+                                    "No public indoor map or parking lots on OpenStreetMap for " +
                                         "${sel.name.ifBlank { sel.id }}. Nothing is drawn because the " +
                                         "real room layout is not mapped."
                                 },
@@ -529,9 +531,10 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                                 )
                             }
                             Text(
-                                "Real indoor map from OpenStreetMap: ${map.rooms.size} rooms, " +
-                                    "${map.stairs.size} stairs, ${map.doors.size} doors. " +
-                                    "Blue: rooms and corridors. Yellow: doors. Bright blue: stairs. " +
+                                "Real data from OpenStreetMap: ${map.rooms.size} rooms, " +
+                                    "${map.stairs.size} stairs, ${map.doors.size} doors and entrances, " +
+                                    "${map.doors.count { it.exit }} exits, ${map.parking.size} parking lots. " +
+                                    "Blue: rooms, corridors and parking lots. Yellow: doors and exits. Bright blue: stairs. " +
                                     "One finger drags · pinch zooms · FIT shows the whole plan again.",
                                 color = Sky.textDim,
                                 fontSize = 9.sp,

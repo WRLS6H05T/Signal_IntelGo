@@ -44,6 +44,10 @@ class BuildingSource(http: OkHttpClient) {
         const val ENDPOINT = "https://overpass-api.de/api/interpreter"
         const val ELEVATION_ENDPOINT = "https://api.open-meteo.com/v1/elevation"
 
+        /** FEMA USA Structures feature layer: keyless query by point and distance. */
+        const val FEMA_ENDPOINT =
+            "https://services2.arcgis.com/FiaPA4ga0iQKduv3/ArcGIS/rest/services/USA_Structures_View/FeatureServer/0/query"
+
         /** Public Overpass servers tried in order when the main one fails or is busy. */
         val ENDPOINTS = listOf(
             ENDPOINT,
@@ -56,7 +60,9 @@ class BuildingSource(http: OkHttpClient) {
         val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
         const val NEAREST_BUILDINGS = 24
         const val LEVEL_HEIGHT_M = 3.2
-        const val DEFAULT_LEVELS = 2
+
+        /** Height for a building with no height or levels tag: one ordinary storey. */
+        const val DEFAULT_HEIGHT_M = 4.5
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
 
         /** Longer waits than a normal feed: Overpass queues a request before it scans. */
@@ -96,13 +102,43 @@ class BuildingSource(http: OkHttpClient) {
             }
             val pad = 0.00012
             val bbox = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", s - pad, w - pad, n + pad, e + pad)
+            val sitePad = 0.002
+            val siteBbox = String.format(
+                Locale.US, "%.6f,%.6f,%.6f,%.6f",
+                s - sitePad, w - sitePad, n + sitePad, e + sitePad,
+            )
             return buildString {
                 appendLine("[out:json][timeout:25];")
                 appendLine("(")
                 appendLine("  nwr[\"indoor\"]($bbox);")
                 appendLine("  nwr[\"room\"]($bbox);")
+                appendLine("  nwr[\"entrance\"]($bbox);")
+                appendLine("  node[\"door\"]($bbox);")
+                appendLine("  way[\"amenity\"=\"parking\"]($siteBbox);")
+                appendLine("  relation[\"amenity\"=\"parking\"]($siteBbox);")
                 appendLine(");")
                 append("out geom;")
+            }
+        }
+
+        /** FEMA USA Structures occupancy class and use -> building kind. */
+        fun femaKind(occCls: String, primOcc: String): String {
+            val o = occCls.lowercase(Locale.US)
+            val p = primOcc.lowercase(Locale.US)
+            return when {
+                p.contains("apartment") || p.contains("multi") || p.contains("dorm") -> "apartments"
+                p.contains("single family") || p.contains("manufactured") ||
+                    p.contains("mobile") || p.contains("duplex") || o == "residential" -> "house"
+                p.contains("mercantile") || p.contains("store") || p.contains("shop") ||
+                    p.contains("restaurant") || p.contains("office") ||
+                    o.contains("commercial") || o.contains("retail") -> "retail"
+                p.contains("warehouse") || p.contains("factory") ||
+                    o.contains("industrial") -> "industrial"
+                p.contains("school") || p.contains("college") ||
+                    o.contains("education") -> "school"
+                p.contains("church") || o.contains("religious") -> "church"
+                p.contains("government") || o.contains("government") -> "civic"
+                else -> "yes"
             }
         }
 
@@ -247,15 +283,26 @@ class BuildingSource(http: OkHttpClient) {
                     if (found.size >= NEAREST_BUILDINGS) break
                     if (radius == SEARCH_RADII_M.last()) break
                 }
-                val merged = found.values
+                // FEMA USA Structures fills gaps with real footprints (US only, keyless).
+                // Homes and shops are often there when OpenStreetMap has few footprints.
+                val fema = ArrayList<Building>()
+                for (fr in intArrayOf(800, 2_000)) {
+                    if (fr > 800 && found.size + fema.size >= NEAREST_BUILDINGS) break
+                    val body = fetchFema(observer, fr, 100)
+                    if (body != null) {
+                        fema.addAll(parseFema(body, observer, found.values.toList() + fema, fr))
+                    }
+                }
+                val merged = (found.values + fema)
                     .sortedBy { it.distanceM }
                     .take(NEAREST_BUILDINGS)
                 when {
                     merged.isNotEmpty() -> {
                         val withElev = addElevation(merged)
                         val where = if (widest > SEARCH_RADIUS_M) " within ${widest / 1000} km" else ""
+                        val sourceNote = if (withElev.any { it.id.startsWith("fema/") }) " · OSM + FEMA" else ""
                         val status = "${withElev.size} nearest buildings" +
-                            where +
+                            where + sourceNote +
                             (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
                         nextAttemptMs = 0L
                         _state.value = UrbanState(
@@ -346,11 +393,19 @@ class BuildingSource(http: OkHttpClient) {
                     }
                     val map = parsed?.map
                     if (map == null) continue
-                    val status = if (map.isEmpty) {
-                        "No indoor map on OpenStreetMap for this building"
-                    } else {
-                        "${map.rooms.size} rooms · ${map.stairs.size} stairs · " +
-                            "${map.doors.size} doors from OpenStreetMap indoor data"
+                    val status = when {
+                        map.isEmpty && map.parking.isEmpty() ->
+                            "No indoor map or site data on OpenStreetMap for this building"
+                        map.rooms.isEmpty() -> {
+                            val parts = ArrayList<String>()
+                            val exits = map.doors.count { it.exit }
+                            if (map.doors.isNotEmpty()) parts.add("${map.doors.size} doors and entrances")
+                            if (exits > 0) parts.add("$exits exits")
+                            if (map.parking.isNotEmpty()) parts.add("${map.parking.size} parking lots")
+                            parts.joinToString(" · ") + " from OpenStreetMap"
+                        }
+                        else -> "${map.rooms.size} rooms · ${map.stairs.size} stairs · " +
+                            "${map.doors.size} doors and entrances · ${map.parking.size} parking lots"
                     }
                     _indoor.value = IndoorState(
                         buildingId = b.id,
@@ -402,9 +457,13 @@ class BuildingSource(http: OkHttpClient) {
             }
             return false
         }
+        fun nearSite(p: Vec2): Boolean =
+            p.x >= bounds.minX - 60f && p.x <= bounds.maxX + 60f &&
+                p.y >= bounds.minY - 60f && p.y <= bounds.maxY + 60f
         val rooms = ArrayList<IndoorRoom>()
         val doors = ArrayList<IndoorDoor>()
         val stairs = ArrayList<IndoorStairs>()
+        val parking = ArrayList<List<Vec2>>()
         for (el in elements) {
             val o = runCatching { el.jsonObject }.getOrNull() ?: continue
             val type = o.str("type") ?: continue
@@ -414,11 +473,16 @@ class BuildingSource(http: OkHttpClient) {
                 ?: emptyMap()
             val indoor = tags["indoor"]?.trim()?.lowercase(Locale.US).orEmpty()
             val oldRoom = tags["room"]?.trim()?.lowercase(Locale.US).orEmpty()
-            val isDoor = indoor == "door"
+            val entrance = tags["entrance"]?.trim()?.lowercase(Locale.US).orEmpty()
+            val isEntrance = entrance.isNotEmpty()
+            val isParking = tags["amenity"]?.trim() == "parking"
+            val isDoor = indoor == "door" || isEntrance || (type == "node" && tags["door"] != null)
+            val isExit = entrance == "exit" || entrance == "emergency" ||
+                entrance == "fire_exit" || tags["exit"] == "yes"
             val isStairs = indoor == "stairs" || indoor == "steps" || tags["highway"] == "steps"
             val isRoom = indoor == "room" || indoor == "corridor" || indoor == "area" ||
                 indoor == "yes" || oldRoom.isNotEmpty()
-            if (!isDoor && !isStairs && !isRoom) continue
+            if (!isDoor && !isStairs && !isRoom && !isParking) continue
             val level = parseLevelTag(tags["level"])
             val label = tags["name"]?.trim().orEmpty().ifEmpty { tags["ref"]?.trim().orEmpty() }
             val fullId = "$type/$id"
@@ -427,7 +491,15 @@ class BuildingSource(http: OkHttpClient) {
                 val lat = o.num("lat") ?: continue
                 val lon = o.num("lon") ?: continue
                 val p = frame.toLocal(lat, lon)
-                if (inside(p)) doors.add(IndoorDoor(fullId, level, p, exterior = nearEdge(p)))
+                if (inside(p)) {
+                    doors.add(
+                        IndoorDoor(
+                            fullId, level, p,
+                            exterior = nearEdge(p) || isEntrance,
+                            exit = isExit,
+                        ),
+                    )
+                }
                 continue
             }
             val ring = when (type) {
@@ -438,9 +510,21 @@ class BuildingSource(http: OkHttpClient) {
             if (ring.isEmpty()) continue
             val local = ring.map { frame.toLocal(it) }
             val centroid = Earcut.centroid(local)
+            if (isParking) {
+                if (local.size >= 3 && nearSite(centroid) && Earcut.area(local) >= 20f) {
+                    parking.add(local)
+                }
+                continue
+            }
             if (!inside(centroid)) continue
             if (isDoor) {
-                doors.add(IndoorDoor(fullId, level, centroid, exterior = nearEdge(centroid)))
+                doors.add(
+                    IndoorDoor(
+                        fullId, level, centroid,
+                        exterior = nearEdge(centroid) || isEntrance,
+                        exit = isExit,
+                    ),
+                )
                 continue
             }
             if (isStairs) {
@@ -454,8 +538,125 @@ class BuildingSource(http: OkHttpClient) {
         }
         return IndoorState(
             buildingId = b.id,
-            map = IndoorMap(b.id, rooms, doors, stairs),
+            map = IndoorMap(b.id, rooms, doors, stairs, parking),
         )
+    }
+
+    /** Queries FEMA USA Structures around [observer]. Null when offline or not in the US. */
+    private fun fetchFema(observer: LatLon, radiusM: Int, limit: Int): String? {
+        return try {
+            val geo = String.format(
+                Locale.US,
+                "{\"x\":%.6f,\"y\":%.6f,\"spatialReference\":{\"wkid\":4326}}",
+                observer.lon, observer.lat,
+            )
+            val url = FEMA_ENDPOINT.toHttpUrl().newBuilder()
+                .addQueryParameter("where", "1=1")
+                .addQueryParameter("geometry", geo)
+                .addQueryParameter("geometryType", "esriGeometryPoint")
+                .addQueryParameter("inSR", "4326")
+                .addQueryParameter("spatialRel", "esriSpatialRelIntersects")
+                .addQueryParameter("distance", radiusM.toString())
+                .addQueryParameter("units", "esriSRUnit_Meter")
+                .addQueryParameter("outFields", "BUILD_ID,OCC_CLS,PRIM_OCC,HEIGHT,PROP_ADDR,PROP_CITY,PROP_ST")
+                .addQueryParameter("returnGeometry", "true")
+                .addQueryParameter("outSR", "4326")
+                .addQueryParameter("f", "geojson")
+                .addQueryParameter("resultRecordCount", limit.toString())
+                .build()
+            val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Parses FEMA USA Structures GeoJSON into buildings, skipping ones near [existing]. */
+    internal fun parseFema(
+        body: String,
+        observer: LatLon,
+        existing: List<Building> = emptyList(),
+        radiusM: Int = 2_000,
+    ): List<Building> {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val features = root["features"] as? JsonArray ?: return emptyList()
+        val frame = LocalFrame(observer.lat, observer.lon)
+        val out = ArrayList<Building>()
+        for (feat in features) {
+            val f = runCatching { feat.jsonObject }.getOrNull() ?: continue
+            val geom = runCatching { f["geometry"]?.jsonObject }.getOrNull() ?: continue
+            val type = geom.str("type").orEmpty()
+            val coords = geom["coordinates"] as? JsonArray ?: continue
+            val rings: List<JsonArray> = when (type) {
+                "Polygon" -> listOfNotNull(coords.firstOrNull() as? JsonArray)
+                "MultiPolygon" -> coords.mapNotNull { poly ->
+                    ((poly as? JsonArray)?.firstOrNull()) as? JsonArray
+                }
+                else -> emptyList()
+            }
+            var bestRing: List<LatLon> = emptyList()
+            var bestArea = 0f
+            for (ringArr in rings) {
+                val ring = ArrayList<LatLon>(ringArr.size)
+                for (c in ringArr) {
+                    val pair = c as? JsonArray ?: continue
+                    val lon = (pair.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: continue
+                    val lat = (pair.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: continue
+                    if (!lat.isFinite() || !lon.isFinite()) continue
+                    ring.add(LatLon(lat, lon))
+                }
+                if (ring.size > 1 && ring.first() == ring.last()) ring.removeAt(ring.size - 1)
+                if (ring.size < 3) continue
+                val a = Earcut.area(ring.map { frame.toLocal(it) })
+                if (a > bestArea) {
+                    bestArea = a
+                    bestRing = ring
+                }
+            }
+            if (bestRing.size < 3 || bestArea < 4f) continue
+            val local = bestRing.map { frame.toLocal(it) }
+            val centre = frame.toLatLon(Earcut.centroid(local))
+            val dist = Geo.distanceM(observer.lat, observer.lon, centre.lat, centre.lon)
+            if (dist > radiusM + 150) continue
+            if (existing.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+            if (out.any { Geo.distanceM(it.centre.lat, it.centre.lon, centre.lat, centre.lon) < 10.0 }) continue
+            val props = runCatching { f["properties"]?.jsonObject }.getOrNull()
+            val rawId = props?.get("BUILD_ID")
+            val id = when (rawId) {
+                is JsonPrimitive -> rawId.contentOrNull ?: rawId.doubleOrNull?.toLong()?.toString()
+                else -> null
+            }.orEmpty()
+            val occCls = props?.str("OCC_CLS").orEmpty()
+            val primOcc = props?.str("PRIM_OCC").orEmpty()
+            val hRaw = (props?.get("HEIGHT") as? JsonPrimitive)?.doubleOrNull
+            val hasHeight = hRaw != null && hRaw >= 2.5 && hRaw <= 400.0
+            val height = if (hasHeight) hRaw!! else DEFAULT_HEIGHT_M
+            val source = if (hasHeight) "FEMA height" else "FEMA single level height"
+            val addr = listOf(
+                props?.str("PROP_ADDR")?.trim().orEmpty(),
+                props?.str("PROP_CITY")?.trim().orEmpty(),
+            ).filter { it.isNotEmpty() }.joinToString(", ")
+            out.add(
+                Building(
+                    id = "fema/$id",
+                    footprint = bestRing,
+                    levels = null,
+                    heightM = height,
+                    heightSource = source,
+                    roofShape = "flat",
+                    kind = femaKind(occCls, primOcc),
+                    name = addr,
+                    baseElevM = null,
+                    distanceM = dist,
+                    centre = centre,
+                    areaM2 = bestArea.toDouble(),
+                ),
+            )
+        }
+        out.sortBy { it.distanceM }
+        return out
     }
 
     /** Parses one Overpass answer into the nearest buildings, sorted and capped. */
@@ -516,8 +717,8 @@ class BuildingSource(http: OkHttpClient) {
                     source = "levels x 3.2 m"
                 }
                 else -> {
-                    heightM = DEFAULT_LEVELS * LEVEL_HEIGHT_M
-                    source = "default 2 levels"
+                    heightM = DEFAULT_HEIGHT_M
+                    source = "default single level height"
                 }
             }
             val roof = tags["roof:shape"]?.trim()?.lowercase(Locale.US).orEmpty().ifBlank { "flat" }
