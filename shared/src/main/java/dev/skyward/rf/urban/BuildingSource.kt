@@ -30,7 +30,8 @@ import kotlin.math.roundToInt
  * The Overpass API is keyless, like the camera layer. One request finds building ways and
  * multipolygons around the phone and returns the geometry inline (`out geom`), with the tags
  * needed to place them: levels, height, roof shape and type. The answer is sorted by distance
- * and only the nearest [NEAREST_BUILDINGS] are mapped. A second, keyless call
+ * and only the nearest buildings up to the chosen limit are mapped (15 by default, or 30
+ * or 50 from [NEAREST_BUILDINGS_OPTIONS]). A second, keyless call
  * to Open-Meteo gives the ground height at each building, so a building on a slope sits on
  * its own ground instead of on a flat plane.
  *
@@ -101,7 +102,11 @@ class BuildingSource(http: OkHttpClient) {
 
         /** Search radii tried in order while the map has no footprints nearby. */
         val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
-        const val NEAREST_BUILDINGS = 60
+        /** Default number of nearest buildings loaded by a scan. */
+        const val NEAREST_BUILDINGS = 15
+
+        /** Allowed scan counts shown in the 3D Urban Scanner. */
+        val NEAREST_BUILDINGS_OPTIONS = listOf(15, 30, 50)
         const val LEVEL_HEIGHT_M = 3.2
 
         /** Height for a building with no height or levels tag: a low two-storey estimate. */
@@ -274,8 +279,13 @@ class BuildingSource(http: OkHttpClient) {
     private var nextAttemptMs = 0L
 
     /** Fetches the nearest buildings and their terrain height around [observer]. */
-    suspend fun refresh(observer: LatLon, force: Boolean = false) {
+    suspend fun refresh(
+        observer: LatLon,
+        force: Boolean = false,
+        limit: Int = NEAREST_BUILDINGS,
+    ) {
         if (inFlight) return
+        val cap = limit.coerceIn(1, 100)
         val now = System.currentTimeMillis()
         if (!force && now < nextAttemptMs) return
         val prev = _state.value
@@ -320,7 +330,7 @@ class BuildingSource(http: OkHttpClient) {
                                     lastError = "Overpass HTTP ${resp.code} ($label)"
                                     null
                                 } else {
-                                    parse(body, observer, radius).also { p ->
+                                    parse(body, observer, radius, cap).also { p ->
                                         if (p.status.startsWith("Overpass")) {
                                             lastError = "${p.status} ($label)"
                                         }
@@ -345,7 +355,7 @@ class BuildingSource(http: OkHttpClient) {
                         break
                     }
                     // Enough buildings, or the widest radius done: stop widening.
-                    if (found.size >= NEAREST_BUILDINGS) break
+                    if (found.size >= cap) break
                     if (radius == SEARCH_RADII_M.last()) break
                 }
                 // Named streets come from a separate, wider query so the 3D views show the
@@ -357,7 +367,7 @@ class BuildingSource(http: OkHttpClient) {
                 // Homes and shops are often there when OpenStreetMap has few footprints.
                 val fema = ArrayList<Building>()
                 for (fr in intArrayOf(800, 2_000)) {
-                    if (fr > 800 && found.size + fema.size >= NEAREST_BUILDINGS) break
+                    if (fr > 800 && found.size + fema.size >= cap) break
                     val body = fetchFema(observer, fr, 100)
                     if (body != null) {
                         fema.addAll(parseFema(body, observer, found.values.toList() + fema, fr))
@@ -375,7 +385,7 @@ class BuildingSource(http: OkHttpClient) {
                 extra.addAll(fetchTas(observer, regionRadius, base + extra))
                 val merged = (base + extra)
                     .sortedBy { it.distanceM }
-                    .take(NEAREST_BUILDINGS)
+                    .take(cap)
                 when {
                     merged.isNotEmpty() -> {
                         val withElev = addElevation(merged)
@@ -401,6 +411,7 @@ class BuildingSource(http: OkHttpClient) {
                             buildings = withElev,
                             streets = streetMap.values.toList(),
                             centre = observer,
+                            limit = cap,
                             loading = false,
                             status = status,
                             fetchedAt = System.currentTimeMillis(),
@@ -413,6 +424,7 @@ class BuildingSource(http: OkHttpClient) {
                             buildings = emptyList(),
                             streets = streetMap.values.toList(),
                             centre = observer,
+                            limit = cap,
                             loading = false,
                             status = "No OSM buildings within ${SEARCH_RADII_M.last() / 1000} km of $where",
                             fetchedAt = System.currentTimeMillis(),
@@ -1132,7 +1144,12 @@ class BuildingSource(http: OkHttpClient) {
     }
 
     /** Parses one Overpass answer into the nearest buildings, sorted and capped. */
-    internal fun parse(body: String, observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): UrbanState {
+    internal fun parse(
+        body: String,
+        observer: LatLon,
+        radiusM: Int = SEARCH_RADIUS_M,
+        limit: Int = NEAREST_BUILDINGS,
+    ): UrbanState {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return UrbanState(status = "Overpass: bad answer")
         val elements = root["elements"] as? JsonArray
@@ -1233,7 +1250,8 @@ class BuildingSource(http: OkHttpClient) {
             )
         }
         out.sortBy { it.distanceM }
-        val kept = if (out.size > NEAREST_BUILDINGS) out.subList(0, NEAREST_BUILDINGS).toList() else out
+        val cap = limit.coerceIn(1, 100)
+        val kept = if (out.size > cap) out.subList(0, cap).toList() else out
         val status = if (kept.isEmpty()) {
             "No mapped buildings near you"
         } else {

@@ -522,7 +522,8 @@ requests for the row groups near the phone. It does not use raw Hugging Face GBA
 does not call the GBA viewer server. GBA LoD1 mixes OSM and Microsoft footprints (ODbL
 1.0) with Google Open Buildings and other sources (CC BY-NC 4.0); (c) Technical University
 of Munich (Zhu lab), for non-commercial use.
-The scanner sorts merged buildings by distance and maps the nearest 60 around the phone.
+The scanner sorts merged buildings by distance and maps the nearest 15 around the phone by
+default. The BUILDINGS buttons select 15, 30 or 50 buildings for the next scan.
 Ground height comes from AWS Open Data Terrain Tiles (Terrarium PNG, zoom 15), with
 Open-Meteo as a fallback. Missing heights are estimated as levels x 3.2 m when levels are
 tagged; a building with no height and no levels tag is shown with a 7 m default height and

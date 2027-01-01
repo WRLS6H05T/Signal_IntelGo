@@ -95,6 +95,7 @@ data class UrbanState(
     val buildings: List<Building> = emptyList(),
     val streets: List<Street> = emptyList(),
     val centre: LatLon? = null,
+    val limit: Int = 0,
     val loading: Boolean = false,
     val status: String = "No scan yet. Tap SCAN HERE.",
     val fetchedAt: Long = 0L,

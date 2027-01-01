@@ -63,6 +63,8 @@ data class Settings(
      * drive out of signal shows a sky and a map instead of an empty screen.
      */
     val offlineMode: Boolean = false,
+    /** How many nearest buildings the 3D Urban Scanner loads: 15 (default), 30 or 50. */
+    val urbanBuildings: Int = 15,
     val refreshSatMs: Long = 5_000,
     val refreshAircraftMs: Long = 12_000,
     val dropWeakDots: Boolean = false,

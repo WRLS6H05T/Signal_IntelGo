@@ -126,16 +126,22 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     // Runs on the app scope, keyed only on having a fix, so GPS updates do not cancel a
     // request that is still downloading. It retries while no scan has succeeded yet, and
     // reloads after a move of more than 60 m. BuildingSource throttles failed retries.
-    LaunchedEffect(site?.lat, site?.lon, settings.offlineMode) {
+    val limit = settings.urbanBuildings
+        .takeIf { it in BuildingSource.NEAREST_BUILDINGS_OPTIONS }
+        ?: BuildingSource.NEAREST_BUILDINGS
+    LaunchedEffect(site?.lat, site?.lon, settings.offlineMode, limit) {
         if (site == null || settings.offlineMode) return@LaunchedEffect
         while (true) {
             val o = customSpot ?: c.observer.value
             val s = c.urban.state.value
             if (o != null && !s.loading) {
                 val c0 = s.centre
-                val needs = c0 == null ||
+                val moved = c0 == null ||
                     Geo.distanceM(c0.lat, c0.lon, o.lat, o.lon) > 60.0
-                if (needs && !s.loading) c.urban.refresh(o)
+                val countChanged = s.limit != limit
+                if ((moved || countChanged) && !s.loading) {
+                    c.urban.refresh(o, force = countChanged, limit = limit)
+                }
             }
             delay(5_000L)
         }
@@ -144,7 +150,14 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     val scan: () -> Unit = {
         val o = customSpot ?: observer
         if (o != null && !settings.offlineMode) {
-            c.scope.launch { c.urban.refresh(o, force = true) }
+            c.scope.launch { c.urban.refresh(o, force = true, limit = limit) }
+        }
+    }
+    val chooseLimit: (Int) -> Unit = { n ->
+        c.settingsStore.update { it.copy(urbanBuildings = n) }
+        val o = customSpot ?: observer
+        if (o != null && !settings.offlineMode) {
+            c.scope.launch { c.urban.refresh(o, force = true, limit = n) }
         }
     }
 
@@ -348,6 +361,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 UrbanChip("3D", false, enabled = state.buildings.isNotEmpty()) { page = 0 }
                 UrbanChip("PLAN", false, enabled = state.buildings.isNotEmpty()) { page = 1 }
                 UrbanChip("CSI MAP", true, enabled = true) { page = 3 }
+            }
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 8.dp, top = 38.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BuildingLimitChips(limit, chooseLimit)
             }
             // Bottom-left info.
             Column(
@@ -572,10 +594,19 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         customSpot = null
                         val o = observer
                         if (o != null && !settings.offlineMode) {
-                            c.scope.launch { c.urban.refresh(o, force = true) }
+                            c.scope.launch { c.urban.refresh(o, force = true, limit = limit) }
                         }
                     }
                 }
+            }
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 8.dp, top = 38.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BuildingLimitChips(limit, chooseLimit)
             }
             // Compact selected-building line at the bottom left.
             if (selected != null) {
@@ -702,12 +733,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "NEAREST ${BuildingSource.NEAREST_BUILDINGS}",
-                    color = Sky.textDim,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+                BuildingLimitChips(limit, chooseLimit)
                 Spacer(Modifier.weight(1f))
                 UrbanChip(
                     if (state.loading) "SCANNING..." else "SCAN HERE",
@@ -742,7 +768,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         customSpot = null
                         val o = observer
                         if (o != null && !settings.offlineMode) {
-                            c.scope.launch { c.urban.refresh(o, force = true) }
+                            c.scope.launch { c.urban.refresh(o, force = true, limit = limit) }
                         }
                     }
                 }
@@ -1756,6 +1782,24 @@ private fun rssiColor(rssi: Float): Color = when {
 }
 
 // ---- Small parts ------------------------------------------------------------------
+
+@Composable
+private fun BuildingLimitChips(limit: Int, onPick: (Int) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            "BUILDINGS",
+            color = Sky.textDim,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        for (n in BuildingSource.NEAREST_BUILDINGS_OPTIONS) {
+            UrbanChip("$n", n == limit, enabled = true) { onPick(n) }
+        }
+    }
+}
 
 @Composable
 private fun UrbanChip(text: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
