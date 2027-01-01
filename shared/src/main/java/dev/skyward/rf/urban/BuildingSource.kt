@@ -54,7 +54,7 @@ class BuildingSource(http: OkHttpClient) {
 
         /** Search radii tried in order while the map has no footprints nearby. */
         val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
-        const val NEAREST_BUILDINGS = 10
+        const val NEAREST_BUILDINGS = 24
         const val LEVEL_HEIGHT_M = 3.2
         const val DEFAULT_LEVELS = 2
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
@@ -75,9 +75,41 @@ class BuildingSource(http: OkHttpClient) {
                 appendLine("(")
                 appendLine("  way(around:$radiusM,$lat,$lon)[\"building\"];")
                 appendLine("  relation(around:$radiusM,$lat,$lon)[\"building\"];")
+                appendLine("  way(around:$radiusM,$lat,$lon)[\"shop\"];")
+                appendLine("  relation(around:$radiusM,$lat,$lon)[\"shop\"];")
                 appendLine(");")
                 append("out geom;")
             }
+        }
+
+        /** Query real indoor features (rooms, corridors, doors, stairs) inside a building. */
+        fun indoorQuery(b: Building): String {
+            var s = 90.0
+            var n = -90.0
+            var w = 180.0
+            var e = -180.0
+            for (p in b.footprint) {
+                if (p.lat < s) s = p.lat
+                if (p.lat > n) n = p.lat
+                if (p.lon < w) w = p.lon
+                if (p.lon > e) e = p.lon
+            }
+            val pad = 0.00012
+            val bbox = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", s - pad, w - pad, n + pad, e + pad)
+            return buildString {
+                appendLine("[out:json][timeout:25];")
+                appendLine("(")
+                appendLine("  nwr[\"indoor\"]($bbox);")
+                appendLine("  nwr[\"room\"]($bbox);")
+                appendLine(");")
+                append("out geom;")
+            }
+        }
+
+        /** Level tag: "0", "1", "-1", "0;1" -> the first whole number, default 0. */
+        fun parseLevelTag(raw: String?): Int {
+            val m = Regex("-?\\d+").find(raw?.trim().orEmpty())?.value ?: return 0
+            return m.toIntOrNull() ?: 0
         }
 
         /** Height tag in metres: "12", "12 m", "12.5m", "40 ft", "40'". */
@@ -129,6 +161,12 @@ class BuildingSource(http: OkHttpClient) {
 
     private val _state = MutableStateFlow(UrbanState())
     val state: StateFlow<UrbanState> = _state
+
+    private val _indoor = MutableStateFlow(IndoorState())
+    val indoor: StateFlow<IndoorState> = _indoor
+
+    @Volatile
+    private var indoorInFlight = false
 
     @Volatile
     private var inFlight = false
@@ -245,6 +283,170 @@ class BuildingSource(http: OkHttpClient) {
         }
     }
 
+    /**
+     * Loads the real indoor map of [b] from OpenStreetMap (Simple Indoor Tagging). If the map
+     * has no indoor data for the building, the state says so and the viewer draws only the
+     * footprint and height: nothing is generated.
+     */
+    suspend fun loadIndoor(b: Building, force: Boolean = false) {
+        if (indoorInFlight) return
+        val cur = _indoor.value
+        if (!force && cur.buildingId == b.id && (cur.loading || cur.status.isNotEmpty())) return
+        indoorInFlight = true
+        _indoor.value = IndoorState(
+            buildingId = b.id,
+            loading = true,
+            status = "Reading indoor map from OpenStreetMap...",
+        )
+        try {
+            withContext(Dispatchers.IO) {
+                var lastError = "Indoor map: network error"
+                val q = indoorQuery(b)
+                val deadline = System.currentTimeMillis() + 90_000L
+                for ((index, endpoint) in ENDPOINTS.withIndex()) {
+                    val left = ENDPOINTS.size - index
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining < 5_000L) break
+                    val budget = maxOf(5_000L, remaining / left)
+                    val attemptClient = client.newBuilder()
+                        .callTimeout(budget, TimeUnit.MILLISECONDS)
+                        .build()
+                    val label = endpoint.substringAfter("://").substringBefore("/")
+                    val parsed = try {
+                        val req = Request.Builder()
+                            .url(endpoint.toHttpUrl())
+                            .header("User-Agent", UA)
+                            .post(FormBody.Builder().add("data", q).build())
+                            .build()
+                        attemptClient.newCall(req).execute().use { resp ->
+                            val body = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                lastError = "Indoor HTTP ${resp.code} ($label)"
+                                null
+                            } else {
+                                parseIndoor(body, b).also { p ->
+                                    if (p.map == null) lastError = "${p.status} ($label)"
+                                }
+                            }
+                        }
+                    } catch (e: IOException) {
+                        lastError = "Indoor: ${e.message ?: "network error"} ($label)"
+                        null
+                    }
+                    val map = parsed?.map
+                    if (map == null) continue
+                    val status = if (map.isEmpty) {
+                        "No indoor map on OpenStreetMap for this building"
+                    } else {
+                        "${map.rooms.size} rooms · ${map.stairs.size} stairs · " +
+                            "${map.doors.size} doors from OpenStreetMap indoor data"
+                    }
+                    _indoor.value = IndoorState(
+                        buildingId = b.id,
+                        loading = false,
+                        status = status,
+                        map = map,
+                    )
+                    return@withContext
+                }
+                _indoor.value = IndoorState(
+                    buildingId = b.id,
+                    loading = false,
+                    status = lastError,
+                    map = null,
+                )
+            }
+        } catch (e: Exception) {
+            _indoor.value = IndoorState(
+                buildingId = b.id,
+                loading = false,
+                status = "Indoor: ${e.message ?: "error"}",
+                map = null,
+            )
+        } finally {
+            indoorInFlight = false
+        }
+    }
+
+    /** Parses one Overpass indoor answer for [b]. A null map means a failed query. */
+    internal fun parseIndoor(body: String, b: Building): IndoorState {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: return IndoorState(buildingId = b.id, status = "Overpass: bad answer")
+        val elements = root["elements"] as? JsonArray
+            ?: return IndoorState(buildingId = b.id, status = "Overpass: no elements")
+        val remark = root.str("remark")?.trim().orEmpty()
+        if (remark.isNotEmpty() && elements.isEmpty()) {
+            return IndoorState(buildingId = b.id, status = "Overpass: $remark")
+        }
+        val frame = LocalFrame(b.centre.lat, b.centre.lon)
+        val fpLocal = b.footprint.map { frame.toLocal(it) }
+        val bounds = FloorPlanBuilder.boundsOf(fpLocal)
+        fun inside(p: Vec2): Boolean =
+            p.x >= bounds.minX - 2f && p.x <= bounds.maxX + 2f &&
+                p.y >= bounds.minY - 2f && p.y <= bounds.maxY + 2f
+        fun nearEdge(p: Vec2): Boolean {
+            if (!Earcut.contains(fpLocal, p)) return true
+            for ((a, c) in FloorPlanBuilder.edgesOf(fpLocal)) {
+                if (FloorPlanBuilder.distPointSeg(p, a, c) < 0.8f) return true
+            }
+            return false
+        }
+        val rooms = ArrayList<IndoorRoom>()
+        val doors = ArrayList<IndoorDoor>()
+        val stairs = ArrayList<IndoorStairs>()
+        for (el in elements) {
+            val o = runCatching { el.jsonObject }.getOrNull() ?: continue
+            val type = o.str("type") ?: continue
+            val id = o.num("id")?.toLong()?.toString() ?: o.str("id") ?: continue
+            val tags = (o["tags"] as? JsonObject)?.entries
+                ?.associate { (k, v) -> k to ((v as? JsonPrimitive)?.contentOrNull.orEmpty()) }
+                ?: emptyMap()
+            val indoor = tags["indoor"]?.trim()?.lowercase(Locale.US).orEmpty()
+            val oldRoom = tags["room"]?.trim()?.lowercase(Locale.US).orEmpty()
+            val isDoor = indoor == "door"
+            val isStairs = indoor == "stairs" || indoor == "steps" || tags["highway"] == "steps"
+            val isRoom = indoor == "room" || indoor == "corridor" || indoor == "area" ||
+                indoor == "yes" || oldRoom.isNotEmpty()
+            if (!isDoor && !isStairs && !isRoom) continue
+            val level = parseLevelTag(tags["level"])
+            val label = tags["name"]?.trim().orEmpty().ifEmpty { tags["ref"]?.trim().orEmpty() }
+            val fullId = "$type/$id"
+            if (type == "node") {
+                if (!isDoor) continue
+                val lat = o.num("lat") ?: continue
+                val lon = o.num("lon") ?: continue
+                val p = frame.toLocal(lat, lon)
+                if (inside(p)) doors.add(IndoorDoor(fullId, level, p, exterior = nearEdge(p)))
+                continue
+            }
+            val ring = when (type) {
+                "way" -> ringOf(o["geometry"] as? JsonArray)
+                "relation" -> relationOuterRing(o["members"] as? JsonArray)
+                else -> emptyList()
+            }
+            if (ring.isEmpty()) continue
+            val local = ring.map { frame.toLocal(it) }
+            val centroid = Earcut.centroid(local)
+            if (!inside(centroid)) continue
+            if (isDoor) {
+                doors.add(IndoorDoor(fullId, level, centroid, exterior = nearEdge(centroid)))
+                continue
+            }
+            if (isStairs) {
+                if (local.size >= 3) stairs.add(IndoorStairs(fullId, level, local))
+                continue
+            }
+            if (local.size < 3) continue
+            if (Earcut.area(local) < 0.8f) continue
+            val kind = if (indoor == "corridor") "corridor" else "room"
+            rooms.add(IndoorRoom(fullId, kind, label, level, local))
+        }
+        return IndoorState(
+            buildingId = b.id,
+            map = IndoorMap(b.id, rooms, doors, stairs),
+        )
+    }
+
     /** Parses one Overpass answer into the nearest buildings, sorted and capped. */
     internal fun parse(body: String, observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): UrbanState {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
@@ -269,7 +471,10 @@ class BuildingSource(http: OkHttpClient) {
                 ?.associate { (k, v) -> k to ((v as? JsonPrimitive)?.contentOrNull.orEmpty()) }
                 ?: emptyMap()
             val buildingTag = tags["building"]?.trim()?.lowercase(Locale.US).orEmpty()
-            if (buildingTag.isEmpty() || buildingTag == "no") continue
+            val shopTag = tags["shop"]?.trim()?.lowercase(Locale.US).orEmpty()
+            if (buildingTag == "no") continue
+            if (buildingTag.isEmpty() && shopTag.isEmpty()) continue
+            val kindTag = buildingTag.ifEmpty { "shop" }
 
             val ring = when (type) {
                 "way" -> ringOf(o["geometry"] as? JsonArray)
@@ -313,7 +518,7 @@ class BuildingSource(http: OkHttpClient) {
                     heightM = heightM.coerceIn(2.0, 400.0),
                     heightSource = source,
                     roofShape = roof,
-                    kind = buildingTag,
+                    kind = kindTag,
                     name = tags["name"].orEmpty().trim(),
                     baseElevM = null,
                     distanceM = dist,

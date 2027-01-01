@@ -364,50 +364,65 @@ class UrbanTest {
         assertTrue(open.clear)
     }
 
-    // ---- Interior scan ------------------------------------------------------------------
+    // ---- Indoor map (real OpenStreetMap data) -------------------------------------------
 
     @Test
-    fun `interior scan has floors, stairs, people, fence and walkway`() {
-        val b = bigBuilding("office")
-        val m = InteriorBuilder.build(b)
-        assertEquals(4, m.levels)
-        assertEquals(3.2f, m.floorHeightM, 0.001f)
-        assertEquals(12.8f, m.heightM, 0.001f)
-        assertTrue("rooms ${m.plan.rooms.size}", m.plan.rooms.size >= 4)
-        assertEquals(3, m.stairs.size)
-        assertEquals(3.2f, m.stairs[1].bottomZ, 0.001f)
-        assertEquals(6.4f, m.stairs[1].topZ, 0.001f)
-        val floor = m.stairs[1].bottomLeft
-        assertTrue("stair inside corridor", Earcut.contains(m.plan.corridor, floor))
-        assertTrue("people ${m.people.size}", m.people.size > 0)
-        assertTrue(m.people.size <= InteriorBuilder.MAX_PEOPLE)
-        assertTrue(m.people.any { it.floor == 3 })
-        assertEquals(4, m.fence.size)
-        assertEquals(5, m.walkway.size)
+    fun `indoor query asks for indoor and room features inside the building box`() {
+        val b = bigBuilding("retail")
+        val q = BuildingSource.indoorQuery(b)
+        assertTrue(q.contains("[out:json][timeout:25];"))
+        assertTrue(q.contains("nwr[\"indoor\"]("))
+        assertTrue(q.contains("nwr[\"room\"]("))
+        assertTrue(q.contains("out geom;"))
+        assertEquals(0, BuildingSource.parseLevelTag("0"))
+        assertEquals(-1, BuildingSource.parseLevelTag("-1"))
+        assertEquals(0, BuildingSource.parseLevelTag("0;1"))
+        assertEquals(3, BuildingSource.parseLevelTag("3"))
     }
 
     @Test
-    fun `interior scan caps levels and skips stairs in a one-room building`() {
-        val tall = InteriorBuilder.buildFromFootprint(
-            "id-tall",
-            listOf(Vec2(-10f, -8f), Vec2(10f, -8f), Vec2(10f, 8f), Vec2(-10f, 8f)),
-            "house",
-            40f,
-            null,
+    fun `indoor rooms, doors and stairs are read from OSM tagging`() {
+        val b = bigBuilding("retail")
+        val frame = LocalFrame(b.centre.lat, b.centre.lon)
+        fun wayGeom(points: List<Vec2>): String =
+            points.joinToString(",") {
+                val ll = frame.toLatLon(it)
+                """{"lat":${ll.lat},"lon":${ll.lon}}"""
+            }
+        val room = """{"type":"way","id":11,"geometry":[${wayGeom(listOf(Vec2(-10f, -5f), Vec2(0f, -5f), Vec2(0f, 5f), Vec2(-10f, 5f)))}],"tags":{"indoor":"room","level":"1","name":"Shop Floor"}}"""
+        val corridor = """{"type":"way","id":12,"geometry":[${wayGeom(listOf(Vec2(0f, -1f), Vec2(10f, -1f), Vec2(10f, 1f), Vec2(0f, 1f)))}],"tags":{"indoor":"corridor","level":"1"}}"""
+        val stairs = """{"type":"way","id":13,"geometry":[${wayGeom(listOf(Vec2(1f, 2f), Vec2(4f, 2f), Vec2(4f, 4f), Vec2(1f, 4f)))}],"tags":{"indoor":"stairs","level":"0;1"}}"""
+        val doorLl = frame.toLatLon(Vec2(-20f, 0f))
+        val door = """{"type":"node","id":14,"lat":${doorLl.lat},"lon":${doorLl.lon},"tags":{"indoor":"door","level":"1"}}"""
+        val outside = """{"type":"way","id":15,"geometry":[${wayGeom(listOf(Vec2(60f, 60f), Vec2(62f, 60f), Vec2(62f, 62f), Vec2(60f, 62f)))}],"tags":{"indoor":"room","level":"1"}}"""
+        val state = BuildingSource(OkHttpClient()).parseIndoor(
+            overpassBody(room, corridor, stairs, door, outside), b,
         )
-        assertEquals(InteriorBuilder.MAX_LEVELS, tall.levels)
-        assertEquals(InteriorBuilder.MAX_LEVELS.toFloat(), tall.heightM / tall.floorHeightM, 0.001f)
-        assertTrue(tall.stairs.isNotEmpty())
-        val shed = InteriorBuilder.buildFromFootprint(
-            "id-shed",
-            listOf(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f)),
-            "shed",
-            3f,
-            null,
+        val map = state.map!!
+        assertEquals(2, map.rooms.size)
+        assertEquals("Shop Floor", map.rooms.first { it.id == "way/11" }.label)
+        assertEquals("corridor", map.rooms.first { it.id == "way/12" }.kind)
+        assertEquals(1, map.rooms.first { it.id == "way/11" }.level)
+        assertEquals(1, map.stairs.size)
+        assertEquals(0, map.stairs[0].level)
+        assertEquals(1, map.doors.size)
+        assertTrue(map.doors[0].exterior)
+        assertEquals(0, map.minLevel)
+        assertEquals(1, map.maxLevel)
+    }
+
+    @Test
+    fun `an empty indoor answer is an empty map, a remark is a failure`() {
+        val b = bigBuilding("house")
+        val source = BuildingSource(OkHttpClient())
+        val empty = source.parseIndoor("""{"version":0.6,"elements":[]}""", b)
+        assertNotNull(empty.map)
+        assertTrue(empty.map!!.isEmpty)
+        val remark = source.parseIndoor(
+            """{"version":0.6,"remark":"runtime error: Query timed out","elements":[]}""", b,
         )
-        assertEquals(1, shed.levels)
-        assertTrue(shed.stairs.isEmpty())
-        assertTrue(shed.people.isNotEmpty())
+        assertNull(remark.map)
+        assertTrue(remark.status.startsWith("Overpass:"))
     }
 
     // ---- Exports ----------------------------------------------------------------------
