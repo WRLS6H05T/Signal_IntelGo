@@ -508,7 +508,9 @@ them by distance and maps only the nearest 10 around the phone. Open-Meteo gives
 height at each building. Missing heights are estimated as levels x 3.2 m, or two levels when
 the map has neither tag; the card and the GeoJSON name that source. USA Structures (FEMA /
 ORNL) and Microsoft Global ML Building Footprints are bulk downloads rather than point
-queries, so they are not fetched.
+queries, so they are not fetched. The scan starts when the phone has a fix and does not
+cancel when the GPS updates. It sends a POST request and tries two fallback Overpass servers
+if the main server fails or is busy. Tap `SCAN HERE` to force a new scan.
 
 - **3D**: footprints extruded to their height with flat, gabled, hipped or pyramidal roofs.
   Drag to orbit, `+`/`-` to zoom, tap a building in the list to select it.

@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,6 +43,13 @@ class BuildingSource(http: OkHttpClient) {
     companion object {
         const val ENDPOINT = "https://overpass-api.de/api/interpreter"
         const val ELEVATION_ENDPOINT = "https://api.open-meteo.com/v1/elevation"
+
+        /** Public Overpass servers tried in order when the main one fails or is busy. */
+        val ENDPOINTS = listOf(
+            ENDPOINT,
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+        )
         const val SEARCH_RADIUS_M = 600
         const val NEAREST_BUILDINGS = 10
         const val LEVEL_HEIGHT_M = 3.2
@@ -53,7 +61,7 @@ class BuildingSource(http: OkHttpClient) {
             val lat = String.format(Locale.US, "%.5f", observer.lat)
             val lon = String.format(Locale.US, "%.5f", observer.lon)
             return buildString {
-                appendLine("[out:json][timeout:40];")
+                appendLine("[out:json][timeout:25];")
                 appendLine("(")
                 appendLine("  way(around:$radiusM,$lat,$lon)[\"building\"];")
                 appendLine("  relation(around:$radiusM,$lat,$lon)[\"building\"];")
@@ -97,8 +105,9 @@ class BuildingSource(http: OkHttpClient) {
     }
 
     private val client: OkHttpClient = http.newBuilder()
-        .callTimeout(150, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -122,31 +131,49 @@ class BuildingSource(http: OkHttpClient) {
         inFlight = true
         _state.value = prev.copy(loading = true, status = "Scanning nearest buildings...")
         try {
-            val url = ENDPOINT.toHttpUrl().newBuilder()
-                .addQueryParameter("data", query(observer))
-                .build()
-            val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
             withContext(Dispatchers.IO) {
-                client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        _state.value = prev.copy(
-                            loading = false,
-                            status = "Overpass HTTP ${resp.code}",
-                        )
-                        return@use
+                var lastError = "Buildings: network error"
+                val q = query(observer)
+                for (endpoint in ENDPOINTS) {
+                    val label = endpoint.substringAfter("://").substringBefore("/")
+                    val parsed = try {
+                        val req = Request.Builder()
+                            .url(endpoint.toHttpUrl())
+                            .header("User-Agent", UA)
+                            .post(FormBody.Builder().add("data", q).build())
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            val body = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                lastError = "Overpass HTTP ${resp.code} ($label)"
+                                null
+                            } else {
+                                parse(body, observer).also { p ->
+                                    if (p.status.startsWith("Overpass")) {
+                                        lastError = "${p.status} ($label)"
+                                    }
+                                }.takeUnless { it.status.startsWith("Overpass") }
+                            }
+                        }
+                    } catch (e: IOException) {
+                        lastError = "Buildings: ${e.message ?: "network error"} ($label)"
+                        null
                     }
-                    val parsed = parse(body, observer)
-                    if (parsed.status.startsWith("no ") || parsed.status.startsWith("Overpass")) {
-                        _state.value = prev.copy(loading = false, status = parsed.status)
-                        return@use
+                    if (parsed == null) continue
+
+                    if (parsed.buildings.isEmpty()) {
+                        _state.value = UrbanState(
+                            buildings = emptyList(),
+                            centre = observer,
+                            loading = false,
+                            status = "No mapped buildings near you",
+                            fetchedAt = System.currentTimeMillis(),
+                        )
+                        return@withContext
                     }
                     val withElev = addElevation(parsed.buildings, observer)
-                    val status = when {
-                        withElev.isEmpty() -> "No mapped buildings near you"
-                        else -> "${withElev.size} nearest buildings" +
-                            (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
-                    }
+                    val status = "${withElev.size} nearest buildings" +
+                        (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
                     _state.value = UrbanState(
                         buildings = withElev,
                         centre = observer,
@@ -154,7 +181,9 @@ class BuildingSource(http: OkHttpClient) {
                         status = status,
                         fetchedAt = System.currentTimeMillis(),
                     )
+                    return@withContext
                 }
+                _state.value = prev.copy(loading = false, status = lastError)
             }
         } catch (e: IOException) {
             _state.value = prev.copy(loading = false, status = "Buildings: ${e.message ?: "network error"}")

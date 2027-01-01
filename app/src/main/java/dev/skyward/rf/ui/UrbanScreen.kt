@@ -25,7 +25,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,8 +71,6 @@ import dev.skyward.rf.urban.normalize
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -96,7 +93,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     val state by c.urban.state.collectAsState()
     val observer by c.observer.collectAsState()
     val settings by c.settingsStore.state.collectAsState()
-    val scope = rememberCoroutineScope()
 
     var selectedId by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
@@ -105,17 +101,19 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
 
-    LaunchedEffect(observer) {
+    // Run on the app scope and key only on having a fix, so GPS updates do not cancel
+    // a building request that is still downloading.
+    LaunchedEffect(observer != null, settings.offlineMode) {
         val o = observer
         if (o != null && state.centre == null && !state.loading && !settings.offlineMode) {
-            c.urban.refresh(o)
+            c.scope.launch { c.urban.refresh(o) }
         }
     }
 
     val scan: () -> Unit = {
         val o = observer
         if (o != null && !settings.offlineMode) {
-            scope.launch { c.urban.refresh(o, force = true) }
+            c.scope.launch { c.urban.refresh(o, force = true) }
         }
     }
 
