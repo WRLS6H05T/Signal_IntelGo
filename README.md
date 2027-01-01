@@ -514,7 +514,9 @@ if the main server fails or is busy. A request waits up to 150 s in total, becau
 queues a request before it scans. A busy or timed-out answer is not taken as an empty map.
 While no scan has succeeded, the tab retries every 15 s, and it loads again after moving
 more than 60 m. GPS restarts as soon as the first location permission is granted. Tap
-`SCAN HERE` to force a new scan.
+`SCAN HERE` to force a new scan. If the map has no footprints within 600 m of the fix, the
+search widens to 2 km and then 5 km on the same server. The header shows the fix position,
+and the status names the position when no building is mapped within 5 km.
 
 - **3D**: footprints extruded to their height with flat, gabled, hipped or pyramidal roofs.
   Drag to orbit, `+`/`-` to zoom, tap a building in the list to select it.

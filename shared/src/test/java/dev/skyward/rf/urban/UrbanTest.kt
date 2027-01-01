@@ -120,6 +120,28 @@ class UrbanTest {
         assertTrue(q.contains("""way(around:500,51.50000,-0.10000)["building"]"""))
         assertTrue(q.contains("""relation(around:500,51.50000,-0.10000)["building"]"""))
         assertTrue(q.contains("out geom;"))
+        val wide = BuildingSource.query(here, 2_000)
+        assertTrue(wide.contains("around:2000,51.50000,-0.10000"))
+        assertTrue(wide.contains("[timeout:45]"))
+    }
+
+    @Test
+    fun `a wider search keeps buildings beyond 750 m`() {
+        val source = BuildingSource(OkHttpClient())
+        // About 1.1 km north of the observer.
+        val lat = 51.50000 + 0.010
+        val body = overpassBody(
+            way(
+                7,
+                """{"building":"yes"}""",
+                lat to -0.10010, lat to -0.09990,
+                (lat + 0.00004) to -0.09990, (lat + 0.00004) to -0.10010,
+            ),
+        )
+        assertTrue(source.parse(body, here).buildings.isEmpty())
+        val wide = source.parse(body, here, 2_000)
+        assertEquals(1, wide.buildings.size)
+        assertTrue("dist ${wide.buildings[0].distanceM}", wide.buildings[0].distanceM > 1000.0)
     }
 
     @Test

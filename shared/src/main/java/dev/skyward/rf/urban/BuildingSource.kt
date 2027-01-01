@@ -51,6 +51,9 @@ class BuildingSource(http: OkHttpClient) {
             "https://overpass.kumi.systems/api/interpreter",
         )
         const val SEARCH_RADIUS_M = 600
+
+        /** Search radii tried in order while the map has no footprints nearby. */
+        val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
         const val NEAREST_BUILDINGS = 10
         const val LEVEL_HEIGHT_M = 3.2
         const val DEFAULT_LEVELS = 2
@@ -66,8 +69,9 @@ class BuildingSource(http: OkHttpClient) {
         fun query(observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): String {
             val lat = String.format(Locale.US, "%.5f", observer.lat)
             val lon = String.format(Locale.US, "%.5f", observer.lon)
+            val serverTimeout = if (radiusM > SEARCH_RADIUS_M) 45 else 25
             return buildString {
-                appendLine("[out:json][timeout:25];")
+                appendLine("[out:json][timeout:$serverTimeout];")
                 appendLine("(")
                 appendLine("  way(around:$radiusM,$lat,$lon)[\"building\"];")
                 appendLine("  relation(around:$radiusM,$lat,$lon)[\"building\"];")
@@ -149,68 +153,86 @@ class BuildingSource(http: OkHttpClient) {
         try {
             withContext(Dispatchers.IO) {
                 var lastError = "Buildings: network error"
-                val q = query(observer)
                 val deadline = now + TOTAL_BUDGET_MS
-                for ((index, endpoint) in ENDPOINTS.withIndex()) {
-                    val left = ENDPOINTS.size - index
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining < 5_000L) break
-                    val budget = maxOf(5_000L, remaining / left)
-                    val attemptClient = client.newBuilder()
-                        .callTimeout(budget, TimeUnit.MILLISECONDS)
-                        .build()
-                    val label = endpoint.substringAfter("://").substringBefore("/")
-                    val parsed = try {
-                        val req = Request.Builder()
-                            .url(endpoint.toHttpUrl())
-                            .header("User-Agent", UA)
-                            .post(FormBody.Builder().add("data", q).build())
+                var emptyAnswer = false
+                for (radius in SEARCH_RADII_M) {
+                    val q = query(observer, radius)
+                    var gotAnswer = false
+                    for ((index, endpoint) in ENDPOINTS.withIndex()) {
+                        val left = ENDPOINTS.size - index
+                        val remaining = deadline - System.currentTimeMillis()
+                        if (remaining < 5_000L) break
+                        val budget = maxOf(5_000L, remaining / left)
+                        val attemptClient = client.newBuilder()
+                            .callTimeout(budget, TimeUnit.MILLISECONDS)
                             .build()
-                        attemptClient.newCall(req).execute().use { resp ->
-                            val body = resp.body?.string().orEmpty()
-                            if (!resp.isSuccessful) {
-                                lastError = "Overpass HTTP ${resp.code} ($label)"
-                                null
-                            } else {
-                                parse(body, observer).also { p ->
-                                    if (p.status.startsWith("Overpass")) {
-                                        lastError = "${p.status} ($label)"
-                                    }
-                                }.takeUnless { it.status.startsWith("Overpass") }
+                        val label = endpoint.substringAfter("://").substringBefore("/")
+                        val parsed = try {
+                            val req = Request.Builder()
+                                .url(endpoint.toHttpUrl())
+                                .header("User-Agent", UA)
+                                .post(FormBody.Builder().add("data", q).build())
+                                .build()
+                            attemptClient.newCall(req).execute().use { resp ->
+                                val body = resp.body?.string().orEmpty()
+                                if (!resp.isSuccessful) {
+                                    lastError = "Overpass HTTP ${resp.code} ($label)"
+                                    null
+                                } else {
+                                    parse(body, observer, radius).also { p ->
+                                        if (p.status.startsWith("Overpass")) {
+                                            lastError = "${p.status} ($label)"
+                                        }
+                                    }.takeUnless { it.status.startsWith("Overpass") }
+                                }
                             }
+                        } catch (e: IOException) {
+                            lastError = "Buildings: ${e.message ?: "network error"} ($label)"
+                            null
                         }
-                    } catch (e: IOException) {
-                        lastError = "Buildings: ${e.message ?: "network error"} ($label)"
-                        null
-                    }
-                    if (parsed == null) continue
-
-                    if (parsed.buildings.isEmpty()) {
+                        if (parsed == null || parsed.status.startsWith("Overpass")) continue
+                        gotAnswer = true
+                        if (parsed.buildings.isEmpty()) {
+                            // A valid answer with no footprints at this radius: widen the search
+                            // on the same server before calling the area empty.
+                            emptyAnswer = true
+                            break
+                        }
+                        val withElev = addElevation(parsed.buildings)
+                        val where = if (radius > SEARCH_RADIUS_M) " within ${radius / 1000} km" else ""
+                        val status = "${withElev.size} nearest buildings" +
+                            where +
+                            (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
                         nextAttemptMs = 0L
                         _state.value = UrbanState(
-                            buildings = emptyList(),
+                            buildings = withElev,
                             centre = observer,
                             loading = false,
-                            status = "No mapped buildings near you",
+                            status = status,
                             fetchedAt = System.currentTimeMillis(),
                         )
                         return@withContext
                     }
-                    val withElev = addElevation(parsed.buildings, observer)
-                    val status = "${withElev.size} nearest buildings" +
-                        (if (withElev.count { it.baseElevM != null } > 0) " · terrain height loaded" else "")
+                    // No server answered this radius: keep the error, do not call it empty.
+                    if (!gotAnswer) {
+                        emptyAnswer = false
+                        break
+                    }
+                }
+                if (emptyAnswer) {
                     nextAttemptMs = 0L
+                    val where = String.format(Locale.US, "%.4f, %.4f", observer.lat, observer.lon)
                     _state.value = UrbanState(
-                        buildings = withElev,
+                        buildings = emptyList(),
                         centre = observer,
                         loading = false,
-                        status = status,
+                        status = "No OSM buildings within ${SEARCH_RADII_M.last() / 1000} km of $where",
                         fetchedAt = System.currentTimeMillis(),
                     )
-                    return@withContext
+                } else {
+                    nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
+                    _state.value = prev.copy(loading = false, status = lastError)
                 }
-                nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
-                _state.value = prev.copy(loading = false, status = lastError)
             }
         } catch (e: IOException) {
             nextAttemptMs = System.currentTimeMillis() + RETRY_GAP_MS
@@ -224,7 +246,7 @@ class BuildingSource(http: OkHttpClient) {
     }
 
     /** Parses one Overpass answer into the nearest buildings, sorted and capped. */
-    internal fun parse(body: String, observer: LatLon): UrbanState {
+    internal fun parse(body: String, observer: LatLon, radiusM: Int = SEARCH_RADIUS_M): UrbanState {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return UrbanState(status = "Overpass: bad answer")
         val elements = root["elements"] as? JsonArray
@@ -262,7 +284,7 @@ class BuildingSource(http: OkHttpClient) {
             val centroidLocal = Earcut.centroid(local)
             val centre = frame.toLatLon(centroidLocal)
             val dist = Geo.distanceM(observer.lat, observer.lon, centre.lat, centre.lon)
-            if (dist > SEARCH_RADIUS_M + 150) continue
+            if (dist > radiusM + 150) continue
 
             val heightTag = parseHeight(tags["height"])
             val levels = parseLevels(tags["building:levels"])
@@ -311,7 +333,7 @@ class BuildingSource(http: OkHttpClient) {
     }
 
     /** Adds Open-Meteo ground elevation to each building in batches of 100 points. */
-    private suspend fun addElevation(list: List<Building>, observer: LatLon): List<Building> {
+    private suspend fun addElevation(list: List<Building>): List<Building> {
         if (list.isEmpty()) return list
         val heights = ArrayList<Double?>(list.size)
         var i = 0

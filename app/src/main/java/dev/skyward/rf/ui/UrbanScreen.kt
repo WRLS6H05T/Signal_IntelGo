@@ -262,12 +262,26 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier) {
                     enabled = observer != null && !state.loading && !settings.offlineMode,
                 ) { scan() }
             }
-            if (observer == null) {
+            val fix = observer
+            if (fix == null) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Waiting for a GPS fix. The scan is centred on your position.",
                     color = Sky.warn,
                     fontSize = 10.sp,
+                )
+            } else {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    String.format(
+                        java.util.Locale.US,
+                        "Position %.5f, %.5f",
+                        fix.lat,
+                        fix.lon,
+                    ),
+                    color = Sky.textDim,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
                 )
             }
             if (settings.offlineMode) {
