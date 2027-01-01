@@ -43,7 +43,7 @@ class BuildingSource(http: OkHttpClient) {
         const val ENDPOINT = "https://overpass-api.de/api/interpreter"
         const val ELEVATION_ENDPOINT = "https://api.open-meteo.com/v1/elevation"
         const val SEARCH_RADIUS_M = 600
-        const val NEAREST_BUILDINGS = 24
+        const val NEAREST_BUILDINGS = 10
         const val LEVEL_HEIGHT_M = 3.2
         const val DEFAULT_LEVELS = 2
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
