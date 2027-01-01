@@ -262,7 +262,141 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     }
 
     Box(modifier.fillMaxSize().background(Sky.bg)) {
-    if (page == 0 && scene != null) {
+    if (page == 3) {
+        // Full-screen 3D CSI map: buildings are real prisms, echoes sit on the ground.
+        val origin = observer ?: state.centre
+        var csiYaw by remember { mutableStateOf(35f) }
+        var csiPitch by remember { mutableStateOf(32f) }
+        var csiZoom by remember { mutableStateOf(1f) }
+        Box(Modifier.fillMaxSize().background(Color(0xFF050A11))) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(origin?.lat, origin?.lon) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var moved = 0f
+                            var hadTwo = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size == 1) {
+                                    val ch = pressed[0]
+                                    val dx = ch.position.x - ch.previousPosition.x
+                                    val dy = ch.position.y - ch.previousPosition.y
+                                    moved += abs(dx) + abs(dy)
+                                    ch.consume()
+                                    if (moved > slop) {
+                                        csiYaw = (csiYaw - dx * 0.35f) % 360f
+                                        csiPitch = (csiPitch + dy * 0.25f).coerceIn(8f, 78f)
+                                    }
+                                    hadTwo = false
+                                } else {
+                                    moved = slop + 1f
+                                    val a = pressed[0]
+                                    val b = pressed[1]
+                                    val curD = (a.position - b.position).getDistance()
+                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                    if (!hadTwo) {
+                                        hadTwo = true
+                                    } else if (prevD > 1f && curD > 1f) {
+                                        csiZoom = (csiZoom * (curD / prevD)).coerceIn(0.4f, 8f)
+                                    }
+                                    a.consume()
+                                    b.consume()
+                                }
+                            } while (true)
+                        }
+                    },
+            ) {
+                CsiEnvironmentCanvas(
+                    origin, state.buildings, csiEchoes, selected?.id,
+                    csiYaw, csiPitch, csiZoom,
+                    Modifier.fillMaxSize(),
+                )
+            }
+            // Thin header bar.
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .background(Sky.surface.copy(alpha = 0.94f))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("CSI 3D MAP", style = SkywardThemeLabel(), color = Sky.text, fontSize = 10.sp)
+                Text(
+                    if (origin == null) "Waiting for GPS"
+                    else String.format(java.util.Locale.US, "%.5f, %.5f", origin.lat, origin.lon),
+                    color = if (origin == null) Sky.warn else Sky.textDim,
+                    fontSize = 8.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                UrbanChip("3D", false, enabled = state.buildings.isNotEmpty()) { page = 0 }
+                UrbanChip("PLAN", false, enabled = state.buildings.isNotEmpty()) { page = 1 }
+                UrbanChip("CSI MAP", true, enabled = true) { page = 3 }
+            }
+            // Bottom-left info.
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, end = 150.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Sky.surface.copy(alpha = 0.86f))
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    "${csiEchoes.size} CSI links · ${state.buildings.size} buildings · drag orbits · pinch zooms",
+                    color = Sky.text,
+                    fontSize = 9.sp,
+                    maxLines = 2,
+                )
+                if (csiEchoes.isNotEmpty()) {
+                    val e = csiEchoes.first()
+                    Text(
+                        "${e.bssid} · CH ${e.channel} · " +
+                            (if (e.fromTof) "ToF" else "RSSI est.") + " ${fmt(e.rangeM)} m" +
+                            (e.bearingDeg?.let { " · AoA ${fmt(it)}°" } ?: " · range only"),
+                        color = if (e.motion) Sky.warn else Sky.textDim,
+                        fontSize = 8.sp,
+                        maxLines = 1,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+            // Zoom buttons, right beside the slide-out tab.
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 64.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Sky.surface.copy(alpha = 0.95f))
+                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                        .clickable { csiZoom = (csiZoom / 1.3f).coerceIn(0.4f, 8f) },
+                    contentAlignment = Alignment.Center,
+                ) { Text("-", color = Sky.cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Sky.surface.copy(alpha = 0.95f))
+                        .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                        .clickable { csiZoom = (csiZoom * 1.3f).coerceIn(0.4f, 8f) },
+                    contentAlignment = Alignment.Center,
+                ) { Text("+", color = Sky.cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+    } else if (page == 0 && scene != null) {
         // Full-screen 3D viewer: the canvas covers the whole screen, controls float over it.
         val active = scene
         val pickView = rememberUpdatedState(PickView(active, yaw, pitch, zoom, panE, panN, density))
@@ -1112,7 +1246,10 @@ private fun CsiEnvironmentPage(
                 .background(Color(0xFF050A11))
                 .border(1.dp, Sky.outline, RoundedCornerShape(14.dp)),
         ) {
-            CsiEnvironmentCanvas(origin, buildings, echoes, selectedId, Modifier.fillMaxWidth().height(360.dp))
+            CsiEnvironmentCanvas(
+                origin, buildings, echoes, selectedId,
+                modifier = Modifier.fillMaxWidth().height(360.dp),
+            )
         }
         Text(
             if (origin == null) {
@@ -1163,82 +1300,169 @@ private fun CsiEnvironmentCanvas(
     buildings: List<Building>,
     echoes: List<CsiEnvironment.Echo>,
     selectedId: String?,
+    yawDeg: Float = 35f,
+    pitchDeg: Float = 32f,
+    zoom: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier) {
       try {
+        val w = size.width
+        val h = size.height
         drawRect(Color(0xFF07111B), Offset.Zero, size = size)
-        val centre = Offset(size.width / 2f, size.height / 2f)
-        val mapR = minOf(size.width, size.height) / 2f - 18f
-        for (i in 1..4) {
-            drawCircle(Sky.cyan.copy(alpha = 0.10f), mapR * i / 4f, centre, style = Stroke(width = 1f))
+        if (origin == null) {
+            drawCircle(Sky.cyan.copy(alpha = 0.10f), min(w, h) / 3f, Offset(w / 2f, h / 2f), style = Stroke(width = 1f))
+            return@Canvas
         }
-        drawLine(
-            Sky.cyan.copy(alpha = 0.08f),
-            Offset(centre.x - mapR, centre.y), Offset(centre.x + mapR, centre.y), strokeWidth = 1f,
-        )
-        drawLine(
-            Sky.cyan.copy(alpha = 0.08f),
-            Offset(centre.x, centre.y - mapR), Offset(centre.x, centre.y + mapR), strokeWidth = 1f,
-        )
-        if (origin == null) return@Canvas
 
         val frame = LocalFrame(origin.lat, origin.lon)
-        val local = buildings.map { b -> b to b.footprint.map { frame.toLocal(it) } }
+        val local = buildings.map { b ->
+            Triple(
+                b,
+                b.footprint.map { frame.toLocal(it) },
+                b.heightM.toFloat().coerceIn(3f, 220f),
+            )
+        }
         var extent = 15f
-        for ((_, poly) in local) {
+        for ((_, poly, _) in local) {
             for (p in poly) extent = maxOf(extent, abs(p.x) * 1.15f, abs(p.y) * 1.15f)
         }
         for (e in echoes) extent = maxOf(extent, e.rangeM * 1.15f)
-        val half = extent.coerceIn(20f, 160f)
-        val scale = mapR / half
+        val half = extent.coerceIn(30f, 320f)
 
-        fun pt(p: Vec2): Offset = Offset(centre.x + p.x * scale, centre.y - p.y * scale)
+        // Simple perspective camera that orbits the origin.
+        val yaw = Math.toRadians(yawDeg.toDouble())
+        val pitch = Math.toRadians(pitchDeg.toDouble())
+        val d = (half * 1.8f + 25f) / zoom.coerceIn(0.3f, 8f)
+        val targetZ = 6f
+        val target = Vec3(0f, 0f, targetZ)
+        val cam = Vec3(
+            (cos(pitch) * cos(yaw) * d).toFloat(),
+            (cos(pitch) * sin(yaw) * d).toFloat(),
+            targetZ + (sin(pitch) * d).toFloat(),
+        )
+        val fwd = normalize(target - cam)
+        val right = normalize(cross(fwd, Vec3(0f, 0f, 1f)))
+        val up = cross(right, fwd)
+        val focal = min(w, h) * 1.15f
 
-        for ((b, poly) in local) {
-            if (poly.size < 3) continue
-            val path = Path()
-            val first = pt(poly[0])
-            path.moveTo(first.x, first.y)
-            for (i in 1 until poly.size) {
-                val q = pt(poly[i])
-                path.lineTo(q.x, q.y)
+        fun project(v: Vec3): Offset? {
+            val rel = v - cam
+            val dz = dot(rel, fwd)
+            if (dz <= 1f) return null
+            return Offset(
+                w / 2f + dot(rel, right) / dz * focal,
+                h / 2f - dot(rel, up) / dz * focal,
+            )
+        }
+        fun seg(a: Vec3, b: Vec3, col: Color, width: Float = 1f) {
+            val pa = project(a) ?: return
+            val pb = project(b) ?: return
+            drawLine(col, pa, pb, strokeWidth = width)
+        }
+        fun groundCircle(radius: Float, col: Color, width: Float = 1f, z: Float = 0f) {
+            val n = 48
+            var prev = Vec3(radius, 0f, z)
+            for (i in 1..n) {
+                val a = Math.PI * 2.0 * i / n
+                val cur = Vec3((cos(a) * radius).toFloat(), (sin(a) * radius).toFloat(), z)
+                seg(prev, cur, col, width)
+                prev = cur
             }
-            path.close()
-            drawPath(path, kindColor(b.kind).copy(alpha = 0.34f))
+        }
+
+        // Ground grid and range circles around the observer.
+        val step = if (half > 100f) 40f else 12f
+        val gridR = half * 1.5f
+        var g = -gridR
+        while (g <= gridR) {
+            seg(Vec3(g, -gridR, 0f), Vec3(g, gridR, 0f), Color(0xFF0C2338), 1f)
+            seg(Vec3(-gridR, g, 0f), Vec3(gridR, g, 0f), Color(0xFF0C2338), 1f)
+            g += step
+        }
+        for (i in 1..4) {
+            groundCircle(half * i / 4f, Sky.cyan.copy(alpha = 0.14f), 1f, 0.03f)
+        }
+
+        // Buildings as real extruded prisms, far to near.
+        for ((b, poly, height) in local.sortedByDescending { bld ->
+            val n0 = max(1, bld.second.size)
+            val cx = bld.second.sumOf { it.x.toDouble() } / n0
+            val cy = bld.second.sumOf { it.y.toDouble() } / n0
+            kotlin.math.hypot(cx - cam.x, cy - cam.y)
+        }) {
+            if (poly.size < 3) continue
+            val base = poly.map { project(Vec3(it.x, it.y, 0f)) }
+            val top = poly.map { project(Vec3(it.x, it.y, height)) }
+            if (base.any { it == null } || top.any { it == null }) continue
+            val selected = b.id == selectedId
+            val baseCol = kindColor(b.kind)
+            val wallCol = if (selected) Sky.text else baseCol
+            val n = poly.size
+            for (i in 0 until n) {
+                val j = (i + 1) % n
+                val p0 = base[i]!!
+                val p1 = base[j]!!
+                val p2 = top[j]!!
+                val p3 = top[i]!!
+                val wall = Path().apply {
+                    moveTo(p0.x, p0.y)
+                    lineTo(p1.x, p1.y)
+                    lineTo(p2.x, p2.y)
+                    lineTo(p3.x, p3.y)
+                    close()
+                }
+                drawPath(wall, wallCol.copy(alpha = if (selected) 0.22f else 0.14f))
+                drawPath(wall, wallCol.copy(alpha = if (selected) 0.95f else 0.70f), style = Stroke(if (selected) 1.8f else 1.1f))
+            }
+            val roof = Path().apply {
+                val p0 = top[0]!!
+                moveTo(p0.x, p0.y)
+                for (i in 1 until n) {
+                    val q = top[i]!!
+                    lineTo(q.x, q.y)
+                }
+                close()
+            }
+            drawPath(roof, baseCol.copy(alpha = if (selected) 0.45f else 0.30f))
             drawPath(
-                path,
-                if (b.id == selectedId) Sky.text.copy(alpha = 0.95f) else kindColor(b.kind).copy(alpha = 0.85f),
-                style = Stroke(width = if (b.id == selectedId) 2.2f else 1.2f),
+                roof,
+                if (selected) Sky.text else baseCol.copy(alpha = 0.95f),
+                style = Stroke(if (selected) 2.4f else 1.3f),
             )
         }
 
+        // CSI links drawn on the 3D ground plane.
         for (e in echoes) {
             val col = heatColor(UrbanSim.csiHeat(e.variance))
-            val alpha = if (e.motion) 0.95f else 0.65f
+            val alpha = if (e.motion) 0.95f else 0.70f
             val r = e.rangeM.coerceIn(0.5f, half)
             val bearing = e.bearingDeg
             if (bearing != null && bearing.isFinite()) {
                 val rad = Math.toRadians(bearing.toDouble())
-                val end = pt(Vec2(sin(rad).toFloat() * r, cos(rad).toFloat() * r))
-                drawLine(col.copy(alpha = 0.55f), centre, end, strokeWidth = 1.6f)
-                drawCircle(col.copy(alpha = 0.22f), 9f, end)
-                drawCircle(col.copy(alpha = alpha), 4.5f, end)
-                if (e.motion) {
-                    drawCircle(Sky.warn.copy(alpha = 0.85f), 12f, end, style = Stroke(width = 2f))
+                val ex = (sin(rad) * r).toFloat()
+                val ey = (cos(rad) * r).toFloat()
+                seg(Vec3(0f, 0f, 1.7f), Vec3(ex, ey, 0f), col.copy(alpha = 0.75f), 1.8f)
+                seg(Vec3(ex, ey, 0f), Vec3(ex, ey, 4f), col.copy(alpha = alpha), 2f)
+                project(Vec3(ex, ey, 4f))?.let { p ->
+                    drawCircle(col.copy(alpha = 0.25f), 10f, p)
+                    drawCircle(col.copy(alpha = alpha), 4.5f, p)
+                    if (e.motion) {
+                        drawCircle(Sky.warn.copy(alpha = 0.9f), 13f, p, style = Stroke(width = 2f))
+                    }
                 }
             } else {
-                val ringR = r * scale
-                drawCircle(col.copy(alpha = alpha * 0.75f), ringR, centre, style = Stroke(width = 1.6f))
-                if (e.motion) {
-                    drawCircle(Sky.warn.copy(alpha = 0.65f), ringR + 4f, centre, style = Stroke(width = 1.4f))
-                }
+                groundCircle(r, col.copy(alpha = alpha * 0.85f), 1.8f, 0.05f)
+                if (e.motion) groundCircle(r * 1.03f, Sky.warn.copy(alpha = 0.8f), 1.6f, 0.06f)
             }
         }
 
-        drawCircle(Sky.cyan.copy(alpha = 0.22f), 10f, centre)
-        drawCircle(Sky.cyan, 10f, centre, style = Stroke(width = 2f))
-        drawCircle(Sky.text, 3f, centre)
+        // Observer marker.
+        project(Vec3(0f, 0f, 2f))?.let { p ->
+            drawCircle(Sky.cyan.copy(alpha = 0.22f), 11f, p)
+            drawCircle(Sky.cyan, 11f, p, style = Stroke(width = 2f))
+            drawCircle(Sky.text, 3f, p)
+        }
       } catch (t: Throwable) {
         // A bad map frame must not crash the app.
       }
