@@ -253,7 +253,7 @@ The continent outline is Natural Earth 110m land, simplified to 0.01° and bundl
 | Wi-Fi | `WifiManager` scan table | BSSID/SSID/RSSI/channel/security. |
 | BLE | `BluetoothLeScanner` (low latency) | Address/name/RSSI, plus Remote ID payloads. |
 | Cyber attacks | Check Point threat map public event stream (`threatmap-api.checkpoint.com`) | Server-sent stream of `attack` records with source and destination latitude/longitude, keyless. Kept four seconds for the shooting-arc animation; 80 attacks at most. Public endpoint, not a documented API: personal, non-commercial use. |
-| 3D Urban Scanner buildings | OpenStreetMap Overpass; FEMA USA Structures; LINZ NZ Building Outlines; IGN BD TOPO (France); PDOK BAG (Netherlands); OS OpenMap Local Buildings (Great Britain); LIST Building Footprints (Tasmania); GlobalBuildingAtlas LoD1 via the pre-merged Parquet mirror on Source Cooperative (`data.source.coop/tge-labs/globalbuildingatlas-lod1`) | GBA LoD1: (c) Technical University of Munich (Zhu lab), CC BY-NC 4.0 (heights and LoD1) / ODbL 1.0 (OpenStreetMap-derived polygons), fetched by small HTTP byte ranges from the Parquet mirror, never from the GBA viewer server. Other national layers are keyless public services. |
+| 3D Urban Scanner buildings | OpenStreetMap Overpass; FEMA USA Structures; LINZ NZ Building Outlines; IGN BD TOPO (France); PDOK BAG (Netherlands); OS OpenMap Local Buildings (Great Britain); LIST Building Footprints (Tasmania); GlobalBuildingAtlas (GBA) LoD1 from the pre-merged Parquet mirror on Source Cooperative (`data.source.coop/tge-labs/globalbuildingatlas-lod1`) | GBA comes from the Source Cooperative Parquet mirror only. The app reads small HTTP byte ranges near the phone. It does not use raw Hugging Face GBA files and does not call the GBA viewer server. GBA LoD1 mixes OSM and Microsoft footprints (ODbL 1.0) with Google Open Buildings and other sources (CC BY-NC 4.0); (c) Technical University of Munich (Zhu lab). Other national layers are keyless public services. |
 | 3D Urban Scanner ground height | AWS Open Data Terrain Tiles (`s3.amazonaws.com/elevation-tiles-prod`, Terrarium PNG, zoom 15), Open-Meteo elevation fallback | Keyless. Terrarium RGB decodes to metres as (R x 256 + G + B / 256) - 32768. |
 
 **WADAMESH direct radio link.** WADAMESH runs the MeshCore companion protocol on Wi-Fi
@@ -516,17 +516,21 @@ candidate footprints with `building`, `building:levels`, `height` and `roof:shap
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside
 their coverage: LINZ (New Zealand), IGN BD TOPO (France, with height), PDOK BAG
 (Netherlands), OS OpenMap Local Buildings (Great Britain) and LIST Building Footprints
-(Tasmania, with height). GlobalBuildingAtlas LoD1 comes from the pre-merged Parquet mirror
-on Source Cooperative (Taylor Geospatial), read by small HTTP byte-range requests for the
-row groups near the phone; the app does not call the GBA viewer server. GBA data is CC
-BY-NC 4.0 / ODbL 1.0, (c) Technical University of Munich (Zhu lab), for non-commercial use.
+(Tasmania, with height). GlobalBuildingAtlas (GBA) LoD1 comes from the pre-merged Parquet
+mirror on Source Cooperative (Taylor Geospatial). The app reads small HTTP byte-range
+requests for the row groups near the phone. It does not use raw Hugging Face GBA files and
+does not call the GBA viewer server. GBA LoD1 mixes OSM and Microsoft footprints (ODbL
+1.0) with Google Open Buildings and other sources (CC BY-NC 4.0); (c) Technical University
+of Munich (Zhu lab), for non-commercial use.
 The scanner sorts merged buildings by distance and maps the nearest 60 around the phone.
 Ground height comes from AWS Open Data Terrain Tiles (Terrarium PNG, zoom 15), with
 Open-Meteo as a fallback. Missing heights are estimated as levels x 3.2 m when levels are
 tagged; a building with no height and no levels tag is shown with a 7 m default height and
-the status names the source. Overture raw files, Microsoft, Google Open Buildings, DOE BPD,
-Census permits and county portals are bulk downloads or local records without a simple
-keyless point query, so they are not fetched. The scan starts when the phone has a fix and does not
+the status names the source. The app does not query Overture raw files or the standalone
+Microsoft and Google Open Buildings layers directly, because they are bulk downloads or
+local records without a simple keyless point query. Their footprints still reach the app
+through the GBA Parquet mirror. DOE BPD, Census permits and county portals are not fetched.
+The scan starts when the phone has a fix and does not
 cancel when the GPS updates. It sends a POST request and tries two fallback Overpass servers
 if the main server fails or is busy. A request waits up to 150 s in total, because Overpass
 queues a request before it scans. A busy or timed-out answer is not taken as an empty map.

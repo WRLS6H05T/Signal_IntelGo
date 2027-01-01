@@ -42,13 +42,17 @@ import kotlin.math.roundToInt
  * - PDOK BAG pand (Netherlands)
  * - OS OpenMap Local Buildings (Great Britain)
  * - LIST Building Footprints (Tasmania, Australia, with height)
- * - GlobalBuildingAtlas LoD1 (TUM) through the pre-merged Parquet mirror on Source Cooperative
- *   (tge-labs/globalbuildingatlas-lod1), read by HTTP byte ranges per row group
+ * - GlobalBuildingAtlas (GBA) LoD1 (TUM) from the pre-merged Parquet mirror on Source
+ *   Cooperative (tge-labs/globalbuildingatlas-lod1), read by HTTP byte ranges per row
+ *   group. GBA mixes OSM and Microsoft footprints (ODbL) with Google Open Buildings and
+ *   other sources (CC BY-NC 4.0). Raw Hugging Face GBA files and the GBA viewer server are
+ *   not used.
  * - AWS Open Data Terrain Tiles (worldwide ground height, z15 Terrarium PNG)
  * - Open-Meteo elevation (fallback ground height for each building)
- * Microsoft Global ML Building Footprints and Overture Maps are bulk downloads with no
- * point-query API, so they are not fetched here. Missing heights are estimated as
- * levels x 3.2 m, or a two-storey default when the map has neither tag.
+ * Overture raw files and the standalone Microsoft and Google Open Buildings layers are
+ * bulk downloads with no simple keyless point query, so they are not queried directly;
+ * their footprints reach the app through the GBA Parquet mirror. Missing heights are
+ * estimated as levels x 3.2 m, or a two-storey default when the map has neither tag.
  */
 class BuildingSource(http: OkHttpClient) {
 
