@@ -95,6 +95,15 @@ Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_Inte
 | ![Globe with red-pink live cyber attack arcs shooting across it between smaller satellite markers](docs/screenshots/live-cyber-attacks.jpg) |
 | The phone's globe with the `CYBER` layer on: red-pink arcs shoot from source to target across the smaller satellite markers, while the golden ISS stays easy to find. INTEL lists the live count. |
 
+| Globe with the INTEL rail | Street map |
+| --- | --- |
+| ![Globe with the INTEL rail on the left, live counts and green signal halos](docs/screenshots/signal-intelgo-6-globe.jpg) | ![OpenStreetMap street map near Guntersville with the INTEL rail on the left](docs/screenshots/signal-intelgo-7-map.jpg) |
+| Build 1.2.116 on a tablet: the globe with the tool ring on the right, and the INTEL rail counting LOGGED and LIVE for each layer. | Zoomed in, the same view is the OpenStreetMap street tiles under the INTEL rail. |
+
+![3D Urban Scanner with a rounded bordered header, real buildings and street names](docs/screenshots/signal-intelgo-8-3d-urban.jpg)
+
+The phone's **3D** tab in build 1.2.116: the rounded bordered header holds the tabs **3D**, **PLAN**, **CSI MAP**, **SCAN**, **TILES** and **GPS**, with the **BUILDINGS** 15 / 30 / 50 / SOLO row under it. Real buildings stand on the drawn street grid, and the selected building is the green wireframe cutaway.
+
 ---
 
 ## The colour language
