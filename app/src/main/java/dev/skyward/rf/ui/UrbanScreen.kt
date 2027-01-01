@@ -178,7 +178,13 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         val sel = selected
         if (sel == null) return@remember null
         val frame = LocalFrame(sel.centre.lat, sel.centre.lon)
+        // Only buildings near the selected one, so far shells do not crowd the scene.
+        val buildingRadius = max(focusExtent * 4.5f, 170f).coerceAtMost(320f)
         val list = state.buildings
+            .filter {
+                it.id == sel.id ||
+                    Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) <= buildingRadius
+            }
             .sortedBy { Geo.distanceM(sel.centre.lat, sel.centre.lon, it.centre.lat, it.centre.lon) }
         val rendered = list.map { b ->
             val poly = b.footprint.map { frame.toLocal(it.lat, it.lon) }
@@ -223,7 +229,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             ).blockedFraction
         }
         // Only the street pieces near this building, not every street in the scan circle.
-        val streetRadius = max(focusExtent * 2.2f, 70f).coerceAtMost(200f)
+        val streetRadius = max(focusExtent * 3.0f, 120f).coerceAtMost(280f)
         val renderedStreets = ArrayList<SceneStreet>()
         for (st in state.streets) {
             val pts = st.points.map { frame.toLocal(it.lat, it.lon) }
@@ -261,6 +267,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         val active = scene
         val pickView = rememberUpdatedState(PickView(active, yaw, pitch, zoom, panE, panN, density))
         var pickerOpen by remember { mutableStateOf(false) }
+        var tileBusy by remember { mutableStateOf(false) }
+        var tileMsg by remember { mutableStateOf<String?>(null) }
         val versionName = remember {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -370,9 +378,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 if (versionName.isNotEmpty()) {
                     Text("v$versionName", color = Sky.textDim, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
                 }
+                val barStatus = when {
+                    tileBusy -> tileMsg ?: "Saving tiles..."
+                    tileMsg != null -> tileMsg!!
+                    customSpot != null -> "MAP SPOT · " + state.status
+                    else -> state.status
+                }
                 Text(
-                    if (customSpot != null) "MAP SPOT · " + state.status else state.status,
-                    color = if (state.loading) Sky.cyan else Sky.textDim,
+                    barStatus,
+                    color = if (state.loading || tileBusy) Sky.cyan else Sky.textDim,
                     fontSize = 8.sp,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
@@ -385,6 +399,31 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     active = true,
                     enabled = site != null && !state.loading && !settings.offlineMode,
                 ) { scan() }
+                UrbanChip(
+                    if (tileBusy) "..." else "TILES",
+                    false,
+                    enabled = !tileBusy && !settings.offlineMode && site != null,
+                ) {
+                    val spot = selected?.centre ?: site
+                    if (spot != null) {
+                        tileBusy = true
+                        tileMsg = "Saving tiles 0/0"
+                        c.scope.launch {
+                            val saved = c.tileStore.downloadArea(
+                                settings.tileSource,
+                                spot.lat,
+                                spot.lon,
+                                maxZoom = 18,
+                                radiusKm = 0.5,
+                                cap = 120,
+                            ) { done, total ->
+                                tileMsg = "Saving tiles $done/$total"
+                            }
+                            tileMsg = "Tiles saved: $saved"
+                            tileBusy = false
+                        }
+                    }
+                }
                 if (customSpot != null) {
                     UrbanChip("GPS", false, enabled = observer != null) {
                         customSpot = null

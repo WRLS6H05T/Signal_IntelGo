@@ -649,7 +649,7 @@ class TileStore(
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Int {
         if (!lat.isFinite() || !lon.isFinite()) return 0
-        val zMax = maxZoom.coerceIn(11, 17)
+        val zMax = maxZoom.coerceIn(11, 18)
         val zMin = (zMax - 3).coerceAtLeast(9)
         val refs = LinkedHashSet<TileRef>()
         for (z in zMin..zMax) {

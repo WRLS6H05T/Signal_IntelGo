@@ -58,11 +58,11 @@ class BuildingSource(http: OkHttpClient) {
 
         /** Search radii tried in order while the map has no footprints nearby. */
         val SEARCH_RADII_M = intArrayOf(SEARCH_RADIUS_M, 2_000, 5_000)
-        const val NEAREST_BUILDINGS = 24
+        const val NEAREST_BUILDINGS = 60
         const val LEVEL_HEIGHT_M = 3.2
 
-        /** Height for a building with no height or levels tag: one ordinary storey. */
-        const val DEFAULT_HEIGHT_M = 4.5
+        /** Height for a building with no height or levels tag: a low two-storey estimate. */
+        const val DEFAULT_HEIGHT_M = 7.0
         private const val UA = "Signal_IntelGo/1.0 (3D urban scanner; OpenStreetMap data)"
 
         /** Longer waits than a normal feed: Overpass queues a request before it scans. */
@@ -759,7 +759,7 @@ class BuildingSource(http: OkHttpClient) {
                     id = "$type/$id",
                     footprint = ring,
                     levels = levels,
-                    heightM = heightM.coerceIn(2.0, 400.0),
+                    heightM = heightM.coerceIn(3.0, 400.0),
                     heightSource = source,
                     roofShape = roof,
                     kind = kindTag,

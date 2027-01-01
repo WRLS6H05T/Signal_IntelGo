@@ -83,7 +83,7 @@ class UrbanTest {
         assertEquals(2, state.buildings.size)
         assertEquals(18.0, state.buildings[0].heightM, 0.001)
         assertEquals("height tag", state.buildings[0].heightSource)
-        assertEquals(4.5, state.buildings[1].heightM, 0.001)
+        assertEquals(7.0, state.buildings[1].heightM, 0.001)
         assertEquals("default single level height", state.buildings[1].heightSource)
         assertNull(state.buildings[1].levels)
     }
@@ -148,7 +148,7 @@ class UrbanTest {
     @Test
     fun `only the nearest buildings are mapped`() {
         val source = BuildingSource(OkHttpClient())
-        val elements = (1..30).map { i ->
+        val elements = (1..(BuildingSource.NEAREST_BUILDINGS + 6)).map { i ->
             val lat = 51.50000 + i * 0.0001
             way(
                 i.toLong(),
@@ -463,7 +463,7 @@ class UrbanTest {
         assertEquals(2, out.size)
         val h = out.first { it.id == "fema/101" }
         assertEquals("house", h.kind)
-        assertEquals(4.5, h.heightM, 0.001)
+        assertEquals(7.0, h.heightM, 0.001)
         assertEquals("FEMA single level height", h.heightSource)
         assertEquals("12 Main St, Boaz", h.name)
         assertNull(h.levels)
