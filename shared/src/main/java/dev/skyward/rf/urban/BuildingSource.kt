@@ -979,9 +979,11 @@ class BuildingSource(http: OkHttpClient) {
                 if (name.isNotEmpty()) {
                     val line = ringOf(o["geometry"] as? JsonArray)
                     if (line.size >= 2) {
-                        val mid = Earcut.centroid(line.map { frame.toLocal(it) })
-                        val dist = mid.length()
-                        if (dist <= radiusM + 150) {
+                        // Keep a road when any part of it enters the scan circle, not just
+                        // when its midpoint does: long roads near the edge still pass by.
+                        val limit = radiusM + 150f
+                        val near = line.any { frame.toLocal(it).length() <= limit }
+                        if (near) {
                             streets.add(Street("$type/$id", name, line, highway))
                         }
                     }

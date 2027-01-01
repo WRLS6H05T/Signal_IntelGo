@@ -228,21 +228,42 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 Vec3(0f, 0f, 1.7f), Vec3(tLocal.x, tLocal.y, roofZ), walls,
             ).blockedFraction
         }
-        // Only the street pieces near this building, not every street in the scan circle.
-        val streetRadius = max(focusExtent * 3.0f, 120f).coerceAtMost(280f)
+        // Only the street pieces near this building, clipped cleanly at the circle edge.
+        val streetRadius = max(focusExtent * 3.0f, 150f).coerceAtMost(320f)
+        fun clipToCircle(a: Vec2, b: Vec2, r: Float): Pair<Vec2, Vec2>? {
+            val ab = b - a
+            val A = ab.x * ab.x + ab.y * ab.y
+            val C = a.x * a.x + a.y * a.y - r * r
+            if (A < 1e-6f) return if (C <= 0f) a to b else null
+            val B = 2f * (a.x * ab.x + a.y * ab.y)
+            val disc = B * B - 4f * A * C
+            if (disc < 0f) return null
+            val sq = sqrt(disc)
+            val t0 = ((-B - sq) / (2f * A)).coerceIn(0f, 1f)
+            val t1 = ((-B + sq) / (2f * A)).coerceIn(0f, 1f)
+            if (t0 >= t1) return null
+            return Vec2(a.x + ab.x * t0, a.y + ab.y * t0) to Vec2(a.x + ab.x * t1, a.y + ab.y * t1)
+        }
         val renderedStreets = ArrayList<SceneStreet>()
         for (st in state.streets) {
             val pts = st.points.map { frame.toLocal(it.lat, it.lon) }
             val lines = ArrayList<List<Vec2>>()
+            var current: ArrayList<Vec2>? = null
             for (i in 0 until pts.size - 1) {
-                val a = pts[i]
-                val b = pts[i + 1]
-                val ab = b - a
-                val len2 = ab.x * ab.x + ab.y * ab.y
-                val t = if (len2 < 1e-6f) 0f else (-(a.x * ab.x + a.y * ab.y) / len2).coerceIn(0f, 1f)
-                val px = a.x + ab.x * t
-                val py = a.y + ab.y * t
-                if (sqrt(px * px + py * py) <= streetRadius) lines.add(listOf(a, b))
+                val clipped = clipToCircle(pts[i], pts[i + 1], streetRadius)
+                if (clipped == null) {
+                    current = null
+                    continue
+                }
+                val (ca, cb) = clipped
+                val last = current
+                if (last != null && last.last().distanceTo(ca) < 0.5f) {
+                    last.add(cb)
+                } else {
+                    val line = arrayListOf(ca, cb)
+                    lines.add(line)
+                    current = line
+                }
             }
             if (lines.isNotEmpty()) {
                 renderedStreets.add(SceneStreet(st.name, lines, st.kind))

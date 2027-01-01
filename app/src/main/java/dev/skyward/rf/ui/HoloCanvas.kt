@@ -57,9 +57,6 @@ internal fun HoloCanvas3D(
         } else 20f
         val selHeight = if (mesh != null) max(2f, mesh.topZ - mesh.baseZ) else 6f
         val selBaseZ = mesh?.baseZ ?: 0f
-        // Only the mapped levels tag gives a storey count. Untagged buildings are one level.
-        val levels = (selected?.building?.levels ?: 1).coerceIn(1, 8)
-        val fh = selHeight / levels
         val focusZ = selBaseZ + selHeight * 0.45f
         val target = Vec3(panE, panN, focusZ)
         val yaw = Math.toRadians(yawDeg.toDouble())
@@ -105,6 +102,31 @@ internal fun HoloCanvas3D(
             }
             path.close()
             drawPath(path, col)
+        }
+        fun face(pts: List<Vec3>, fill: Color, outline: Color, width: Float) {
+            if (pts.size < 3) return
+            val proj = pts.map { project(it) ?: return }
+            val path = Path()
+            path.moveTo(proj[0].x, proj[0].y)
+            for (i in 1 until proj.size) path.lineTo(proj[i].x, proj[i].y)
+            path.close()
+            drawPath(path, fill)
+            drawPath(path, outline, style = Stroke(width))
+        }
+        fun prism(fp: List<Vec2>, z0: Float, z1: Float, fill: Color, line: Color, width: Float, roofFill: Color, roofLine: Color) {
+            if (fp.size < 3) return
+            for (i in fp.indices) {
+                val a = fp[i]
+                val b = fp[(i + 1) % fp.size]
+                face(
+                    listOf(
+                        Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0),
+                        Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1),
+                    ),
+                    fill, line, width,
+                )
+            }
+            face(fp.map { Vec3(it.x, it.y, z1) }, roofFill, roofLine, width + 0.4f)
         }
 
         // Named streets from OpenStreetMap: blue-grey lines on the ground, each with its name.
@@ -158,47 +180,41 @@ internal fun HoloCanvas3D(
             g += gridStep
         }
 
-        // Other mapped buildings: dim wireframe shells.
-        for (rb in scene.buildings) {
-            if (rb.selected) continue
-            val bm = rb.mesh
-            val seen = HashSet<Long>()
-            for (t in bm.triangles) {
-                val pairs = arrayOf(t.a to t.b, t.b to t.c, t.c to t.a)
-                for ((i, j) in pairs) {
-                    val lo = min(i, j)
-                    val hi = max(i, j)
-                    val key = (lo.toLong() shl 32) or (hi.toLong() and 0xFFFFFFFFL)
-                    if (!seen.add(key)) continue
-                    line(bm.vertices[lo], bm.vertices[hi], blueFaint.copy(alpha = 0.7f), 1f)
-                }
+        // Other mapped buildings: clean solid prisms, far to near.
+        val others = scene.buildings.filter { !it.selected }.sortedByDescending { rb ->
+            val fp = rb.mesh.footprint
+            if (fp.isEmpty()) 0f else {
+                val cx = fp.sumOf { it.x.toDouble() } / fp.size
+                val cy = fp.sumOf { it.y.toDouble() } / fp.size
+                kotlin.math.hypot(cx - cam.x, cy - cam.y).toFloat()
             }
         }
+        for (rb in others) {
+            val bm = rb.mesh
+            val fp = bm.footprint
+            if (fp.size < 3) continue
+            prism(
+                fp, bm.baseZ, bm.topZ,
+                fill = blue.copy(alpha = 0.10f),
+                line = blueFaint.copy(alpha = 0.95f),
+                width = 1.0f,
+                roofFill = blue.copy(alpha = 0.18f),
+                roofLine = blue.copy(alpha = 0.80f),
+            )
+        }
 
-        // Selected building: real shell from footprint, height and levels.
+        // Selected building: bright solid prism from its real footprint and height.
         if (mesh != null && footprintBounds != null) {
             val fp = mesh.footprint
-            for (f in 0 until levels) {
-                val z0 = selBaseZ + f * fh
-                fillPoly(fp, z0, blue.copy(alpha = 0.04f))
-                val top = f == levels - 1
-                for (i in fp.indices) {
-                    val a = fp[i]
-                    val b = fp[(i + 1) % fp.size]
-                    line2(
-                        a, b, z0,
-                        blue.copy(alpha = if (top) 0.92f else 0.55f),
-                        if (top) 1.7f else 1.2f,
-                    )
-                }
-            }
             val topZ = selBaseZ + selHeight
-            for (i in fp.indices) {
-                val a = fp[i]
-                val b = fp[(i + 1) % fp.size]
-                line2(a, b, topZ, blue.copy(alpha = 0.9f), 1.5f)
-            }
-            for (p in fp) vline(p, selBaseZ, topZ, blue.copy(alpha = 0.2f), 1f)
+            prism(
+                fp, selBaseZ, topZ,
+                fill = blue.copy(alpha = 0.20f),
+                line = blue.copy(alpha = 0.95f),
+                width = 1.8f,
+                roofFill = blue.copy(alpha = 0.32f),
+                roofLine = blue.copy(alpha = 0.98f),
+            )
 
             // Real site and indoor data from OpenStreetMap, when mapped.
             if (indoor != null && (!indoor.isEmpty || indoor.parking.isNotEmpty())) {
