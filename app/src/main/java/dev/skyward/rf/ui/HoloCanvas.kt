@@ -254,13 +254,14 @@ internal fun HoloCanvas3D(
             )
         }
 
-        // Selected building: green hologram wireframe, like a cutaway. Real mapped indoor
-        // rooms, stairs and doors come from OpenStreetMap; nothing is simulated.
+        // Selected building: blue see-through wireframe, like a cutaway. Every part uses a
+        // shade of blue. Real mapped indoor rooms, stairs and doors come from OpenStreetMap;
+        // nothing is simulated.
         if (mesh != null && footprintBounds != null) {
             val fp = mesh.footprint
             val topZ = selBaseZ + selHeight
-            val holo = Color(0xFF35F2A0)
-            val amber = Color(0xFFFFC857)
+            val holo = Color(0xFF3FB8FF)
+            val amber = Color(0xFF9BEFFF)
             for (i in fp.indices) {
                 val a = fp[i]
                 val b = fp[(i + 1) % fp.size]
@@ -331,11 +332,12 @@ internal fun HoloCanvas3D(
             // User-drawn plan walls from PLAN, extruded to real height. Nothing simulated.
             val sk = scene.sketch
             if (sk != null && !sk.isEmpty) {
-                val cyan = Color(0xFF9BEFFF)
-                val tan = Color(0xFFE8B86D)
-                val grey = Color(0xFFB8C4D4)
-                val wood = Color(0xFFE2B37C)
-                val brickCol = Color(0xFFC4674F)
+                // All plan parts use shades of blue, with low fills so the inside stays visible.
+                val cyan = Color(0xFFB8E8FF)
+                val tan = Color(0xFF4E9FD8)
+                val grey = Color(0xFF5E93BE)
+                val wood = Color(0xFF7CC4F2)
+                val brickCol = Color(0xFF1F5F8F)
                 val ground = selBaseZ + sk.floorZ
                 val halfW = planWallThicknessM(sk.wallType) * 0.5f
                 val wallTop = ground + sk.stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
@@ -343,12 +345,12 @@ internal fun HoloCanvas3D(
                 val isBrick = sk.wallType == PLAN_WALL_BRICK
                 val isTrailer = sk.wallType == PLAN_WALL_TRAILER
                 val wallFill = when {
-                    isBrick -> brickCol.copy(alpha = 0.24f)
-                    isTrailer -> grey.copy(alpha = 0.12f)
-                    else -> holo.copy(alpha = 0.13f)
+                    isBrick -> brickCol.copy(alpha = 0.08f)
+                    isTrailer -> grey.copy(alpha = 0.05f)
+                    else -> holo.copy(alpha = 0.05f)
                 }
                 val wallEdge = when {
-                    isBrick -> Color(0xFFE08A72).copy(alpha = 0.95f)
+                    isBrick -> Color(0xFF8FD6FF).copy(alpha = 0.95f)
                     isTrailer -> grey.copy(alpha = 0.85f)
                     else -> holo.copy(alpha = 0.9f)
                 }
@@ -380,7 +382,7 @@ internal fun HoloCanvas3D(
                     if (ground > selBaseZ + 0.01f) {
                         wallBox(
                             a, b, halfW, selBaseZ, ground,
-                            grey.copy(alpha = 0.16f), grey.copy(alpha = 0.7f), 1.2f,
+                            grey.copy(alpha = 0.06f), grey.copy(alpha = 0.7f), 1.2f,
                         )
                     }
                 }
@@ -476,7 +478,7 @@ internal fun HoloCanvas3D(
                     val ny = ux
                     val course = 0.2f
                     val brickLen = 0.4f
-                    val mortar = Color(0xFFF0D4C8).copy(alpha = 0.55f)
+                    val mortar = Color(0xFFB8E2FF).copy(alpha = 0.55f)
                     fun bp(s: Float, side: Float, z: Float): Vec3 = Vec3(
                         a.x + ux * s + nx * half * side,
                         a.y + uy * s + ny * half * side,
@@ -525,7 +527,7 @@ internal fun HoloCanvas3D(
                     val total = ground - selBaseZ
                     if (total < 0.06f) return
                     val rise = total / PLAN_STEP_COUNT
-                    val stepFill = tan.copy(alpha = 0.28f)
+                    val stepFill = tan.copy(alpha = 0.10f)
                     for (i in 0 until PLAN_STEP_COUNT) {
                         val stepZ = selBaseZ + rise * (i + 1)
                         val s0 = baseS + (PLAN_STEP_COUNT - 1 - i) * PLAN_STEP_TREAD_M
@@ -543,7 +545,7 @@ internal fun HoloCanvas3D(
                             val z1 = min(wallTop, ground + 2.1f)
                             face(
                                 listOf(Vec3(a.x, a.y, ground), Vec3(b.x, b.y, ground), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
-                                amber.copy(alpha = 0.32f), amber, 1.8f,
+                                amber.copy(alpha = 0.10f), amber, 1.8f,
                             )
                         }
                         "window" -> {
@@ -551,7 +553,7 @@ internal fun HoloCanvas3D(
                             val z1 = min(wallTop, z0 + 1.2f)
                             face(
                                 listOf(Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
-                                cyan.copy(alpha = 0.30f), cyan, 1.8f,
+                                cyan.copy(alpha = 0.10f), cyan, 1.8f,
                             )
                         }
                         "porch" -> {
@@ -565,7 +567,7 @@ internal fun HoloCanvas3D(
                                 deck(
                                     a, ux, uy, out.x, out.y, len,
                                     0f, PLAN_PORCH_DEPTH_M, selBaseZ, ground,
-                                    tan.copy(alpha = 0.28f), tan, 1.5f,
+                                    tan.copy(alpha = 0.10f), tan, 1.5f,
                                 )
                                 stepsAt(a, ux, uy, out.x, out.y, len, PLAN_PORCH_DEPTH_M)
                             }
@@ -582,13 +584,13 @@ internal fun HoloCanvas3D(
                             }
                         }
                         "counter" -> {
-                            wallBox(a, b, 0.30f, ground, ground + 0.9f, tan.copy(alpha = 0.30f), tan, 1.5f)
+                            wallBox(a, b, 0.30f, ground, ground + 0.9f, tan.copy(alpha = 0.10f), tan, 1.5f)
                         }
                         "garage" -> {
                             foundation(a, b)
                             wallBox(
                                 a, b, halfW, ground, ground + 2.4f,
-                                grey.copy(alpha = 0.14f), grey.copy(alpha = 0.9f), 1.4f,
+                                grey.copy(alpha = 0.06f), grey.copy(alpha = 0.9f), 1.4f,
                             )
                         }
                         "truss" -> {
@@ -661,7 +663,7 @@ internal fun HoloCanvas3D(
                         if (jMaxX - jMinX > 0.5f && jMaxY - jMinY > 0.5f) {
                             val jTop = ground
                             val jBot = ground - PLAN_JOIST_DEPTH_M
-                            val jFill = wood.copy(alpha = 0.20f)
+                            val jFill = wood.copy(alpha = 0.06f)
                             val jEdge = wood.copy(alpha = 0.85f)
                             wallBox(Vec2(jMinX, jMinY), Vec2(jMaxX, jMinY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
                             wallBox(Vec2(jMaxX, jMinY), Vec2(jMaxX, jMaxY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
@@ -690,14 +692,14 @@ internal fun HoloCanvas3D(
                         // Furniture sits on the floor as a simple solid box.
                         val (wM, dM) = planFurnitureSizeM(m.kind)
                         val col = when (m.kind) {
-                            "fridge" -> Color(0xFFD7E3EE)
-                            "couch" -> Color(0xFFC98A5A)
-                            "table" -> tan
-                            "toilet" -> Color(0xFFF0F6FC)
-                            "bathtub" -> cyan
-                            else -> Color(0xFF8DB4D9)
+                            "fridge" -> Color(0xFFBFE6FF)
+                            "couch" -> Color(0xFF3E8FD0)
+                            "table" -> Color(0xFF6FB6E8)
+                            "toilet" -> Color(0xFFEAF7FF)
+                            "bathtub" -> Color(0xFF9BEFFF)
+                            else -> Color(0xFF5A9BC9)
                         }
-                        val fill = col.copy(alpha = 0.28f)
+                        val fill = col.copy(alpha = 0.10f)
                         val x0 = p.x - wM * 0.5f
                         val x1 = p.x + wM * 0.5f
                         val y0 = p.y - dM * 0.5f
@@ -732,7 +734,7 @@ internal fun HoloCanvas3D(
                     val isMeter = m.kind == "meter"
                     val bot = if (isMeter) ground + 1.2f else ground
                     val top = if (isMeter) ground + 1.7f else ground + 0.85f
-                    val col = if (isMeter) amber else cyan
+                    val col = if (isMeter) Color(0xFFD6F2FF) else cyan
                     face(
                         listOf(
                             Vec3(p.x - d, p.y - d, bot), Vec3(p.x + d, p.y - d, bot),
@@ -771,8 +773,8 @@ internal fun HoloCanvas3D(
                         rMaxY = max(rMaxY, q.y)
                     }
                     if (rMaxX - rMinX > 1f && rMaxY - rMinY > 1f) {
-                        val roofEdge = Color(0xFFAFC4D8)
-                        val roofFill = Color(0xFF3E5B75).copy(alpha = 0.26f)
+                        val roofEdge = Color(0xFF6FB8E8)
+                        val roofFill = Color(0xFF1F6FA8).copy(alpha = 0.08f)
                         val pitchRad = Math.toRadians(sk.roofPitchDeg.toDouble())
                         val pitchT = tan(pitchRad).toFloat()
                         val c1 = Vec2(rMinX, rMinY)
@@ -829,7 +831,7 @@ internal fun HoloCanvas3D(
                                     Vec3(c1.x, c1.y, wallTop), Vec3(c2.x, c2.y, wallTop),
                                     Vec3(c3.x, c3.y, wallTop), Vec3(c4.x, c4.y, wallTop),
                                 ),
-                                roofFill.copy(alpha = 0.14f), roofEdge, 1.2f,
+                                roofFill.copy(alpha = 0.05f), roofEdge, 1.2f,
                             )
                         }
                     }

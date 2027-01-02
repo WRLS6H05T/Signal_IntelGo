@@ -102,7 +102,7 @@ Each build is attached under [Releases](https://github.com/WRLS6H05T/Signal_Inte
 
 ![3D Urban Scanner with a rounded bordered header, real buildings and street names](docs/screenshots/signal-intelgo-8-3d-urban.jpg)
 
-The phone's **3D** tab in build 1.2.116: the rounded bordered header holds the tabs **3D**, **PLAN**, **CSI MAP**, **SCAN**, **TILES** and **GPS**, with the **BUILDINGS** 15 / 30 / 50 / SOLO row under it. Real buildings stand on the drawn street grid, and the selected building is the green wireframe cutaway.
+The phone's **3D** tab in build 1.2.116: the rounded bordered header holds the tabs **3D**, **PLAN**, **CSI MAP**, **SCAN**, **TILES** and **GPS**, with the **BUILDINGS** 15 / 30 / 50 / SOLO row under it. Real buildings stand on the drawn street grid, and the selected building is the blue wireframe cutaway.
 
 ---
 
@@ -369,7 +369,7 @@ and BLE Remote ID drones decoded by the app's own parser, plus the live cyber at
 Check Point's public threat map feed shown as shooting arcs. **BOARD** is the console, **LOG** is what
 the session caught, and **SETUP** holds the observer, the feeds and the satellite groups.
 **3D** is the desktop Urban Scanner: the same shared real building sources as the phone, with
-solid prisms, the selected building as a green wireframe cutaway using real OpenStreetMap indoor
+solid prisms, the selected building as a blue wireframe cutaway using real OpenStreetMap indoor
 data, **SOLO**, the 15 / 30 / 50 building count, **CSI 3D** view, and **PLAN** with real indoor maps
 or a point-to-point sketch that snaps to a 0.25 m grid and can be scaled up. Sketch tools
 mark **WALL**, **DOOR**, **WINDOW**, **COUNTER** and **SINK**. The lines extrude in the **3D** and
@@ -519,13 +519,14 @@ mission key. Wired copies in `Documents/SignalIntelGo` are not touched.
 ## 3D Urban Scanner
 
 The **3D** tab turns OpenStreetMap buildings around the phone into an orbitable 3D model.
-The selected building is drawn as a green hologram wireframe, like a cutaway, in both the 3D
-view and the CSI 3D map. The **SOLO** button shows only the selected building and hides the
+The selected building is drawn as a blue hologram wireframe, like a cutaway, in both the 3D
+view and the CSI 3D map. Every part uses a shade of blue, and the faces are see-through so
+the inner lines stay visible. The **SOLO** button shows only the selected building and hides the
 other buildings, streets and links. The wireframe shows the real footprint and height from
 OpenStreetMap; it does not invent floors, people or furniture. Rooms, corridors, doors, entrances, exits, stairs and parking lots are drawn
 only when OpenStreetMap has real public data for that building (`indoor=room|corridor|door|
-stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` scheme). Yellow is
-doors, entrances and exits, bright blue is stairs. If no indoor map or site data exists, the
+stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` scheme). Light blue is
+doors, entrances and exits, and bright blue is stairs. If no indoor map or site data exists, the
 viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
 solid blue prisms. One finger orbits, pinch zooms, a two-finger drag moves the view.
 On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. The plan fills
@@ -566,14 +567,16 @@ every change, per building. One finger drags to pan, two fingers pinch to scale;
 and - change the view scale; CLEAR removes the lines. **SAVE** writes the plan to disk under
 its own building file, so it loads again at the next start and shows in the 3D viewer over
 that building. Any plan change also saves the plan. The drawn parts show extruded in the 3D view: walls to full
-height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
-garages to 2.4 m, porches as tan decks with their 3 steps, steps alone as 3 steps, furniture
-as simple boxes on the floor, and meters as amber boxes high on the outside wall. WOOD walls show studs 16 in on centre with plates and
-headers over doors and windows; the real exterior walls on the building footprint show the
-same wood stud framing; floor joists show under the floor, 16 in on centre with rim joists
-around the edge. BRICK walls show brick courses with staggered joints; TRAILER walls are thin
-metal. Drawn roof trusses show as wood triangles at the roof pitch, or a low flat triangle
-when the roof is flat.
+height on a dim blue foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
+garages to 2.4 m, porches as blue decks with their 3 steps, steps alone as 3 steps, furniture
+as simple boxes on the floor, and meters as pale blue boxes high on the outside wall. All
+these parts use shades of blue, and their faces are see-through so the lines inside stay
+visible. WOOD walls show studs 16 in on centre with plates and headers over doors and
+windows; the real exterior walls on the building footprint show the same stud framing;
+floor joists show under the floor, 16 in on centre with rim joists around the edge. BRICK
+walls show brick courses with staggered joints; TRAILER walls are thin metal. Drawn roof
+trusses show as blue triangles at the roof pitch, or a low flat triangle when the roof is
+flat.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside
