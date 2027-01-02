@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +95,9 @@ import dev.skyward.rf.urban.planExteriorNear
 import dev.skyward.rf.urban.planExteriorOutside
 import dev.skyward.rf.urban.planFurnitureSizeM
 import dev.skyward.rf.urban.planLineNear
+import dev.skyward.rf.urban.planMarkRotatable
+import dev.skyward.rf.urban.planMarkTouches
+import dev.skyward.rf.urban.planStraightFootprint
 import dev.skyward.rf.urban.planOutward
 import dev.skyward.rf.urban.planWallNear
 import dev.skyward.rf.urban.projectOntoPlanWall
@@ -501,8 +505,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         // Full-screen floor plan editor: the plan fills the screen, the header floats on top.
         val sel = selected
         val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
+        // The real footprint is squared up to the plan grid so walls, doors and windows line up.
         val localFp = remember(sel.id, sel.footprint) {
-            sel.footprint.map { frameObj.toLocal(it.lat, it.lon) }
+            planStraightFootprint(sel.footprint.map { frameObj.toLocal(it.lat, it.lon) })
         }
         val fpBounds = remember(sel.id, localFp) { FloorPlanBuilder.boundsOf(localFp) }
         val sketchBounds = remember(fpBounds) {
@@ -620,7 +625,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                 val picked = lineIdx?.let { latestSketch.value.lines.getOrNull(it) }
                                 if (markIdx != null && pickedMark != null) {
                                     val mS = viewAtDown.toScreen(pickedMark.at)
-                                    if ((down.position - mS).getDistance() <= grab) {
+                                    val (mw, md) = planFurnitureSizeM(pickedMark.kind)
+                                    val mGrab = max(
+                                        grab, max(mw, md) * 0.5f * viewAtDown.pxPerM + 10f,
+                                    )
+                                    if ((down.position - mS).getDistance() <= mGrab) {
                                         editDrag = 4; editIdx = markIdx; editOrigMark = pickedMark
                                         editStart = latestSketch.value
                                     }
@@ -761,25 +770,27 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                     "edit" -> {
                                         var lineIdx = planLineNear(cur.lines, pt, 0.4f)
                                         var markIdx: Int? = null
-                                        var markD = 0.45f
                                         for ((i, m) in cur.marks.withIndex()) {
-                                            val dm = m.at.distanceTo(pt)
-                                            if (dm <= markD) {
-                                                markD = dm
+                                            if (planMarkTouches(m, pt, 0.2f)) {
                                                 markIdx = i
+                                                break
                                             }
                                         }
                                         if (lineIdx != null && markIdx != null) {
                                             val ln = cur.lines[lineIdx]
                                             val ld = closestOnPlanSegment(ln.a, ln.b, pt)
                                                 .distanceTo(pt)
-                                            if (markD < ld) lineIdx = null else markIdx = null
+                                            val md = cur.marks[markIdx].at.distanceTo(pt)
+                                            if (md < ld) lineIdx = null else markIdx = null
                                         }
                                         planSelIdx = lineIdx
                                         planSelMark = markIdx
                                         planMsg = when {
                                             lineIdx != null ->
                                                 "Drag an end to reshape it, or drag the line to move it. DEL removes it."
+                                            markIdx != null &&
+                                                planMarkRotatable(cur.marks[markIdx].kind) ->
+                                                "Drag to move it. TURN turns it 90 degrees. DEL removes it."
                                             markIdx != null ->
                                                 "Drag the sink, furniture or meter to move it. DEL removes it."
                                             else ->
@@ -1027,6 +1038,21 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                             planAnchor = null
                             planAnchorWall = null
                         }
+                        val selMark = planSelMark?.let { sketch.marks.getOrNull(it) }
+                        PlanChip(
+                            "TURN",
+                            false,
+                            enabled = selMark != null && planMarkRotatable(selMark.kind),
+                        ) {
+                            val mi = planSelMark
+                            val m = mi?.let { sketch.marks.getOrNull(it) }
+                            if (mi != null && m != null) {
+                                val list = sketch.marks.toMutableList()
+                                list[mi] = m.copy(rotDeg = (m.rotDeg + 90f) % 360f)
+                                updateSketch(sketch.copy(marks = list))
+                                planMsg = "Turned 90 degrees. TURN again for more. SAVE keeps the plan."
+                            }
+                        }
                         PlanChip(
                             "DEL",
                             false,
@@ -1128,14 +1154,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             Text(
                 planMsg.ifBlank {
                     if (drawPlan) {
-                        "Walls snap square to the grid, and small gaps or overhangs close by " +
-                            "themselves. WALL starts a new wall from the last point; END stops it. " +
-                            "CUT takes two taps on a wall and removes that section. TRUSS draws a roof " +
-                            "truss; pick it with EDIT and tap DEL to remove it. FRIDGE, COUCH, TABLE, " +
-                            "TOILET, BATHTUB and BED place furniture. The electric METER snaps to the " +
-                            "outside of the building. PORCH and STEPS snap to a wall or the exterior " +
-                            "line. SAVE writes the plan to disk and 3D shows it. UNDO and REDO step " +
-                            "through changes."
+                        "The exterior is squared to the grid, so walls, doors and windows line up " +
+                            "and stick to the walls. WALL starts a new wall from the last point; END " +
+                            "stops it. CUT takes two taps on a wall and removes that section. TRUSS " +
+                            "draws a roof truss; pick it with EDIT and tap DEL to remove it. FRIDGE, " +
+                            "COUCH, TABLE, TOILET, BATHTUB and BED place furniture. Pick the COUCH, " +
+                            "BATHTUB or BED with EDIT, then tap TURN to turn it 90 degrees. The " +
+                            "electric METER snaps to the outside of the building. PORCH and STEPS " +
+                            "snap to a wall or the exterior line. SAVE writes the plan to disk and 3D " +
+                            "shows it. UNDO and REDO step through changes."
                     } else {
                         "FIT resets the view. DRAW starts the tools. SAVE keeps the plan and 3D " +
                             "shows it. ROTATE turns the plan 90 degrees. Drag moves the view, pinch zooms."
@@ -2605,44 +2632,46 @@ private fun PlanSketchCanvas(
                         "bathtub" -> Color(0xFF9BEFFF)
                         else -> Color(0xFF8DB4D9)
                     }
-                    val tl = Offset(p.x - w / 2f, p.y - d / 2f)
-                    val sz = Size(w, d)
-                    drawRect(Color(0xFF07111B), topLeft = tl, size = sz)
-                    drawRect(col.copy(alpha = 0.40f), topLeft = tl, size = sz)
-                    drawRect(col, topLeft = tl, size = sz, style = Stroke(1.8f))
-                    when (m.kind) {
-                        "couch" -> drawLine(
-                            col, Offset(tl.x + w * 0.15f, tl.y + d * 0.3f),
-                            Offset(tl.x + w * 0.85f, tl.y + d * 0.3f), 1.2f,
-                        )
-                        "bed" -> drawLine(
-                            col, Offset(tl.x + 2f, tl.y + d * 0.25f),
-                            Offset(tl.x + w - 2f, tl.y + d * 0.25f), 1.4f,
-                        )
-                        "fridge" -> drawLine(
-                            col, Offset(tl.x + 2f, tl.y + d * 0.45f),
-                            Offset(tl.x + w - 2f, tl.y + d * 0.45f), 1.2f,
-                        )
-                        "table" -> {
-                            val inset = min(w, d) * 0.18f
-                            drawRect(
-                                col, topLeft = Offset(tl.x + inset, tl.y + inset),
-                                size = Size(w - inset * 2f, d - inset * 2f),
-                                style = Stroke(1.1f),
+                    rotate(degrees = m.rotDeg, pivot = p) {
+                        val tl = Offset(p.x - w / 2f, p.y - d / 2f)
+                        val sz = Size(w, d)
+                        drawRect(Color(0xFF07111B), topLeft = tl, size = sz)
+                        drawRect(col.copy(alpha = 0.40f), topLeft = tl, size = sz)
+                        drawRect(col, topLeft = tl, size = sz, style = Stroke(1.8f))
+                        when (m.kind) {
+                            "couch" -> drawLine(
+                                col, Offset(tl.x + w * 0.15f, tl.y + d * 0.3f),
+                                Offset(tl.x + w * 0.85f, tl.y + d * 0.3f), 1.2f,
+                            )
+                            "bed" -> drawLine(
+                                col, Offset(tl.x + 2f, tl.y + d * 0.25f),
+                                Offset(tl.x + w - 2f, tl.y + d * 0.25f), 1.4f,
+                            )
+                            "fridge" -> drawLine(
+                                col, Offset(tl.x + 2f, tl.y + d * 0.45f),
+                                Offset(tl.x + w - 2f, tl.y + d * 0.45f), 1.2f,
+                            )
+                            "table" -> {
+                                val inset = min(w, d) * 0.18f
+                                drawRect(
+                                    col, topLeft = Offset(tl.x + inset, tl.y + inset),
+                                    size = Size(w - inset * 2f, d - inset * 2f),
+                                    style = Stroke(1.1f),
+                                )
+                            }
+                            "bathtub" -> {
+                                val inset = min(w, d) * 0.16f
+                                drawRect(
+                                    col, topLeft = Offset(tl.x + inset, tl.y + inset),
+                                    size = Size(w - inset * 2f, d - inset * 2f),
+                                    style = Stroke(1.1f),
+                                )
+                            }
+                            "toilet" -> drawCircle(
+                                col, min(w, d) * 0.28f,
+                                Offset(tl.x + w / 2f, tl.y + d * 0.62f),
                             )
                         }
-                        "bathtub" -> {
-                            val inset = min(w, d) * 0.16f
-                            drawRect(
-                                col, topLeft = Offset(tl.x + inset, tl.y + inset),
-                                size = Size(w - inset * 2f, d - inset * 2f),
-                                style = Stroke(1.1f),
-                            )
-                        }
-                        "toilet" -> drawCircle(
-                            col, min(w, d) * 0.28f,
-                            Offset(tl.x + w / 2f, tl.y + d * 0.62f),
-                        )
                     }
                 }
             }

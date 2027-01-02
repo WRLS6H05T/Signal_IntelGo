@@ -24,6 +24,7 @@ import dev.skyward.rf.urban.PLAN_WALL_WOOD
 import dev.skyward.rf.urban.planFurnitureHeightM
 import dev.skyward.rf.urban.planFurnitureSizeM
 import dev.skyward.rf.urban.planOutward
+import dev.skyward.rf.urban.planStraightFootprint
 import dev.skyward.rf.urban.planWallThicknessM
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
@@ -262,9 +263,16 @@ internal fun HoloCanvas3D(
             val topZ = selBaseZ + selHeight
             val holo = Color(0xFF3FB8FF)
             val amber = Color(0xFF9BEFFF)
-            for (i in fp.indices) {
-                val a = fp[i]
-                val b = fp[(i + 1) % fp.size]
+            // With a drawn plan the cutaway box follows the squared footprint on the grid.
+            val skNow = scene.sketch
+            val boxFp = if (skNow != null && !skNow.isEmpty) {
+                planStraightFootprint(fp)
+            } else {
+                fp
+            }
+            for (i in boxFp.indices) {
+                val a = boxFp[i]
+                val b = boxFp[(i + 1) % boxFp.size]
                 line(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), holo.copy(alpha = 0.70f), 1.1f)
                 line(Vec3(a.x, a.y, topZ), Vec3(b.x, b.y, topZ), holo.copy(alpha = 0.95f), 1.5f)
                 line(Vec3(a.x, a.y, selBaseZ), Vec3(a.x, a.y, topZ), holo.copy(alpha = 0.35f), 1f)
@@ -338,6 +346,8 @@ internal fun HoloCanvas3D(
                 val grey = Color(0xFF5E93BE)
                 val wood = Color(0xFF7CC4F2)
                 val brickCol = Color(0xFF1F5F8F)
+                // Same squared footprint as the plan, so the exterior lines up with the grid.
+                val sfp = planStraightFootprint(fp)
                 val ground = selBaseZ + sk.floorZ
                 val halfW = planWallThicknessM(sk.wallType) * 0.5f
                 val wallTop = ground + sk.stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
@@ -563,7 +573,7 @@ internal fun HoloCanvas3D(
                                 val ux = d.x / len
                                 val uy = d.y / len
                                 val mid = Vec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
-                                val out = planOutward(mid, fp)
+                                val out = planOutward(mid, sfp)
                                 deck(
                                     a, ux, uy, out.x, out.y, len,
                                     0f, PLAN_PORCH_DEPTH_M, selBaseZ, ground,
@@ -579,7 +589,7 @@ internal fun HoloCanvas3D(
                                 val ux = d.x / len
                                 val uy = d.y / len
                                 val mid = Vec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
-                                val out = planOutward(mid, fp)
+                                val out = planOutward(mid, sfp)
                                 stepsAt(a, ux, uy, out.x, out.y, len, 0f)
                             }
                         }
@@ -636,9 +646,9 @@ internal fun HoloCanvas3D(
                     }
                 }
                 // Real exterior walls: wood stud framing follows the building footprint edges.
-                if (isWood && fp.size >= 3) {
-                    for (i in fp.indices) {
-                        woodFrame(fp[i], fp[(i + 1) % fp.size], halfW)
+                if (isWood && sfp.size >= 3) {
+                    for (i in sfp.indices) {
+                        woodFrame(sfp[i], sfp[(i + 1) % sfp.size], halfW)
                     }
                 }
                 // Floor joists under the floor, 16 in on centre, with rim joists on all sides.
@@ -700,31 +710,38 @@ internal fun HoloCanvas3D(
                             else -> Color(0xFF5A9BC9)
                         }
                         val fill = col.copy(alpha = 0.10f)
-                        val x0 = p.x - wM * 0.5f
-                        val x1 = p.x + wM * 0.5f
-                        val y0 = p.y - dM * 0.5f
-                        val y1 = p.y + dM * 0.5f
+                        val rRad = Math.toRadians(m.rotDeg.toDouble())
+                        val rCos = cos(rRad).toFloat()
+                        val rSin = sin(rRad).toFloat()
+                        fun fc(lx: Float, ly: Float): Vec2 = Vec2(
+                            p.x + lx * rCos - ly * rSin,
+                            p.y + lx * rSin + ly * rCos,
+                        )
+                        val c0 = fc(-wM * 0.5f, -dM * 0.5f)
+                        val c1 = fc(wM * 0.5f, -dM * 0.5f)
+                        val c2 = fc(wM * 0.5f, dM * 0.5f)
+                        val c3 = fc(-wM * 0.5f, dM * 0.5f)
                         val z0 = ground
                         val z1 = ground + furnH
-                        face(
-                            listOf(Vec3(x0, y0, z0), Vec3(x1, y0, z0), Vec3(x1, y0, z1), Vec3(x0, y0, z1)),
-                            fill, col, 1.3f,
-                        )
-                        face(
-                            listOf(Vec3(x0, y1, z0), Vec3(x1, y1, z0), Vec3(x1, y1, z1), Vec3(x0, y1, z1)),
-                            fill, col, 1.3f,
-                        )
-                        face(
-                            listOf(Vec3(x0, y0, z0), Vec3(x0, y1, z0), Vec3(x0, y1, z1), Vec3(x0, y0, z1)),
-                            fill, col, 1.3f,
-                        )
-                        face(
-                            listOf(Vec3(x1, y0, z0), Vec3(x1, y1, z0), Vec3(x1, y1, z1), Vec3(x1, y0, z1)),
-                            fill, col, 1.3f,
-                        )
+                        fun side(a: Vec2, b: Vec2) {
+                            face(
+                                listOf(
+                                    Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0),
+                                    Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1),
+                                ),
+                                fill, col, 1.3f,
+                            )
+                        }
+                        side(c0, c1)
+                        side(c1, c2)
+                        side(c2, c3)
+                        side(c3, c0)
                         if (cam.z > z1) {
                             face(
-                                listOf(Vec3(x0, y0, z1), Vec3(x1, y0, z1), Vec3(x1, y1, z1), Vec3(x0, y1, z1)),
+                                listOf(
+                                    Vec3(c0.x, c0.y, z1), Vec3(c1.x, c1.y, z1),
+                                    Vec3(c2.x, c2.y, z1), Vec3(c3.x, c3.y, z1),
+                                ),
                                 fill, col, 1.3f,
                             )
                         }
@@ -760,7 +777,7 @@ internal fun HoloCanvas3D(
                     roofSrc.add(ln.a)
                     roofSrc.add(ln.b)
                 }
-                if (roofSrc.isEmpty()) roofSrc.addAll(fp)
+                if (roofSrc.isEmpty()) roofSrc.addAll(sfp)
                 if (roofSrc.size >= 3) {
                     var rMinX = Float.MAX_VALUE
                     var rMinY = Float.MAX_VALUE

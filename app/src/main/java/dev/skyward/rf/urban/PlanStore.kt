@@ -39,7 +39,12 @@ class PlanStore(private val dir: File) {
                 )
             }
             for (m in sketch.marks) {
-                sb.append(String.format(Locale.US, "M %s %.3f %.3f\n", m.kind, m.at.x, m.at.y))
+                sb.append(
+                    String.format(
+                        Locale.US, "M %s %.3f %.3f %.1f\n",
+                        m.kind, m.at.x, m.at.y, m.rotDeg,
+                    ),
+                )
             }
             val tmp = File(dir, f.name + ".tmp")
             tmp.writeText(sb.toString())
@@ -99,7 +104,8 @@ class PlanStore(private val dir: File) {
                     val kind = p[1]
                     val x = p[2].toFloatOrNull()
                     val y = p[3].toFloatOrNull()
-                    if (x != null && y != null) marks.add(PlanMark(Vec2(x, y), kind))
+                    val rot = p.getOrNull(4)?.toFloatOrNull() ?: 0f
+                    if (x != null && y != null) marks.add(PlanMark(Vec2(x, y), kind, rot))
                 }
             }
         }

@@ -529,7 +529,7 @@ stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` schem
 doors, entrances and exits, and bright blue is stairs. If no indoor map or site data exists, the
 viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
 solid blue prisms. One finger orbits, pinch zooms, a two-finger drag moves the view.
-On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. The plan fills
+On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. The real footprint is squared up to the grid: its longest edge turns flat along an axis and every corner rounds to the 0.25 m grid, so the exterior lines up with the grid and with the drawn walls. The plan fills
 the screen, with its rounded header on top. Drawing is point to point: tap a start point, then
 each next point, and each line snaps to a 0.25 m grid. **ROTATE** turns the plan by 90
 degrees on each tap.
@@ -552,15 +552,23 @@ point. **TRUSS** takes two points and draws a roof truss; the 3D view shows it a
 triangle on the wall top, and **EDIT** plus **DEL** removes it.
 METER snaps to the outside of the building: it sits on the nearest outer wall, a little
 clear of the wall on the outside. DOOR and WINDOW snap onto the nearest drawn wall or
-onto the real exterior wall line of the building, so they stay on the wall plane and can sit on
-the outer perimeter. Each wall, counter and garage shows its length in metres, and the
+onto the squared exterior wall line of the building, so they stay on the wall plane and sit
+
+on the outer perimeter. Doors and windows keep their place on their wall when the wall
+
+moves, and any small grid offset is pulled back onto the wall. Each wall, counter and garage shows its length in metres, and the
 **LEN** row with - 0.25 and + 0.25 changes the last one by 0.25 m steps. **FLOOR** uses -
 and + buttons and raises the floor in 0.25 ft steps up to 3.5 ft, like a foundation.
 **FRAME** sets WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY**
 sets the wall height. **ROOF** sets the roof pitch in 5 degree steps from FLAT (0) to 60
 degrees; a sloped roof is a gable roof over the drawn walls. **EDIT** picks a drawn wall, door,
 window, counter, garage, sink, furniture or meter: drag an end to reshape a line, drag the line to move
+
 it, drag a sink or meter to move it (a meter stays on its wall), and **DEL** removes the pick.
+
+The **TURN** button turns a picked couch, bathtub or bed by 90 degrees on each tap, in 2D and
+
+in 3D. The turn angle is saved with the plan.
 When a wall moves, its doors and windows move with it and stay on the wall line. Sink and
 meter marks can be picked and removed too. **UNDO** and **REDO** step back and forward through
 every change, per building. One finger drags to pan, two fingers pinch to scale; FIT, +

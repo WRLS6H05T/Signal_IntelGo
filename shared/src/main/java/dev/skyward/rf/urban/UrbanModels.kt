@@ -94,8 +94,26 @@ data class Street(
 /** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter", "garage", "porch", "steps" or "truss". */
 data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
 
-/** One user-placed plan symbol: a sink, an electric meter or a furniture item. */
-data class PlanMark(val at: Vec2, val kind: String)
+/** One user-placed plan symbol: a sink, an electric meter or a furniture item. [rotDeg] turns it in degrees. */
+data class PlanMark(val at: Vec2, val kind: String, val rotDeg: Float = 0f)
+
+/** True for furniture marks that turn in 90 degree steps: the couch, bathtub and bed. */
+fun planMarkRotatable(kind: String): Boolean =
+    kind == "couch" || kind == "bathtub" || kind == "bed"
+
+/** True when point [p] is on the furniture mark, or within [padM] metres of its outline. */
+fun planMarkTouches(mark: PlanMark, p: Vec2, padM: Float = 0.2f): Boolean {
+    val (w, d) = planFurnitureSizeM(mark.kind)
+    if (w <= 0f || d <= 0f) return mark.at.distanceTo(p) <= 0.45f
+    val ang = Math.toRadians(-mark.rotDeg.toDouble())
+    val cs = kotlin.math.cos(ang).toFloat()
+    val sn = kotlin.math.sin(ang).toFloat()
+    val dx = p.x - mark.at.x
+    val dy = p.y - mark.at.y
+    val lx = dx * cs - dy * sn
+    val ly = dx * sn + dy * cs
+    return kotlin.math.abs(lx) <= w * 0.5f + padM && kotlin.math.abs(ly) <= d * 0.5f + padM
+}
 
 /** Plan symbols the user can place: sink, furniture and the electric meter. */
 val PLAN_MARK_KINDS = listOf("sink", "fridge", "couch", "table", "toilet", "bathtub", "bed", "meter")
@@ -191,6 +209,50 @@ fun snapPlanPoint(p: Vec2, step: Float = 0.25f): Vec2 = Vec2(
     (p.x / step).roundToInt() * step,
     (p.y / step).roundToInt() * step,
 )
+
+/**
+ * Squares the real building footprint up to the plan grid. The footprint turns so its longest
+ * edge lies flat along an axis, then every corner rounds to a [step] metre grid point. Walls,
+ * doors and windows drawn on the grid then line up with the exterior.
+ */
+fun planStraightFootprint(footprint: List<Vec2>, step: Float = 0.25f): List<Vec2> {
+    if (footprint.size < 3) return footprint
+    var bestLen = 0f
+    var dirX = 1f
+    var dirY = 0f
+    for (i in footprint.indices) {
+        val d = footprint[(i + 1) % footprint.size] - footprint[i]
+        val len = d.length()
+        if (len > bestLen) {
+            bestLen = len
+            dirX = d.x
+            dirY = d.y
+        }
+    }
+    if (bestLen < 1e-4f) return footprint
+    var ang = kotlin.math.atan2(dirY, dirX)
+    val quarter = (Math.PI / 2).toFloat()
+    val maxA = (Math.PI / 4).toFloat()
+    while (ang > maxA) ang -= quarter
+    while (ang < -maxA) ang += quarter
+    val cs = kotlin.math.cos(-ang)
+    val sn = kotlin.math.sin(-ang)
+    var cx = 0f
+    var cy = 0f
+    for (p in footprint) {
+        cx += p.x
+        cy += p.y
+    }
+    cx /= footprint.size
+    cy /= footprint.size
+    return footprint.map { p ->
+        val dx = p.x - cx
+        val dy = p.y - cy
+        val rx = cx + (dx * cs - dy * sn).toFloat()
+        val ry = cy + (dx * sn + dy * cs).toFloat()
+        Vec2(gridSnap(rx, step), gridSnap(ry, step))
+    }
+}
 
 /** Nearest point to p on the segment a-b. */
 fun closestOnPlanSegment(a: Vec2, b: Vec2, p: Vec2): Vec2 {
@@ -551,6 +613,30 @@ fun fixPlanSketch(sketch: PlanSketch, tolM: Float = PLAN_FIX_TOL_M, step: Float 
             }
         }
         if (!changed) break
+    }
+    // Keep each door and window on the nearest wall after the grid snap. Exterior windows
+    // already sit on the squared footprint grid line.
+    for (i in lines.indices) {
+        val ln = lines[i]
+        if (ln.kind != "door" && ln.kind != "window") continue
+        var best: PlanLine? = null
+        var bestD = 0.2f
+        for (j in lines.indices) {
+            if (j == i || !isPlanSolidKind(lines[j].kind)) continue
+            val w = lines[j]
+            if (w.a.distanceTo(w.b) < 0.2f) continue
+            val qa = closestOnPlanSegment(w.a, w.b, ln.a)
+            val qb = closestOnPlanSegment(w.a, w.b, ln.b)
+            val d = kotlin.math.max(qa.distanceTo(ln.a), qb.distanceTo(ln.b))
+            if (d <= bestD && qa.distanceTo(qb) >= 0.1f) {
+                bestD = d
+                best = w
+            }
+        }
+        val w = best ?: continue
+        val qa = closestOnPlanSegment(w.a, w.b, ln.a)
+        val qb = closestOnPlanSegment(w.a, w.b, ln.b)
+        if (qa.distanceTo(qb) >= 0.1f) lines[i] = ln.copy(a = qa, b = qb)
     }
     return sketch.copy(lines = lines)
 }
