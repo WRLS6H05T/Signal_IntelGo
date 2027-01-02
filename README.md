@@ -528,13 +528,23 @@ stairs`, `level=*`, `entrance=*`, `amenity=parking`, or the older `room=*` schem
 doors, entrances and exits, bright blue is stairs. If no indoor map or site data exists, the
 viewer says so and draws only the shell. Nothing is generated. Other nearby buildings are
 solid blue prisms. One finger orbits, pinch zooms, a two-finger drag moves the view.
-On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. Drawing is
-point to point: tap a start point, then each next point, and each line snaps to a 0.25 m grid.
-The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER** and **SINK**. WALL keeps going from
-the last point; END finishes the wall run; DOOR, WINDOW and COUNTER take two taps; SINK takes
-one. One finger drags to pan, two fingers pinch to scale; +, - and CLEAR change the scale or
-clear the lines. The drawn walls also show extruded in the 3D and CSI 3D views. The sketch stays
-on the phone while the scanner is open.
+On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. The plan fills
+the screen, with its rounded header on top. Drawing is point to point: tap a start point, then
+each next point, and each line snaps to a 0.25 m grid. **ROTATE** turns the plan by 90
+degrees on each tap.
+The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE** and **METER**.
+WALL keeps going from the last point; END finishes the wall run; DOOR, WINDOW, COUNTER and
+GARAGE take two taps; SINK and METER take one. **PARALLEL** keeps each new wall, counter and
+garage parallel to the nearest outer wall of the selected building. DOOR, WINDOW and METER
+snap onto the nearest drawn wall, so they stay on the wall plane. Each wall, counter and garage
+shows its length in metres, and the **LENGTH** row with - 0.25 and + 0.25 changes the last one
+by 0.25 m steps. **FLOOR** raises the floor from 0 to 1 m like a foundation, **FRAME** sets
+WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY** sets the wall
+height. One finger drags to pan, two fingers pinch to scale; FIT, + and - change the view
+scale; CLEAR removes the lines. The drawn parts show extruded in the 3D view: walls to full
+height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
+garages to 2.4 m, and meters as amber boxes high on the wall. The sketch stays on the phone
+while the scanner is open.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside

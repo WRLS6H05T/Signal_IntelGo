@@ -79,6 +79,10 @@ import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
+import dev.skyward.rf.urban.planWallNear
+import dev.skyward.rf.urban.projectOntoPlanWall
+import dev.skyward.rf.urban.snapPlanOntoWall
+import dev.skyward.rf.urban.snapPlanParallel
 import dev.skyward.rf.urban.snapPlanPoint
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,6 +131,13 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     var drawPlan by remember { mutableStateOf(false) }
     var planTool by remember { mutableStateOf("wall") }
     var planAnchor by remember { mutableStateOf<Vec2?>(null) }
+    // Wall the pending door or window sits on, so both points stay on that wall line.
+    var planAnchorWall by remember { mutableStateOf<PlanLine?>(null) }
+    // Plan view rotation in degrees: ROTATE adds 90 each tap.
+    var planRot by remember { mutableStateOf(0f) }
+    // Keeps new walls, counters and garages parallel to the nearest exterior wall.
+    var planParallel by remember { mutableStateOf(true) }
+    var planMsg by remember { mutableStateOf("") }
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -455,6 +466,366 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     contentAlignment = Alignment.Center,
                 ) { Text("+", color = Sky.cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             }
+        }
+    } else if (page == 1 && selected != null) {
+        // Full-screen floor plan editor: the plan fills the screen, the header floats on top.
+        val sel = selected
+        val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
+        val localFp = remember(sel.id, sel.footprint) {
+            sel.footprint.map { frameObj.toLocal(it.lat, it.lon) }
+        }
+        val fpBounds = remember(sel.id, localFp) { FloorPlanBuilder.boundsOf(localFp) }
+        val sketchBounds = remember(fpBounds) {
+            Rect2(fpBounds.minX - 1.5f, fpBounds.minY - 1.5f, fpBounds.maxX + 1.5f, fpBounds.maxY + 1.5f)
+        }
+        val sketch = sketches[sel.id] ?: PlanSketch()
+        val lastLine = sketch.lines.lastOrNull {
+            it.kind == "wall" || it.kind == "counter" || it.kind == "garage"
+        }
+        val updateSketch: (PlanSketch) -> Unit = { next ->
+            sketches = sketches + (sel.id to next)
+        }
+        // Lengthens or shortens the last wall, counter or garage by 0.25 m steps.
+        val adjustLast: (Float) -> Unit = { delta ->
+            val cur = sketches[sel.id] ?: PlanSketch()
+            val idx = cur.lines.indexOfLast {
+                it.kind == "wall" || it.kind == "counter" || it.kind == "garage"
+            }
+            if (idx >= 0) {
+                val ln = cur.lines[idx]
+                val d = ln.b - ln.a
+                val len = d.length()
+                if (len > 1e-4f) {
+                    val newLen = max(0.25f, ((len + delta) * 4f).roundToInt() / 4f)
+                    val nb = Vec2(ln.a.x + d.x / len * newLen, ln.a.y + d.y / len * newLen)
+                    val nextLines = cur.lines.toMutableList().also { it[idx] = ln.copy(b = nb) }
+                    sketches = sketches + (sel.id to cur.copy(lines = nextLines))
+                    val anchorNow = planAnchor
+                    if (anchorNow != null && anchorNow.distanceTo(ln.b) < 0.01f) planAnchor = nb
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Color(0xFF050A11))) {
+            val latestSketch = rememberUpdatedState(sketch)
+            val latestTool = rememberUpdatedState(planTool)
+            val latestAnchor = rememberUpdatedState(planAnchor)
+            val latestAnchorWall = rememberUpdatedState(planAnchorWall)
+            val latestParallel = rememberUpdatedState(planParallel)
+            val latestRot = rememberUpdatedState(planRot)
+            val latestFp = rememberUpdatedState(localFp)
+            val latestDraw = rememberUpdatedState(drawPlan)
+            val latestOnSketch = rememberUpdatedState<(PlanSketch) -> Unit> { next ->
+                sketches = sketches + (sel.id to next)
+            }
+            val latestOnAnchor = rememberUpdatedState<(Vec2?) -> Unit> { next -> planAnchor = next }
+            val latestOnWall = rememberUpdatedState<(PlanLine?) -> Unit> { next -> planAnchorWall = next }
+            val latestOnMsg = rememberUpdatedState<(String) -> Unit> { next -> planMsg = next }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(sel.id, drawPlan) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var moved = 0f
+                            var multi = false
+                            var hadTwo = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size == 1) {
+                                    val ch = pressed[0]
+                                    val dx = ch.position.x - ch.previousPosition.x
+                                    val dy = ch.position.y - ch.previousPosition.y
+                                    moved += abs(dx) + abs(dy)
+                                    if (moved > viewConfiguration.touchSlop) {
+                                        planPanX += dx
+                                        planPanY += dy
+                                    }
+                                    ch.consume()
+                                    hadTwo = false
+                                } else {
+                                    multi = true
+                                    val a = pressed[0]
+                                    val b = pressed[1]
+                                    val curD = (a.position - b.position).getDistance()
+                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
+                                    if (!hadTwo) {
+                                        hadTwo = true
+                                    } else {
+                                        if (prevD > 1f && curD > 1f) {
+                                            planZoom = (planZoom * (curD / prevD)).coerceIn(0.3f, 20f)
+                                        }
+                                        val pan = (a.position + b.position) / 2f -
+                                            (a.previousPosition + b.previousPosition) / 2f
+                                        planPanX += pan.x
+                                        planPanY += pan.y
+                                    }
+                                    a.consume()
+                                    b.consume()
+                                }
+                            } while (true)
+                            // A tap places a point. Drags and pinches only move the view.
+                            if (!multi && moved <= viewConfiguration.touchSlop && latestDraw.value) {
+                                val view = SketchView(
+                                    sketchBounds, size.width.toFloat(), size.height.toFloat(),
+                                    planPanX, planPanY, planZoom, latestRot.value,
+                                )
+                                val raw = view.toWorld(down.position)
+                                val pt = snapPlanPoint(raw, 0.25f)
+                                val cur = latestSketch.value
+                                val tool = latestTool.value
+                                when (tool) {
+                                    "sink" -> latestOnSketch.value(
+                                        cur.copy(marks = cur.marks + PlanMark(pt, "sink")),
+                                    )
+                                    "meter" -> {
+                                        val onWall = snapPlanOntoWall(cur.lines, pt, 0.75f)
+                                        if (onWall != null) {
+                                            latestOnSketch.value(
+                                                cur.copy(marks = cur.marks + PlanMark(onWall, "meter")),
+                                            )
+                                            latestOnMsg.value("")
+                                        } else {
+                                            latestOnMsg.value(
+                                                "No wall near that point. Draw a WALL first: the meter snaps onto a wall.",
+                                            )
+                                        }
+                                    }
+                                    "door", "window" -> {
+                                        val anchor = latestAnchor.value
+                                        val wall = latestAnchorWall.value
+                                        if (anchor == null) {
+                                            val hit = planWallNear(cur.lines, pt, 0.75f)
+                                            val onWall = snapPlanOntoWall(cur.lines, pt, 0.75f)
+                                            if (hit != null && onWall != null) {
+                                                latestOnAnchor.value(onWall)
+                                                latestOnWall.value(hit)
+                                                latestOnMsg.value("")
+                                            } else {
+                                                latestOnMsg.value(
+                                                    "DOOR and WINDOW snap onto a wall. Draw a WALL first, then tap two points on it.",
+                                                )
+                                            }
+                                        } else if (wall != null) {
+                                            val end = projectOntoPlanWall(wall, raw)
+                                            if (anchor.distanceTo(end) > 0.1f) {
+                                                latestOnSketch.value(
+                                                    cur.copy(lines = cur.lines + PlanLine(anchor, end, tool)),
+                                                )
+                                                latestOnAnchor.value(null)
+                                                latestOnWall.value(null)
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        val anchor = latestAnchor.value
+                                        if (anchor == null) {
+                                            latestOnAnchor.value(pt)
+                                            latestOnWall.value(null)
+                                        } else {
+                                            val target = if (latestParallel.value) {
+                                                snapPlanParallel(anchor, pt, latestFp.value, 0.25f)
+                                            } else {
+                                                pt
+                                            }
+                                            if (anchor.distanceTo(target) > 0.05f) {
+                                                latestOnSketch.value(
+                                                    cur.copy(lines = cur.lines + PlanLine(anchor, target, tool)),
+                                                )
+                                                latestOnAnchor.value(if (tool == "wall") target else null)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+            ) {
+                PlanSketchCanvas(
+                    sketchBounds, localFp, sketch,
+                    planAnchor, planPanX, planPanY, planZoom, planRot,
+                    Modifier.fillMaxSize(),
+                )
+            }
+            // Rounded header card, same shape as the other tabs.
+            Column(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Sky.surface.copy(alpha = 0.94f))
+                    .border(1.dp, Sky.outline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("PLAN", style = SkywardThemeLabel(), color = Sky.text, fontSize = 10.sp)
+                    Text(
+                        sel.name.ifBlank { sel.id },
+                        color = Sky.textDim,
+                        fontSize = 8.sp,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    UrbanChip("3D", false, enabled = true) { page = 0 }
+                    UrbanChip("PLAN", true, enabled = true) { }
+                    UrbanChip("CSI MAP", false, enabled = true) { page = 3 }
+                    UrbanChip("ROTATE", false, enabled = true) { planRot = (planRot + 90f) % 360f }
+                }
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    UrbanChip("FIT", false, enabled = true) {
+                        planPanX = 0f
+                        planPanY = 0f
+                        planZoom = 1f
+                    }
+                    UrbanChip("DRAW", drawPlan, enabled = true) {
+                        drawPlan = !drawPlan
+                        planAnchor = null
+                        planAnchorWall = null
+                        planMsg = ""
+                        planPanX = 0f
+                        planPanY = 0f
+                        planZoom = 1f
+                    }
+                    UrbanChip("-", false, enabled = true) {
+                        planZoom = (planZoom / 1.3f).coerceIn(0.3f, 20f)
+                    }
+                    UrbanChip("+", false, enabled = true) {
+                        planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f)
+                    }
+                    if (drawPlan) {
+                        UrbanChip("CLEAR", false, enabled = !sketch.isEmpty) {
+                            updateSketch(PlanSketch())
+                            planAnchor = null
+                            planAnchorWall = null
+                            planMsg = ""
+                        }
+                        UrbanChip("PARALLEL", planParallel, enabled = true) {
+                            planParallel = !planParallel
+                        }
+                    }
+                }
+                if (drawPlan) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for ((key, label) in listOf(
+                            "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
+                            "counter" to "COUNTER", "sink" to "SINK", "garage" to "GARAGE",
+                            "meter" to "METER",
+                        )) {
+                            UrbanChip(label, planTool == key, enabled = true) {
+                                planTool = key
+                                planAnchor = null
+                                planAnchorWall = null
+                                planMsg = ""
+                            }
+                        }
+                        UrbanChip("END", false, enabled = planAnchor != null) {
+                            planAnchor = null
+                            planAnchorWall = null
+                        }
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "FLOOR",
+                            color = Sky.textDim,
+                            fontSize = 8.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        for (z in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+                            UrbanChip(
+                                String.format(java.util.Locale.US, "%.2f", z),
+                                sketch.floorZ == z,
+                                enabled = true,
+                            ) { updateSketch(sketch.copy(floorZ = z)) }
+                        }
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "FRAME",
+                            color = Sky.textDim,
+                            fontSize = 8.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        for ((key, label) in listOf(
+                            "wood" to "WOOD", "brick" to "BRICK", "trailer" to "TRAILER",
+                        )) {
+                            UrbanChip(label, sketch.wallType == key, enabled = true) {
+                                updateSketch(sketch.copy(wallType = key))
+                            }
+                        }
+                        UrbanChip("1 STORY", sketch.stories <= 1, enabled = true) {
+                            updateSketch(sketch.copy(stories = 1))
+                        }
+                        UrbanChip("2 STORY", sketch.stories >= 2, enabled = true) {
+                            updateSketch(sketch.copy(stories = 2))
+                        }
+                    }
+                    if (lastLine != null) {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                String.format(
+                                    java.util.Locale.US, "LENGTH %.2f m",
+                                    lastLine.a.distanceTo(lastLine.b),
+                                ),
+                                color = Sky.text,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            UrbanChip("- 0.25", false, enabled = true) { adjustLast(-0.25f) }
+                            UrbanChip("+ 0.25", false, enabled = true) { adjustLast(0.25f) }
+                        }
+                    }
+                }
+            }
+            // Bottom hint card over the plan.
+            Text(
+                planMsg.ifBlank {
+                    if (drawPlan) {
+                        "Tap points. WALL, COUNTER and GARAGE stay PARALLEL to the nearest exterior " +
+                            "wall and snap to 0.25 m. DOOR, WINDOW and METER snap onto a wall. " +
+                            "Drag moves the view, pinch zooms, ROTATE turns it 90 degrees."
+                    } else {
+                        "FIT resets the view. DRAW starts the tools. ROTATE turns the plan 90 " +
+                            "degrees. Drag moves the view, pinch zooms."
+                    }
+                },
+                color = if (planMsg.isNotBlank()) Sky.warn else Sky.textDim,
+                fontSize = 8.sp,
+                lineHeight = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Sky.surface.copy(alpha = 0.88f))
+                    .border(1.dp, Sky.outline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            )
         }
     } else if (page == 0 && scene != null) {
         // Full-screen 3D viewer: the canvas covers the whole screen, controls float over it.
@@ -993,270 +1364,6 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                 panN = 0f
                             },
                         )
-                    }
-                }
-
-                1 -> {
-                    val sel = selected
-                    if (sel != null) {
-                        val frameObj = remember(sel.id) { LocalFrame(sel.centre.lat, sel.centre.lon) }
-                        val localFp = remember(sel.id, sel.footprint) {
-                            sel.footprint.map { frameObj.toLocal(it.lat, it.lon) }
-                        }
-                        val map = indoorState.map?.takeIf { it.buildingId == sel.id }
-                        val fpBounds = remember(sel.id, localFp) { FloorPlanBuilder.boundsOf(localFp) }
-                        val sketchBounds = remember(fpBounds) {
-                            Rect2(fpBounds.minX - 1.5f, fpBounds.minY - 1.5f, fpBounds.maxX + 1.5f, fpBounds.maxY + 1.5f)
-                        }
-                        val sketch = sketches[sel.id] ?: PlanSketch()
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            UrbanChip("FIT", false, enabled = true) {
-                                planPanX = 0f
-                                planPanY = 0f
-                                planZoom = 1f
-                            }
-                            UrbanChip("DRAW", drawPlan, enabled = true) {
-                                drawPlan = !drawPlan
-                                planAnchor = null
-                                planPanX = 0f
-                                planPanY = 0f
-                                planZoom = 1f
-                            }
-                            UrbanChip("-", false, enabled = true) {
-                                planZoom = (planZoom / 1.3f).coerceIn(0.3f, 20f)
-                            }
-                            UrbanChip("+", false, enabled = true) {
-                                planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f)
-                            }
-                            if (drawPlan) {
-                                UrbanChip("CLEAR", false, enabled = !sketch.isEmpty) {
-                                    sketches = sketches + (sel.id to PlanSketch())
-                                    planAnchor = null
-                                }
-                            }
-                        }
-                        if (drawPlan) {
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                for ((key, label) in listOf(
-                                    "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
-                                    "counter" to "COUNTER", "sink" to "SINK",
-                                )) {
-                                    UrbanChip(label, planTool == key, enabled = true) {
-                                        planTool = key
-                                        planAnchor = null
-                                    }
-                                }
-                                UrbanChip("END", false, enabled = planAnchor != null) {
-                                    planAnchor = null
-                                }
-                            }
-                            val latestSketch = rememberUpdatedState(sketch)
-                            val latestTool = rememberUpdatedState(planTool)
-                            val latestAnchor = rememberUpdatedState(planAnchor)
-                            val latestOnAnchor = rememberUpdatedState<(Vec2?) -> Unit> { next ->
-                                planAnchor = next
-                            }
-                            val latestOnSketch = rememberUpdatedState<(PlanSketch) -> Unit> { next ->
-                                sketches = sketches + (sel.id to next)
-                            }
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(360.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF05071A))
-                                    .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
-                                    .pointerInput(sel.id, drawPlan) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            var moved = 0f
-                                            var multi = false
-                                            var hadTwo = false
-                                            do {
-                                                val event = awaitPointerEvent()
-                                                val pressed = event.changes.filter { it.pressed }
-                                                if (pressed.isEmpty()) break
-                                                if (pressed.size == 1) {
-                                                    val ch = pressed[0]
-                                                    val dx = ch.position.x - ch.previousPosition.x
-                                                    val dy = ch.position.y - ch.previousPosition.y
-                                                    moved += abs(dx) + abs(dy)
-                                                    if (moved > viewConfiguration.touchSlop) {
-                                                        planPanX += dx
-                                                        planPanY += dy
-                                                    }
-                                                    ch.consume()
-                                                    hadTwo = false
-                                                } else {
-                                                    multi = true
-                                                    val a = pressed[0]
-                                                    val b = pressed[1]
-                                                    val curD = (a.position - b.position).getDistance()
-                                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
-                                                    if (!hadTwo) {
-                                                        hadTwo = true
-                                                    } else {
-                                                        if (prevD > 1f && curD > 1f) {
-                                                            planZoom = (planZoom * (curD / prevD))
-                                                                .coerceIn(0.3f, 20f)
-                                                        }
-                                                        val pan = (a.position + b.position) / 2f -
-                                                            (a.previousPosition + b.previousPosition) / 2f
-                                                        planPanX += pan.x
-                                                        planPanY += pan.y
-                                                    }
-                                                    a.consume()
-                                                    b.consume()
-                                                }
-                                            } while (true)
-                                            if (!multi && moved <= viewConfiguration.touchSlop) {
-                                                val view = SketchView(
-                                                    sketchBounds, size.width.toFloat(), size.height.toFloat(),
-                                                    planPanX, planPanY, planZoom,
-                                                )
-                                                val pt = snapPlanPoint(view.toWorld(down.position), 0.25f)
-                                                val cur = latestSketch.value
-                                                val tool = latestTool.value
-                                                if (tool == "sink") {
-                                                    latestOnSketch.value(cur.copy(marks = cur.marks + PlanMark(pt, "sink")))
-                                                } else {
-                                                    val anchor = latestAnchor.value
-                                                    if (anchor == null) {
-                                                        latestOnAnchor.value(pt)
-                                                    } else if (anchor.distanceTo(pt) > 0.05f) {
-                                                        val next = cur.copy(lines = cur.lines + PlanLine(anchor, pt, tool))
-                                                        latestOnSketch.value(next)
-                                                        latestOnAnchor.value(if (tool == "wall") pt else null)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                            ) {
-                                PlanSketchCanvas(
-                                    sketchBounds, localFp, sketch,
-                                    planAnchor, planPanX, planPanY, planZoom,
-                                    Modifier.fillMaxWidth().height(360.dp),
-                                )
-                            }
-                            Text(
-                                "Point-to-point drawing: tap once to place the first point, then tap each " +
-                                    "next point. A line snaps to a 0.25 m grid. WALL keeps going from the last " +
-                                    "point; DOOR, WINDOW and COUNTER take two taps; SINK takes one tap. " +
-                                    "END finishes the wall run. The lines also show extruded in 3D and CSI 3D. " +
-                                    "Two fingers move and pinch to scale. CLEAR removes the lines for " +
-                                    "${sel.name.ifBlank { sel.id }}. The sketch stays while the scanner is open.",
-                                color = Sky.textDim,
-                                fontSize = 9.sp,
-                                lineHeight = 13.sp,
-                            )
-                        } else if (map == null || (map.isEmpty && map.parking.isEmpty())) {
-                            UrbanHint(
-                                if (indoorState.loading) {
-                                    indoorState.status
-                                } else {
-                                    "No public indoor map or parking lots on OpenStreetMap for " +
-                                        "${sel.name.ifBlank { sel.id }}. Tap DRAW to sketch your own floor " +
-                                        "plan on the real footprint. Nothing is generated."
-                                },
-                            )
-                        } else {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(360.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF050A11))
-                                    .border(1.dp, Sky.outline, RoundedCornerShape(14.dp))
-                                    .pointerInput(sel.id) {
-                                        awaitEachGesture {
-                                            awaitFirstDown(requireUnconsumed = false)
-                                            var hadTwo = false
-                                            do {
-                                                val event = awaitPointerEvent()
-                                                val pressed = event.changes.filter { it.pressed }
-                                                if (pressed.isEmpty()) break
-                                                if (pressed.size == 1) {
-                                                    val ch = pressed[0]
-                                                    planPanX += ch.position.x - ch.previousPosition.x
-                                                    planPanY += ch.position.y - ch.previousPosition.y
-                                                    ch.consume()
-                                                    hadTwo = false
-                                                } else {
-                                                    val a = pressed[0]
-                                                    val b = pressed[1]
-                                                    val curD = (a.position - b.position).getDistance()
-                                                    val prevD = (a.previousPosition - b.previousPosition).getDistance()
-                                                    if (!hadTwo) {
-                                                        hadTwo = true
-                                                    } else {
-                                                        if (prevD > 1f && curD > 1f) {
-                                                            planZoom = (planZoom * (curD / prevD))
-                                                                .coerceIn(0.3f, 20f)
-                                                        }
-                                                        val pan = (a.position + b.position) / 2f -
-                                                            (a.previousPosition + b.previousPosition) / 2f
-                                                        planPanX += pan.x
-                                                        planPanY += pan.y
-                                                    }
-                                                    a.consume()
-                                                    b.consume()
-                                                }
-                                            } while (true)
-                                        }
-                                    },
-                            ) {
-                                IndoorPlanCanvas(
-                                    map,
-                                    planPanX,
-                                    planPanY,
-                                    planZoom,
-                                    Modifier.fillMaxWidth().height(360.dp),
-                                )
-                            }
-                            Text(
-                                "Real data from OpenStreetMap: ${map.rooms.size} rooms, " +
-                                    "${map.stairs.size} stairs, ${map.doors.size} doors and entrances, " +
-                                    "${map.doors.count { it.exit }} exits, ${map.parking.size} parking lots. " +
-                                    "Blue: rooms, corridors and parking lots. Yellow: doors and exits. Bright blue: stairs. " +
-                                    "One finger drags · pinch zooms · FIT shows the whole plan again · DRAW sketches a plan.",
-                                color = Sky.textDim,
-                                fontSize = 9.sp,
-                                lineHeight = 13.sp,
-                            )
-                        }
-                        val meshObj = remember(sel.id, localFp) {
-                            BuildingMeshBuilder.build(
-                                localFp,
-                                sel.heightM.toFloat(),
-                                sel.roofShape,
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            UrbanChip("OBJ MESH", false, enabled = true) {
-                                shareExport(
-                                    context, "${safeFileName(sel.id)}.obj", "model/obj",
-                                    UrbanExport.obj(sel, meshObj),
-                                )
-                            }
-                        }
-                        BuildingPicker(
-                            buildings = state.buildings,
-                            selectedId = selected?.id,
-                            onPick = {
-                                selectedId = it
-                                planPanX = 0f
-                                planPanY = 0f
-                                planZoom = 1f
-                            },
-                            compact = true,
-                        )
-                        // Selection change clears any half-finished plan line.
-                        LaunchedEffect(selected?.id) { planAnchor = null }
-                        BuildingInfoCard(sel, null)
                     }
                 }
 
@@ -1910,7 +2017,7 @@ private fun CsiEnvironmentCanvas(
 
 // ---- Floor plan -------------------------------------------------------------------
 
-/** Screen and metre mapping for the plan sketch, with pan and zoom. */
+/** Screen and metre mapping for the plan sketch, with pan, zoom and view rotation. */
 private class SketchView(
     private val bounds: Rect2,
     val w: Float,
@@ -1918,6 +2025,7 @@ private class SketchView(
     private val panX: Float,
     private val panY: Float,
     private val zoom: Float,
+    private val rotDeg: Float = 0f,
 ) {
     private val bw = max(1f, bounds.width)
     private val bh = max(1f, bounds.height)
@@ -1925,19 +2033,27 @@ private class SketchView(
     val baseScale = min((w - pad * 2) / bw, (h - pad * 2) / bh)
     private val ox = (w - bw * baseScale) / 2f - bounds.minX * baseScale
     private val oy = (h - bh * baseScale) / 2f + bounds.maxY * baseScale
+    private val cosR = cos(Math.toRadians(rotDeg.toDouble())).toFloat()
+    private val sinR = sin(Math.toRadians(rotDeg.toDouble())).toFloat()
 
     fun toScreen(p: Vec2): Offset {
         val bx = ox + p.x * baseScale
         val by = oy - p.y * baseScale
+        val x = (bx - w / 2f) * zoom
+        val y = (by - h / 2f) * zoom
         return Offset(
-            w / 2f + panX + (bx - w / 2f) * zoom,
-            h / 2f + panY + (by - h / 2f) * zoom,
+            w / 2f + panX + x * cosR - y * sinR,
+            h / 2f + panY + x * sinR + y * cosR,
         )
     }
 
     fun toWorld(o: Offset): Vec2 {
-        val bx = (o.x - w / 2f - panX) / zoom + w / 2f
-        val by = (o.y - h / 2f - panY) / zoom + h / 2f
+        val x = o.x - w / 2f - panX
+        val y = o.y - h / 2f - panY
+        val rx = x * cosR + y * sinR
+        val ry = -x * sinR + y * cosR
+        val bx = rx / zoom + w / 2f
+        val by = ry / zoom + h / 2f
         return Vec2((bx - ox) / baseScale, (oy - by) / baseScale)
     }
 }
@@ -1952,11 +2068,25 @@ private fun PlanSketchCanvas(
     panX: Float,
     panY: Float,
     zoom: Float,
+    rotation: Float,
     modifier: Modifier,
 ) {
+    val density = LocalDensity.current.density
     Canvas(modifier) {
         drawRect(Color(0xFF07111B), Offset.Zero, size = size)
-        val view = SketchView(bounds, size.width, size.height, panX, panY, zoom)
+        val view = SketchView(bounds, size.width, size.height, panX, panY, zoom, rotation)
+        val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(235, 226, 236, 246)
+            textSize = 9f * density
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setShadowLayer(2.5f * density, 0f, 0f, android.graphics.Color.BLACK)
+        }
+        val tagPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(235, 255, 225, 120)
+            textSize = 8.5f * density
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setShadowLayer(2f * density, 0f, 0f, android.graphics.Color.BLACK)
+        }
         val gridCol = Color(0xFF0C2338)
         val step = if (max(bounds.width, bounds.height) > 60f) 5f else 1f
         var gx = floor(bounds.minX / step) * step
@@ -1982,9 +2112,30 @@ private fun PlanSketchCanvas(
             drawPath(path, Color(0xFF38B6FF).copy(alpha = 0.80f), style = Stroke(1.8f))
         }
         val wallCol = Color(0xFF35F2A0)
+        val garageCol = Color(0xFFB8C4D4)
         val doorCol = Color(0xFFFFC857)
         val windowCol = Color(0xFF9BEFFF)
         val counterCol = Color(0xFFE8B86D)
+        // Brick walls are the thickest, trailer walls the thinnest.
+        val wallW = when (sketch.wallType) {
+            "brick" -> 4.4f
+            "trailer" -> 2f
+            else -> 3f
+        }
+        fun lengthLabel(ln: PlanLine, a: Offset, b: Offset) {
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val sl = sqrt(dx * dx + dy * dy)
+            if (sl < 46f || sl < 1f) return
+            val mx = (a.x + b.x) / 2f
+            val my = (a.y + b.y) / 2f
+            val nx = -dy / sl * 11f
+            val ny = dx / sl * 11f
+            drawContext.canvas.nativeCanvas.drawText(
+                String.format(java.util.Locale.US, "%.2f m", ln.a.distanceTo(ln.b)),
+                mx + nx - 11f, my + ny - 2f, labelPaint,
+            )
+        }
         for (ln in sketch.lines) {
             val a = view.toScreen(ln.a)
             val b = view.toScreen(ln.b)
@@ -2001,21 +2152,43 @@ private fun PlanSketchCanvas(
                 "counter" -> {
                     drawLine(counterCol, a, b, strokeWidth = 6f)
                     drawLine(Color(0xFF07111B), a, b, strokeWidth = 1.6f)
+                    lengthLabel(ln, a, b)
+                }
+                "garage" -> {
+                    drawLine(garageCol, a, b, strokeWidth = wallW + 1f)
+                    drawRect(garageCol, topLeft = Offset(a.x - 3f, a.y - 3f), size = Size(6f, 6f))
+                    drawRect(garageCol, topLeft = Offset(b.x - 3f, b.y - 3f), size = Size(6f, 6f))
+                    lengthLabel(ln, a, b)
                 }
                 else -> {
-                    drawLine(wallCol, a, b, strokeWidth = 2.2f)
+                    drawLine(wallCol, a, b, strokeWidth = wallW)
                     drawCircle(wallCol, 2.8f, a)
                     drawCircle(wallCol, 2.8f, b)
+                    lengthLabel(ln, a, b)
                 }
             }
         }
         for (m in sketch.marks) {
-            if (m.kind == "sink") {
-                val p = view.toScreen(m.at)
-                drawCircle(Color(0xFF07111B), 8f, p)
-                drawCircle(windowCol, 8f, p, style = Stroke(2f))
-                drawCircle(windowCol, 3f, p)
-                drawLine(windowCol, Offset(p.x - 3f, p.y - 6f), Offset(p.x + 3f, p.y - 6f), 1.6f)
+            val p = view.toScreen(m.at)
+            when (m.kind) {
+                "sink" -> {
+                    drawCircle(Color(0xFF07111B), 8f, p)
+                    drawCircle(windowCol, 8f, p, style = Stroke(2f))
+                    drawCircle(windowCol, 3f, p)
+                    drawLine(windowCol, Offset(p.x - 3f, p.y - 6f), Offset(p.x + 3f, p.y - 6f), 1.6f)
+                }
+                "meter" -> {
+                    drawRect(doorCol, topLeft = Offset(p.x - 4.5f, p.y - 7f), size = Size(9f, 14f))
+                    drawRect(
+                        Color(0xFF07111B),
+                        topLeft = Offset(p.x - 4.5f, p.y - 7f),
+                        size = Size(9f, 14f),
+                        style = Stroke(1.2f),
+                    )
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "M", p.x - 3.2f * density, p.y + 2f * density, tagPaint,
+                    )
+                }
             }
         }
         if (anchor != null) {

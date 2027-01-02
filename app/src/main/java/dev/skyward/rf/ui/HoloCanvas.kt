@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
+import dev.skyward.rf.urban.PLAN_STORY_HEIGHT_M
+import dev.skyward.rf.urban.planWallThicknessM
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
@@ -320,62 +322,105 @@ internal fun HoloCanvas3D(
             if (sk != null && !sk.isEmpty) {
                 val cyan = Color(0xFF9BEFFF)
                 val tan = Color(0xFFE8B86D)
+                val grey = Color(0xFFB8C4D4)
+                val ground = selBaseZ + sk.floorZ
+                val halfW = planWallThicknessM(sk.wallType) * 0.5f
+                val wallTop = ground + sk.stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
+                // A solid part with real thickness: two long faces, two ends and a top.
+                fun wallBox(
+                    a: Vec2, b: Vec2, half: Float, z0: Float, z1: Float,
+                    fill: Color, edge: Color, width: Float,
+                ) {
+                    val d = b - a
+                    val len = d.length()
+                    if (len < 1e-4f) return
+                    val nx = -d.y / len * half
+                    val ny = d.x / len * half
+                    val p1 = Vec2(a.x + nx, a.y + ny)
+                    val p2 = Vec2(b.x + nx, b.y + ny)
+                    val p3 = Vec2(b.x - nx, b.y - ny)
+                    val p4 = Vec2(a.x - nx, a.y - ny)
+                    fun q(p: Vec2, z: Float) = Vec3(p.x, p.y, z)
+                    face(listOf(q(p1, z0), q(p2, z0), q(p2, z1), q(p1, z1)), fill, edge, width)
+                    face(listOf(q(p4, z0), q(p3, z0), q(p3, z1), q(p4, z1)), fill, edge, width)
+                    face(listOf(q(p1, z0), q(p4, z0), q(p4, z1), q(p1, z1)), fill, edge, width)
+                    face(listOf(q(p2, z0), q(p3, z0), q(p3, z1), q(p2, z1)), fill, edge, width)
+                    if (cam.z > z1) {
+                        face(listOf(q(p1, z1), q(p2, z1), q(p3, z1), q(p4, z1)), fill, edge, width)
+                    }
+                }
+                // The raised floor sits on a grey foundation under each wall.
+                fun foundation(a: Vec2, b: Vec2) {
+                    if (ground > selBaseZ + 0.01f) {
+                        wallBox(
+                            a, b, halfW, selBaseZ, ground,
+                            grey.copy(alpha = 0.16f), grey.copy(alpha = 0.7f), 1.2f,
+                        )
+                    }
+                }
                 for (ln in sk.lines) {
                     val a = ln.a
                     val b = ln.b
                     when (ln.kind) {
                         "door" -> {
-                            val z1 = min(topZ, selBaseZ + 2.1f)
+                            val z1 = min(wallTop, ground + 2.1f)
                             face(
-                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
-                                amber.copy(alpha = 0.28f), amber, 1.6f,
+                                listOf(Vec3(a.x, a.y, ground), Vec3(b.x, b.y, ground), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
+                                amber.copy(alpha = 0.32f), amber, 1.8f,
                             )
                         }
                         "window" -> {
-                            val z0 = min(topZ, selBaseZ + selHeight * 0.35f)
-                            val z1 = min(topZ, z0 + 1.2f)
+                            val z0 = min(wallTop - 0.2f, ground + 0.9f)
+                            val z1 = min(wallTop, z0 + 1.2f)
                             face(
                                 listOf(Vec3(a.x, a.y, z0), Vec3(b.x, b.y, z0), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
-                                cyan.copy(alpha = 0.25f), cyan, 1.6f,
+                                cyan.copy(alpha = 0.30f), cyan, 1.8f,
                             )
                         }
                         "counter" -> {
-                            val z1 = min(topZ, selBaseZ + 0.9f)
-                            face(
-                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, z1), Vec3(a.x, a.y, z1)),
-                                tan.copy(alpha = 0.30f), tan, 1.6f,
+                            wallBox(a, b, 0.30f, ground, ground + 0.9f, tan.copy(alpha = 0.30f), tan, 1.5f)
+                        }
+                        "garage" -> {
+                            foundation(a, b)
+                            wallBox(
+                                a, b, halfW, ground, ground + 2.4f,
+                                grey.copy(alpha = 0.14f), grey.copy(alpha = 0.9f), 1.4f,
                             )
                         }
                         else -> {
-                            face(
-                                listOf(Vec3(a.x, a.y, selBaseZ), Vec3(b.x, b.y, selBaseZ), Vec3(b.x, b.y, topZ), Vec3(a.x, a.y, topZ)),
-                                holo.copy(alpha = 0.12f), holo.copy(alpha = 0.9f), 1.5f,
+                            foundation(a, b)
+                            wallBox(
+                                a, b, halfW, ground, wallTop,
+                                holo.copy(alpha = 0.13f), holo.copy(alpha = 0.9f), 1.5f,
                             )
                         }
                     }
                 }
                 for (m in sk.marks) {
-                    if (m.kind == "sink") {
-                        val p = m.at
-                        val z1 = min(topZ, selBaseZ + 0.85f)
-                        val d = 0.25f
-                        face(
-                            listOf(
-                                Vec3(p.x - d, p.y - d, selBaseZ), Vec3(p.x + d, p.y - d, selBaseZ),
-                                Vec3(p.x + d, p.y + d, selBaseZ), Vec3(p.x - d, p.y + d, selBaseZ),
-                            ),
-                            cyan.copy(alpha = 0.35f), cyan, 1.4f,
-                        )
-                        face(
-                            listOf(
-                                Vec3(p.x - d, p.y - d, z1), Vec3(p.x + d, p.y - d, z1),
-                                Vec3(p.x + d, p.y + d, z1), Vec3(p.x - d, p.y + d, z1),
-                            ),
-                            cyan.copy(alpha = 0.35f), cyan, 1.4f,
-                        )
-                        vline(Vec2(p.x - d, p.y - d), selBaseZ, z1, cyan, 1.1f)
-                        vline(Vec2(p.x + d, p.y + d), selBaseZ, z1, cyan, 1.1f)
-                    }
+                    val p = m.at
+                    val d = 0.25f
+                    val isMeter = m.kind == "meter"
+                    val bot = if (isMeter) ground + 1.2f else ground
+                    val top = if (isMeter) ground + 1.7f else ground + 0.85f
+                    val col = if (isMeter) amber else cyan
+                    face(
+                        listOf(
+                            Vec3(p.x - d, p.y - d, bot), Vec3(p.x + d, p.y - d, bot),
+                            Vec3(p.x + d, p.y + d, bot), Vec3(p.x - d, p.y + d, bot),
+                        ),
+                        col.copy(alpha = 0.35f), col, 1.4f,
+                    )
+                    face(
+                        listOf(
+                            Vec3(p.x - d, p.y - d, top), Vec3(p.x + d, p.y - d, top),
+                            Vec3(p.x + d, p.y + d, top), Vec3(p.x - d, p.y + d, top),
+                        ),
+                        col.copy(alpha = 0.35f), col, 1.4f,
+                    )
+                    vline(Vec2(p.x - d, p.y - d), bot, top, col, 1.1f)
+                    vline(Vec2(p.x + d, p.y - d), bot, top, col, 1.1f)
+                    vline(Vec2(p.x + d, p.y + d), bot, top, col, 1.1f)
+                    vline(Vec2(p.x - d, p.y + d), bot, top, col, 1.1f)
                 }
             }
         }

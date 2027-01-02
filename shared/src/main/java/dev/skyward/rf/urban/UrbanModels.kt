@@ -91,18 +91,39 @@ data class Street(
     val kind: String,
 )
 
-/** One straight user-drawn plan line. [kind] is "wall", "door", "window" or "counter". */
+/** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter" or "garage". */
 data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
 
-/** One user-placed plan symbol, such as a "sink". */
+/** One user-placed plan symbol: a "sink" or an electric "meter". */
 data class PlanMark(val at: Vec2, val kind: String)
+
+const val PLAN_WALL_WOOD = "wood"
+const val PLAN_WALL_BRICK = "brick"
+const val PLAN_WALL_TRAILER = "trailer"
+
+/** Wall thickness in metres for each material: brick is thickest, trailer is thinnest. */
+fun planWallThicknessM(type: String): Float = when (type) {
+    PLAN_WALL_BRICK -> 0.24f
+    PLAN_WALL_TRAILER -> 0.09f
+    else -> 0.14f
+}
+
+/** Height of one storey of a drawn plan, in metres. */
+const val PLAN_STORY_HEIGHT_M = 2.8f
 
 /** A hand-drawn floor plan in building local metres. Nothing here is generated. */
 data class PlanSketch(
     val lines: List<PlanLine> = emptyList(),
     val marks: List<PlanMark> = emptyList(),
+    /** Floor height above the ground, in metres, like a raised foundation. */
+    val floorZ: Float = 0f,
+    /** Wall material: [PLAN_WALL_WOOD], [PLAN_WALL_BRICK] or [PLAN_WALL_TRAILER]. */
+    val wallType: String = PLAN_WALL_WOOD,
+    /** Number of storeys, 1 or 2. */
+    val stories: Int = 1,
 ) {
     val isEmpty: Boolean get() = lines.isEmpty() && marks.isEmpty()
+    val wallTopZ: Float get() = floorZ + stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
 }
 
 /** Snaps a plan point to a grid in metres, so walls are straight and exact. */
@@ -110,6 +131,86 @@ fun snapPlanPoint(p: Vec2, step: Float = 0.25f): Vec2 = Vec2(
     (p.x / step).roundToInt() * step,
     (p.y / step).roundToInt() * step,
 )
+
+/** Nearest point to p on the segment a-b. */
+fun closestOnPlanSegment(a: Vec2, b: Vec2, p: Vec2): Vec2 {
+    val ab = b - a
+    val len2 = ab.x * ab.x + ab.y * ab.y
+    if (len2 < 1e-9f) return a
+    val t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).coerceIn(0f, 1f)
+    return Vec2(a.x + ab.x * t, a.y + ab.y * t)
+}
+
+/** The wall or garage line that contains p within [tolM] metres, or null. */
+fun planWallNear(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.75f): PlanLine? {
+    var best: PlanLine? = null
+    var bestD = tolM
+    for (ln in lines) {
+        if (ln.kind != "wall" && ln.kind != "garage") continue
+        val q = closestOnPlanSegment(ln.a, ln.b, p)
+        val d = q.distanceTo(p)
+        if (d <= bestD) {
+            bestD = d
+            best = ln
+        }
+    }
+    return best
+}
+
+/** Snaps a door, window or meter point onto the nearest wall, so it stays on the wall plane. */
+fun snapPlanOntoWall(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.75f): Vec2? {
+    val wall = planWallNear(lines, p, tolM) ?: return null
+    return closestOnPlanSegment(wall.a, wall.b, p)
+}
+
+/** Projects p onto the given wall segment. */
+fun projectOntoPlanWall(wall: PlanLine, p: Vec2): Vec2 =
+    closestOnPlanSegment(wall.a, wall.b, p)
+
+/**
+ * Snaps b so the line a-b runs parallel to the nearest edge of the building footprint, which
+ * is the outer wall of the selected building. When the direction points away from every edge,
+ * it snaps to the x or y axis instead. The length rounds to [step] metres.
+ */
+fun snapPlanParallel(a: Vec2, b: Vec2, footprint: List<Vec2>, step: Float = 0.25f): Vec2 {
+    val d = b - a
+    val len = d.length()
+    if (len < 1e-4f) return a
+    val want = Vec2(d.x / len, d.y / len)
+    var best = Vec2(1f, 0f)
+    var bestDot = 0f
+    if (footprint.size >= 2) {
+        for (i in footprint.indices) {
+            val p = footprint[i]
+            val q = footprint[(i + 1) % footprint.size]
+            val e = q - p
+            val el = e.length()
+            if (el < 1e-4f) continue
+            var ux = e.x / el
+            var uy = e.y / el
+            var c = want.x * ux + want.y * uy
+            if (c < 0f) {
+                ux = -ux
+                uy = -uy
+                c = -c
+            }
+            if (c > bestDot) {
+                bestDot = c
+                best = Vec2(ux, uy)
+            }
+        }
+    }
+    if (bestDot < 0.5f) {
+        best = if (kotlin.math.abs(want.x) >= kotlin.math.abs(want.y)) {
+            Vec2(if (want.x >= 0f) 1f else -1f, 0f)
+        } else {
+            Vec2(0f, if (want.y >= 0f) 1f else -1f)
+        }
+    }
+    val along = d.x * best.x + d.y * best.y
+    val snapLen = kotlin.math.max(step, kotlin.math.round(along / step) * step)
+    return Vec2(a.x + best.x * snapLen, a.y + best.y * snapLen)
+}
 
 /** A loaded set of buildings around a point. */
 data class UrbanState(
