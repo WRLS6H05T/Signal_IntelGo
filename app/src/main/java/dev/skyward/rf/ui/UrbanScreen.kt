@@ -88,6 +88,7 @@ import dev.skyward.rf.urban.planExteriorNear
 import dev.skyward.rf.urban.planLineNear
 import dev.skyward.rf.urban.planWallNear
 import dev.skyward.rf.urban.projectOntoPlanWall
+import dev.skyward.rf.urban.rebuildWallWithOpenings
 import dev.skyward.rf.urban.snapPlanOntoWall
 import dev.skyward.rf.urban.snapPlanParallel
 import dev.skyward.rf.urban.snapPlanPoint
@@ -147,6 +148,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     var planMsg by remember { mutableStateOf("") }
     // Index of the plan line picked with the EDIT tool, or null.
     var planSelIdx by remember { mutableStateOf<Int?>(null) }
+    // Index of the plan mark (sink or meter) picked with EDIT, or null.
+    var planSelMark by remember { mutableStateOf<Int?>(null) }
+    // Per-building undo and redo stacks of plan sketches, newest at the end.
+    var planUndo by remember { mutableStateOf<Map<String, List<PlanSketch>>>(emptyMap()) }
+    var planRedo by remember { mutableStateOf<Map<String, List<PlanSketch>>>(emptyMap()) }
     var yaw by remember { mutableStateOf(205f) }
     var pitch by remember { mutableStateOf(26f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -491,8 +497,44 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         val lastLine = sketch.lines.lastOrNull {
             it.kind == "wall" || it.kind == "counter" || it.kind == "garage"
         }
-        val updateSketch: (PlanSketch) -> Unit = { next ->
+        val undoStack = planUndo[sel.id].orEmpty()
+        val redoStack = planRedo[sel.id].orEmpty()
+        // Saves a new sketch and keeps the old one on the undo stack for this building.
+        fun commitSketch(next: PlanSketch) {
+            val cur = sketches[sel.id] ?: PlanSketch()
+            if (next == cur) return
+            planUndo = planUndo + (sel.id to (planUndo[sel.id].orEmpty() + cur).takeLast(60))
+            if (planRedo[sel.id] != null) planRedo = planRedo - sel.id
             sketches = sketches + (sel.id to next)
+        }
+        val updateSketch: (PlanSketch) -> Unit = { next -> commitSketch(next) }
+        val doUndo: () -> Unit = {
+            val st = planUndo[sel.id].orEmpty()
+            if (st.isNotEmpty()) {
+                val cur = sketches[sel.id] ?: PlanSketch()
+                planUndo = planUndo + (sel.id to st.dropLast(1))
+                planRedo = planRedo + (sel.id to (planRedo[sel.id].orEmpty() + cur).takeLast(60))
+                sketches = sketches + (sel.id to st.last())
+                planAnchor = null
+                planAnchorWall = null
+                planSelIdx = null
+                planSelMark = null
+                planMsg = ""
+            }
+        }
+        val doRedo: () -> Unit = {
+            val st = planRedo[sel.id].orEmpty()
+            if (st.isNotEmpty()) {
+                val cur = sketches[sel.id] ?: PlanSketch()
+                planRedo = planRedo + (sel.id to st.dropLast(1))
+                planUndo = planUndo + (sel.id to (planUndo[sel.id].orEmpty() + cur).takeLast(60))
+                sketches = sketches + (sel.id to st.last())
+                planAnchor = null
+                planAnchorWall = null
+                planSelIdx = null
+                planSelMark = null
+                planMsg = ""
+            }
         }
         // Lengthens or shortens the last wall, counter or garage by 0.25 m steps.
         val adjustLast: (Float) -> Unit = { delta ->
@@ -508,7 +550,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     val newLen = max(0.25f, ((len + delta) * 4f).roundToInt() / 4f)
                     val nb = Vec2(ln.a.x + d.x / len * newLen, ln.a.y + d.y / len * newLen)
                     val nextLines = cur.lines.toMutableList().also { it[idx] = ln.copy(b = nb) }
-                    sketches = sketches + (sel.id to cur.copy(lines = nextLines))
+                    commitSketch(cur.copy(lines = nextLines))
                     val anchorNow = planAnchor
                     if (anchorNow != null && anchorNow.distanceTo(ln.b) < 0.01f) planAnchor = nb
                 }
@@ -524,7 +566,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             val latestFp = rememberUpdatedState(localFp)
             val latestDraw = rememberUpdatedState(drawPlan)
             val latestOnSketch = rememberUpdatedState<(PlanSketch) -> Unit> { next ->
-                sketches = sketches + (sel.id to next)
+                commitSketch(next)
             }
             val latestOnAnchor = rememberUpdatedState<(Vec2?) -> Unit> { next -> planAnchor = next }
             val latestOnWall = rememberUpdatedState<(PlanLine?) -> Unit> { next -> planAnchorWall = next }
@@ -543,24 +585,38 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                 planPanX, planPanY, planZoom, planRot,
                             )
                             val downWorld = snapPlanPoint(viewAtDown.toWorld(down.position), 0.25f)
-                            // EDIT drag target: 1 = start point, 2 = end point, 3 = whole line.
+                            // EDIT drag target: 1 = start point, 2 = end point, 3 = whole line, 4 = mark.
                             var editDrag = 0
                             var editIdx = -1
                             var editOrig: PlanLine? = null
+                            var editOrigMark: PlanMark? = null
+                            var editStart: PlanSketch? = null
+                            var editLast: PlanSketch? = null
                             if (latestDraw.value && latestTool.value == "edit") {
-                                val idx = planSelIdx
-                                val picked = idx?.let { latestSketch.value.lines.getOrNull(it) }
-                                if (idx != null && picked != null) {
-                                    val grab = 26f * density
+                                val grab = 26f * density
+                                val markIdx = planSelMark
+                                val pickedMark = markIdx?.let { latestSketch.value.marks.getOrNull(it) }
+                                val lineIdx = planSelIdx
+                                val picked = lineIdx?.let { latestSketch.value.lines.getOrNull(it) }
+                                if (markIdx != null && pickedMark != null) {
+                                    val mS = viewAtDown.toScreen(pickedMark.at)
+                                    if ((down.position - mS).getDistance() <= grab) {
+                                        editDrag = 4; editIdx = markIdx; editOrigMark = pickedMark
+                                        editStart = latestSketch.value
+                                    }
+                                } else if (lineIdx != null && picked != null) {
                                     val aS = viewAtDown.toScreen(picked.a)
                                     val bS = viewAtDown.toScreen(picked.b)
                                     val body = closestOnPlanSegment(picked.a, picked.b, downWorld)
                                     if ((down.position - aS).getDistance() <= grab) {
-                                        editDrag = 1; editIdx = idx; editOrig = picked
+                                        editDrag = 1; editIdx = lineIdx; editOrig = picked
+                                        editStart = latestSketch.value
                                     } else if ((down.position - bS).getDistance() <= grab) {
-                                        editDrag = 2; editIdx = idx; editOrig = picked
+                                        editDrag = 2; editIdx = lineIdx; editOrig = picked
+                                        editStart = latestSketch.value
                                     } else if (body.distanceTo(downWorld) < 0.35f) {
-                                        editDrag = 3; editIdx = idx; editOrig = picked
+                                        editDrag = 3; editIdx = lineIdx; editOrig = picked
+                                        editStart = latestSketch.value
                                     }
                                 }
                             }
@@ -575,7 +631,35 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                     moved += abs(dx) + abs(dy)
                                     if (moved > viewConfiguration.touchSlop) {
                                         val orig = editOrig
-                                        if (editDrag != 0 && orig != null) {
+                                        val origMark = editOrigMark
+                                        if (editDrag == 4 && origMark != null) {
+                                            val viewE = SketchView(
+                                                sketchBounds, size.width.toFloat(),
+                                                size.height.toFloat(),
+                                                planPanX, planPanY, planZoom, planRot,
+                                            )
+                                            val sn = snapPlanPoint(viewE.toWorld(ch.position), 0.25f)
+                                            val pos = if (origMark.kind == "meter") {
+                                                val hit = planWallNear(
+                                                    latestSketch.value.lines, sn, 1.0f,
+                                                ) ?: planExteriorNear(latestFp.value, sn, 1.0f)
+                                                if (hit != null) {
+                                                    closestOnPlanSegment(hit.a, hit.b, sn)
+                                                } else {
+                                                    origMark.at
+                                                }
+                                            } else {
+                                                sn
+                                            }
+                                            val curS = latestSketch.value
+                                            if (editIdx in curS.marks.indices) {
+                                                val list = curS.marks.toMutableList()
+                                                list[editIdx] = origMark.copy(at = pos)
+                                                val updated = curS.copy(marks = list)
+                                                sketches = sketches + (sel.id to updated)
+                                                editLast = updated
+                                            }
+                                        } else if (editDrag != 0 && orig != null) {
                                             val viewE = SketchView(
                                                 sketchBounds, size.width.toFloat(),
                                                 size.height.toFloat(),
@@ -591,10 +675,21 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                                 }
                                             }
                                             val curS = latestSketch.value
+                                            val baseLines = editStart?.lines ?: curS.lines
                                             if (editIdx in curS.lines.indices) {
-                                                val list = curS.lines.toMutableList()
-                                                list[editIdx] = next
-                                                sketches = sketches + (sel.id to curS.copy(lines = list))
+                                                val updated = if (orig.kind == "wall") {
+                                                    curS.copy(
+                                                        lines = rebuildWallWithOpenings(
+                                                            baseLines, editIdx, next,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    val list = baseLines.toMutableList()
+                                                    list[editIdx] = next
+                                                    curS.copy(lines = list)
+                                                }
+                                                sketches = sketches + (sel.id to updated)
+                                                editLast = updated
                                             }
                                         } else {
                                             planPanX += dx
@@ -624,6 +719,16 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                     b.consume()
                                 }
                             } while (true)
+                            // An edit drag is one undo step, not one step per touch move.
+                            val dragStart = editStart
+                            val dragLast = editLast
+                            if (editDrag != 0 && dragStart != null && dragLast != null &&
+                                dragLast != dragStart
+                            ) {
+                                val u = (planUndo[sel.id].orEmpty() + dragStart).takeLast(60)
+                                planUndo = planUndo + (sel.id to u)
+                                if (planRedo[sel.id] != null) planRedo = planRedo - sel.id
+                            }
                             // A tap places a point or picks a line with EDIT. Drags move the view.
                             if (!multi && moved <= viewConfiguration.touchSlop && latestDraw.value) {
                                 val view = SketchView(
@@ -636,12 +741,31 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                 val tool = latestTool.value
                                 when (tool) {
                                     "edit" -> {
-                                        val idx = planLineNear(cur.lines, pt, 0.4f)
-                                        planSelIdx = idx
-                                        planMsg = if (idx == null) {
-                                            "EDIT: tap a wall, door, window, counter or garage to pick it."
-                                        } else {
-                                            "Drag an end to reshape it, or drag the line to move it. DEL removes it."
+                                        var lineIdx = planLineNear(cur.lines, pt, 0.4f)
+                                        var markIdx: Int? = null
+                                        var markD = 0.45f
+                                        for ((i, m) in cur.marks.withIndex()) {
+                                            val dm = m.at.distanceTo(pt)
+                                            if (dm <= markD) {
+                                                markD = dm
+                                                markIdx = i
+                                            }
+                                        }
+                                        if (lineIdx != null && markIdx != null) {
+                                            val ln = cur.lines[lineIdx]
+                                            val ld = closestOnPlanSegment(ln.a, ln.b, pt)
+                                                .distanceTo(pt)
+                                            if (markD < ld) lineIdx = null else markIdx = null
+                                        }
+                                        planSelIdx = lineIdx
+                                        planSelMark = markIdx
+                                        planMsg = when {
+                                            lineIdx != null ->
+                                                "Drag an end to reshape it, or drag the line to move it. DEL removes it."
+                                            markIdx != null ->
+                                                "Drag the sink or meter to move it. DEL removes it."
+                                            else ->
+                                                "EDIT: tap a wall, door, window, counter, garage, sink or meter to pick it."
                                         }
                                     }
                                     "sink" -> latestOnSketch.value(
@@ -729,7 +853,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 PlanSketchCanvas(
                     sketchBounds, localFp, sketch,
                     planAnchor, planPanX, planPanY, planZoom, planRot,
-                    Modifier.fillMaxSize(), planSelIdx,
+                    Modifier.fillMaxSize(), planSelIdx, planSelMark,
                 )
             }
             // Small rounded header card for the plan tools, same shape as the other tabs.
@@ -777,6 +901,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         planAnchor = null
                         planAnchorWall = null
                         planSelIdx = null
+                        planSelMark = null
                         planMsg = ""
                         planPanX = 0f
                         planPanY = 0f
@@ -788,12 +913,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     PlanChip("+", false, enabled = true) {
                         planZoom = (planZoom * 1.3f).coerceIn(0.3f, 20f)
                     }
+                    PlanChip("UNDO", false, enabled = undoStack.isNotEmpty()) { doUndo() }
+                    PlanChip("REDO", false, enabled = redoStack.isNotEmpty()) { doRedo() }
                     if (drawPlan) {
                         PlanChip("CLEAR", false, enabled = !sketch.isEmpty) {
                             updateSketch(PlanSketch())
                             planAnchor = null
                             planAnchorWall = null
                             planSelIdx = null
+                            planSelMark = null
                             planMsg = ""
                         }
                         PlanChip("PARALLEL", planParallel, enabled = true) {
@@ -817,6 +945,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                 planAnchor = null
                                 planAnchorWall = null
                                 planSelIdx = null
+                                planSelMark = null
                                 planMsg = ""
                             }
                         }
@@ -824,16 +953,28 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                             planAnchor = null
                             planAnchorWall = null
                         }
-                        PlanChip("DEL", false, enabled = planSelIdx != null) {
-                            val idx = planSelIdx
-                            if (idx != null && idx in sketch.lines.indices) {
+                        PlanChip(
+                            "DEL",
+                            false,
+                            enabled = planSelIdx != null || planSelMark != null,
+                        ) {
+                            val li = planSelIdx
+                            val mi = planSelMark
+                            if (li != null && li in sketch.lines.indices) {
                                 updateSketch(
                                     sketch.copy(
-                                        lines = sketch.lines.filterIndexed { i, _ -> i != idx },
+                                        lines = sketch.lines.filterIndexed { i, _ -> i != li },
+                                    ),
+                                )
+                            } else if (mi != null && mi in sketch.marks.indices) {
+                                updateSketch(
+                                    sketch.copy(
+                                        marks = sketch.marks.filterIndexed { i, _ -> i != mi },
                                     ),
                                 )
                             }
                             planSelIdx = null
+                            planSelMark = null
                             planMsg = ""
                         }
                     }
@@ -913,9 +1054,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             Text(
                 planMsg.ifBlank {
                     if (drawPlan) {
-                        "WALL starts a new wall from the last point; END stops it. DOOR and WINDOW " +
-                            "snap to walls or the exterior wall line. EDIT picks a line to drag it; " +
-                            "DEL removes it. Drag moves the view, pinch zooms, ROTATE turns 90 degrees."
+                        "WALL starts a new wall from the last point; END stops it. EDIT picks a line, " +
+                            "sink or meter to drag it; doors and windows move with their wall. DEL removes " +
+                            "the pick. UNDO and REDO step through changes. Drag pans, pinch zooms."
                     } else {
                         "FIT resets the view. DRAW starts the tools. ROTATE turns the plan 90 " +
                             "degrees. Drag moves the view, pinch zooms."
@@ -2178,6 +2319,7 @@ private fun PlanSketchCanvas(
     rotation: Float,
     modifier: Modifier,
     selectedIdx: Int? = null,
+    selectedMarkIdx: Int? = null,
 ) {
     val density = LocalDensity.current.density
     Canvas(modifier) {
@@ -2283,7 +2425,7 @@ private fun PlanSketchCanvas(
                 drawCircle(Color(0xFF07111B), 3f, b)
             }
         }
-        for (m in sketch.marks) {
+        for ((mIdx, m) in sketch.marks.withIndex()) {
             val p = view.toScreen(m.at)
             when (m.kind) {
                 "sink" -> {
@@ -2304,6 +2446,9 @@ private fun PlanSketchCanvas(
                         "M", p.x - 3.2f * density, p.y + 2f * density, tagPaint,
                     )
                 }
+            }
+            if (mIdx == selectedMarkIdx) {
+                drawCircle(doorCol, 11f, p, style = Stroke(2f))
             }
         }
         if (anchor != null) {

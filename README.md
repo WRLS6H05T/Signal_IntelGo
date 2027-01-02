@@ -545,9 +545,12 @@ and + buttons and raises the floor in 0.25 ft steps up to 3.5 ft, like a foundat
 **FRAME** sets WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY**
 sets the wall height. **ROOF** sets the roof pitch in 5 degree steps from FLAT (0) to 60
 degrees; a sloped roof is a gable roof over the drawn walls. **EDIT** picks a drawn wall, door,
-window, counter or garage: drag an end to reshape it, drag the line to move it, and **DEL**
-removes it. One finger drags to pan, two fingers pinch to scale; FIT, + and - change the view
-scale; CLEAR removes the lines. The drawn parts show extruded in the 3D view: walls to full
+window, counter, garage, sink or meter: drag an end to reshape a line, drag the line to move
+it, drag a sink or meter to move it (a meter stays on its wall), and **DEL** removes the pick.
+When a wall moves, its doors and windows move with it and stay on the wall line. Sink and
+meter marks can be picked and removed too. **UNDO** and **REDO** step back and forward through
+every change, per building. One finger drags to pan, two fingers pinch to scale; FIT, +
+and - change the view scale; CLEAR removes the lines. The drawn parts show extruded in the 3D view: walls to full
 height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
 garages to 2.4 m, and meters as amber boxes high on the wall. WOOD walls show studs 16 in on
 centre with plates and headers over doors and windows; BRICK walls show brick courses with

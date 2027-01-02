@@ -185,6 +185,45 @@ fun projectOntoPlanWall(wall: PlanLine, p: Vec2): Vec2 =
     closestOnPlanSegment(wall.a, wall.b, p)
 
 /**
+ * Returns [lines] with line [wallIdx] replaced by [newWall]. Any door or window that sits on
+ * the old wall line moves with the wall, so it stays on the wall plane.
+ */
+fun rebuildWallWithOpenings(
+    lines: List<PlanLine>,
+    wallIdx: Int,
+    newWall: PlanLine,
+): List<PlanLine> {
+    val old = lines.getOrNull(wallIdx) ?: return lines
+    val od = old.b - old.a
+    val olen = od.length()
+    val nd = newWall.b - newWall.a
+    val out = lines.toMutableList()
+    out[wallIdx] = newWall
+    if (olen < 1e-4f) return out
+    val ux = od.x / olen
+    val uy = od.y / olen
+    fun tOnOld(q: Vec2): Float? {
+        val rel = q - old.a
+        val perp = kotlin.math.abs(rel.x * -uy + rel.y * ux)
+        if (perp > 0.15f) return null
+        val s = rel.x * ux + rel.y * uy
+        if (s < -0.05f || s > olen + 0.05f) return null
+        return (s / olen).coerceIn(0f, 1f)
+    }
+    for ((i, ln) in lines.withIndex()) {
+        if (i == wallIdx) continue
+        if (ln.kind != "door" && ln.kind != "window") continue
+        val t0 = tOnOld(ln.a) ?: continue
+        val t1 = tOnOld(ln.b) ?: continue
+        out[i] = ln.copy(
+            a = Vec2(newWall.a.x + nd.x * t0, newWall.a.y + nd.y * t0),
+            b = Vec2(newWall.a.x + nd.x * t1, newWall.a.y + nd.y * t1),
+        )
+    }
+    return out
+}
+
+/**
  * The exterior edge of the building footprint that contains p within [tolM] metres, as a wall
  * line, or null. Doors and windows can sit on the real exterior wall of the building.
  */
