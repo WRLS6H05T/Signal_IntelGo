@@ -21,6 +21,8 @@ import dev.skyward.rf.urban.PLAN_STUD_SPACING_M
 import dev.skyward.rf.urban.PLAN_WALL_BRICK
 import dev.skyward.rf.urban.PLAN_WALL_TRAILER
 import dev.skyward.rf.urban.PLAN_WALL_WOOD
+import dev.skyward.rf.urban.planFurnitureHeightM
+import dev.skyward.rf.urban.planFurnitureSizeM
 import dev.skyward.rf.urban.planOutward
 import dev.skyward.rf.urban.planWallThicknessM
 import dev.skyward.rf.urban.Vec2
@@ -683,6 +685,49 @@ internal fun HoloCanvas3D(
                 }
                 for (m in sk.marks) {
                     val p = m.at
+                    val furnH = planFurnitureHeightM(m.kind)
+                    if (furnH > 0f) {
+                        // Furniture sits on the floor as a simple solid box.
+                        val (wM, dM) = planFurnitureSizeM(m.kind)
+                        val col = when (m.kind) {
+                            "fridge" -> Color(0xFFD7E3EE)
+                            "couch" -> Color(0xFFC98A5A)
+                            "table" -> tan
+                            "toilet" -> Color(0xFFF0F6FC)
+                            "bathtub" -> cyan
+                            else -> Color(0xFF8DB4D9)
+                        }
+                        val fill = col.copy(alpha = 0.28f)
+                        val x0 = p.x - wM * 0.5f
+                        val x1 = p.x + wM * 0.5f
+                        val y0 = p.y - dM * 0.5f
+                        val y1 = p.y + dM * 0.5f
+                        val z0 = ground
+                        val z1 = ground + furnH
+                        face(
+                            listOf(Vec3(x0, y0, z0), Vec3(x1, y0, z0), Vec3(x1, y0, z1), Vec3(x0, y0, z1)),
+                            fill, col, 1.3f,
+                        )
+                        face(
+                            listOf(Vec3(x0, y1, z0), Vec3(x1, y1, z0), Vec3(x1, y1, z1), Vec3(x0, y1, z1)),
+                            fill, col, 1.3f,
+                        )
+                        face(
+                            listOf(Vec3(x0, y0, z0), Vec3(x0, y1, z0), Vec3(x0, y1, z1), Vec3(x0, y0, z1)),
+                            fill, col, 1.3f,
+                        )
+                        face(
+                            listOf(Vec3(x1, y0, z0), Vec3(x1, y1, z0), Vec3(x1, y1, z1), Vec3(x1, y0, z1)),
+                            fill, col, 1.3f,
+                        )
+                        if (cam.z > z1) {
+                            face(
+                                listOf(Vec3(x0, y0, z1), Vec3(x1, y0, z1), Vec3(x1, y1, z1), Vec3(x0, y1, z1)),
+                                fill, col, 1.3f,
+                            )
+                        }
+                        continue
+                    }
                     val d = 0.25f
                     val isMeter = m.kind == "meter"
                     val bot = if (isMeter) ground + 1.2f else ground

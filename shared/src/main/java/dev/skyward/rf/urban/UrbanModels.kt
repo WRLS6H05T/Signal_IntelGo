@@ -94,8 +94,33 @@ data class Street(
 /** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter", "garage", "porch", "steps" or "truss". */
 data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
 
-/** One user-placed plan symbol: a "sink" or an electric "meter". */
+/** One user-placed plan symbol: a sink, an electric meter or a furniture item. */
 data class PlanMark(val at: Vec2, val kind: String)
+
+/** Plan symbols the user can place: sink, furniture and the electric meter. */
+val PLAN_MARK_KINDS = listOf("sink", "fridge", "couch", "table", "toilet", "bathtub", "bed", "meter")
+
+/** Footprint size in metres (width, depth) of a furniture mark. Zero for other marks. */
+fun planFurnitureSizeM(kind: String): Pair<Float, Float> = when (kind) {
+    "fridge" -> 0.8f to 0.75f
+    "couch" -> 2.0f to 0.9f
+    "table" -> 1.6f to 0.9f
+    "toilet" -> 0.45f to 0.7f
+    "bathtub" -> 1.7f to 0.8f
+    "bed" -> 1.5f to 2.0f
+    else -> 0f to 0f
+}
+
+/** Height in metres of a furniture mark above the floor. Zero for other marks. */
+fun planFurnitureHeightM(kind: String): Float = when (kind) {
+    "fridge" -> 1.8f
+    "couch" -> 0.85f
+    "table" -> 0.75f
+    "toilet" -> 0.75f
+    "bathtub" -> 0.6f
+    "bed" -> 0.55f
+    else -> 0f
+}
 
 const val PLAN_WALL_WOOD = "wood"
 const val PLAN_WALL_BRICK = "brick"
@@ -330,6 +355,64 @@ fun planExteriorNear(footprint: List<Vec2>, p: Vec2, tolM: Float = 0.75f): PlanL
         }
     }
     return best
+}
+
+/** Unit vector that points out from [footprint], square to edge [a]-[b]. */
+fun planEdgeOutward(a: Vec2, b: Vec2, footprint: List<Vec2>): Vec2 {
+    val d = b - a
+    val len = d.length()
+    if (len < 1e-4f) return Vec2(1f, 0f)
+    var nx = -d.y / len
+    var ny = d.x / len
+    if (footprint.size >= 3) {
+        var cx = 0f
+        var cy = 0f
+        for (q in footprint) {
+            cx += q.x
+            cy += q.y
+        }
+        cx /= footprint.size
+        cy /= footprint.size
+        val mx = (a.x + b.x) * 0.5f
+        val my = (a.y + b.y) * 0.5f
+        if (nx * (mx - cx) + ny * (my - cy) < 0f) {
+            nx = -nx
+            ny = -ny
+        }
+    }
+    return Vec2(nx, ny)
+}
+
+/**
+ * Point just outside the exterior wall of [footprint] nearest to p, [outM] metres clear of the
+ * wall. The electric meter uses it so it always sits on the outside of the building.
+ */
+fun planExteriorOutside(
+    footprint: List<Vec2>,
+    p: Vec2,
+    outM: Float = 0.3f,
+    tolM: Float = 0.9f,
+): Vec2? {
+    if (footprint.size < 3) return null
+    var bestA: Vec2? = null
+    var bestB: Vec2? = null
+    var bestQ: Vec2? = null
+    var bestD = tolM
+    for (i in footprint.indices) {
+        val a = footprint[i]
+        val b = footprint[(i + 1) % footprint.size]
+        val q = closestOnPlanSegment(a, b, p)
+        val dist = q.distanceTo(p)
+        if (dist <= bestD) {
+            bestD = dist
+            bestA = a
+            bestB = b
+            bestQ = q
+        }
+    }
+    val q = bestQ ?: return null
+    val out = planEdgeOutward(bestA ?: q, bestB ?: q, footprint)
+    return Vec2(q.x + out.x * outM, q.y + out.y * outM)
 }
 
 /** Index of the drawn line nearest to p within [tolM] metres, or null. */

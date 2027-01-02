@@ -532,10 +532,14 @@ On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. Th
 the screen, with its rounded header on top. Drawing is point to point: tap a start point, then
 each next point, and each line snaps to a 0.25 m grid. **ROTATE** turns the plan by 90
 degrees on each tap.
-The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE**, **PORCH**,
-**STEPS**, **TRUSS**, **CUT**, **METER** and **EDIT**. The tool header is small, with compact buttons.
+The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **FRIDGE**, **COUCH**,
+**TABLE**, **TOILET**, **BATHTUB**, **BED**, **GARAGE**, **PORCH**, **STEPS**, **TRUSS**,
+**CUT**, **METER** and **EDIT**. The tool header is small, with compact buttons.
 WALL takes two points, then starts a new wall from the last point; END finishes the wall run;
-DOOR, WINDOW, COUNTER, GARAGE, PORCH and STEPS take two taps; SINK and METER take one.
+DOOR, WINDOW, COUNTER, GARAGE, PORCH and STEPS take two taps; SINK, FRIDGE, COUCH,
+TABLE, TOILET, BATHTUB, BED and METER take one tap. Furniture marks draw as simple shapes
+with real sizes: fridge 0.8 x 0.75 m, couch 2.0 x 0.9 m, table 1.6 x 0.9 m, toilet
+0.45 x 0.7 m, bathtub 1.7 x 0.8 m and bed 1.5 x 2.0 m.
 **CUT** takes two taps on a drawn wall and removes the part between them, so one wall becomes
 two shorter walls; doors and windows inside the cut part are removed too. PORCH and STEPS
 snap to a drawn wall or the exterior wall line: PORCH adds a deck 2.4 m deep with 3 steps in
@@ -545,7 +549,8 @@ square on the grid and is not crooked. Small gaps and overhangs fix themselves: 
 near a crossing wall snaps to that corner, and two wall ends close together meet at one
 point. **TRUSS** takes two points and draws a roof truss; the 3D view shows it as a wood
 triangle on the wall top, and **EDIT** plus **DEL** removes it.
-METER snaps onto the nearest drawn wall. DOOR and WINDOW snap onto the nearest drawn wall or
+METER snaps to the outside of the building: it sits on the nearest outer wall, a little
+clear of the wall on the outside. DOOR and WINDOW snap onto the nearest drawn wall or
 onto the real exterior wall line of the building, so they stay on the wall plane and can sit on
 the outer perimeter. Each wall, counter and garage shows its length in metres, and the
 **LEN** row with - 0.25 and + 0.25 changes the last one by 0.25 m steps. **FLOOR** uses -
@@ -553,7 +558,7 @@ and + buttons and raises the floor in 0.25 ft steps up to 3.5 ft, like a foundat
 **FRAME** sets WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY**
 sets the wall height. **ROOF** sets the roof pitch in 5 degree steps from FLAT (0) to 60
 degrees; a sloped roof is a gable roof over the drawn walls. **EDIT** picks a drawn wall, door,
-window, counter, garage, sink or meter: drag an end to reshape a line, drag the line to move
+window, counter, garage, sink, furniture or meter: drag an end to reshape a line, drag the line to move
 it, drag a sink or meter to move it (a meter stays on its wall), and **DEL** removes the pick.
 When a wall moves, its doors and windows move with it and stay on the wall line. Sink and
 meter marks can be picked and removed too. **UNDO** and **REDO** step back and forward through
@@ -562,8 +567,8 @@ and - change the view scale; CLEAR removes the lines. **SAVE** writes the plan t
 its own building file, so it loads again at the next start and shows in the 3D viewer over
 that building. Any plan change also saves the plan. The drawn parts show extruded in the 3D view: walls to full
 height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
-garages to 2.4 m, porches as tan decks with their 3 steps, steps alone as 3 steps, and meters
-as amber boxes high on the wall. WOOD walls show studs 16 in on centre with plates and
+garages to 2.4 m, porches as tan decks with their 3 steps, steps alone as 3 steps, furniture
+as simple boxes on the floor, and meters as amber boxes high on the outside wall. WOOD walls show studs 16 in on centre with plates and
 headers over doors and windows; the real exterior walls on the building footprint show the
 same wood stud framing; floor joists show under the floor, 16 in on centre with rim joists
 around the edge. BRICK walls show brick courses with staggered joints; TRAILER walls are thin

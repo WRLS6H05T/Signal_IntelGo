@@ -91,6 +91,8 @@ import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.fixPlanSketch
 import dev.skyward.rf.urban.normalize
 import dev.skyward.rf.urban.planExteriorNear
+import dev.skyward.rf.urban.planExteriorOutside
+import dev.skyward.rf.urban.planFurnitureSizeM
 import dev.skyward.rf.urban.planLineNear
 import dev.skyward.rf.urban.planOutward
 import dev.skyward.rf.urban.planWallNear
@@ -658,14 +660,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                             )
                                             val sn = snapPlanPoint(viewE.toWorld(ch.position), 0.25f)
                                             val pos = if (origMark.kind == "meter") {
-                                                val hit = planWallNear(
-                                                    latestSketch.value.lines, sn, 1.0f,
-                                                ) ?: planExteriorNear(latestFp.value, sn, 1.0f)
-                                                if (hit != null) {
-                                                    closestOnPlanSegment(hit.a, hit.b, sn)
-                                                } else {
-                                                    origMark.at
-                                                }
+                                                planExteriorOutside(
+                                                    latestFp.value, sn, 0.3f, 1.0f,
+                                                ) ?: origMark.at
                                             } else {
                                                 sn
                                             }
@@ -784,24 +781,27 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                             lineIdx != null ->
                                                 "Drag an end to reshape it, or drag the line to move it. DEL removes it."
                                             markIdx != null ->
-                                                "Drag the sink or meter to move it. DEL removes it."
+                                                "Drag the sink, furniture or meter to move it. DEL removes it."
                                             else ->
-                                                "EDIT: tap a wall, door, window, counter, garage, sink or meter to pick it."
+                                                "EDIT: tap a wall, door, window, counter, garage, sink, furniture or meter to pick it."
                                         }
                                     }
-                                    "sink" -> latestOnSketch.value(
-                                        cur.copy(marks = cur.marks + PlanMark(pt, "sink")),
-                                    )
+                                    "sink", "fridge", "couch", "table", "toilet", "bathtub", "bed" ->
+                                        latestOnSketch.value(
+                                            cur.copy(marks = cur.marks + PlanMark(pt, tool)),
+                                        )
                                     "meter" -> {
-                                        val onWall = snapPlanOntoWall(cur.lines, pt, 0.75f)
-                                        if (onWall != null) {
+                                        val outside = planExteriorOutside(
+                                            latestFp.value, pt, 0.3f, 0.9f,
+                                        )
+                                        if (outside != null) {
                                             latestOnSketch.value(
-                                                cur.copy(marks = cur.marks + PlanMark(onWall, "meter")),
+                                                cur.copy(marks = cur.marks + PlanMark(outside, "meter")),
                                             )
                                             latestOnMsg.value("")
                                         } else {
                                             latestOnMsg.value(
-                                                "No wall near that point. Draw a WALL first: the meter snaps onto a wall.",
+                                                "No outside wall near that point. The electric meter snaps to the outer wall of the building.",
                                             )
                                         }
                                     }
@@ -1008,7 +1008,9 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     ) {
                         for ((key, label) in listOf(
                             "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
-                            "counter" to "COUNTER", "sink" to "SINK", "garage" to "GARAGE",
+                            "counter" to "COUNTER", "sink" to "SINK", "fridge" to "FRIDGE",
+                            "couch" to "COUCH", "table" to "TABLE", "toilet" to "TOILET",
+                            "bathtub" to "BATHTUB", "bed" to "BED", "garage" to "GARAGE",
                             "porch" to "PORCH", "steps" to "STEPS", "truss" to "TRUSS",
                             "cut" to "CUT", "meter" to "METER", "edit" to "EDIT",
                         )) {
@@ -1129,9 +1131,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         "Walls snap square to the grid, and small gaps or overhangs close by " +
                             "themselves. WALL starts a new wall from the last point; END stops it. " +
                             "CUT takes two taps on a wall and removes that section. TRUSS draws a roof " +
-                            "truss; pick it with EDIT and tap DEL to remove it. PORCH and STEPS snap to a " +
-                            "wall or the exterior line. SAVE writes the plan to disk and 3D shows it. " +
-                            "UNDO and REDO step through changes."
+                            "truss; pick it with EDIT and tap DEL to remove it. FRIDGE, COUCH, TABLE, " +
+                            "TOILET, BATHTUB and BED place furniture. The electric METER snaps to the " +
+                            "outside of the building. PORCH and STEPS snap to a wall or the exterior " +
+                            "line. SAVE writes the plan to disk and 3D shows it. UNDO and REDO step " +
+                            "through changes."
                     } else {
                         "FIT resets the view. DRAW starts the tools. SAVE keeps the plan and 3D " +
                             "shows it. ROTATE turns the plan 90 degrees. Drag moves the view, pinch zooms."
@@ -2358,6 +2362,7 @@ private class SketchView(
     private val oy = (h - bh * baseScale) / 2f + bounds.maxY * baseScale
     private val cosR = cos(Math.toRadians(rotDeg.toDouble())).toFloat()
     private val sinR = sin(Math.toRadians(rotDeg.toDouble())).toFloat()
+    val pxPerM: Float get() = baseScale * zoom
 
     fun toScreen(p: Vec2): Offset {
         val bx = ox + p.x * baseScale
@@ -2587,6 +2592,58 @@ private fun PlanSketchCanvas(
                     drawContext.canvas.nativeCanvas.drawText(
                         "M", p.x - 3.2f * density, p.y + 2f * density, tagPaint,
                     )
+                }
+                "fridge", "couch", "table", "toilet", "bathtub", "bed" -> {
+                    val (wM, dM) = planFurnitureSizeM(m.kind)
+                    val w = max(6f, wM * view.pxPerM)
+                    val d = max(6f, dM * view.pxPerM)
+                    val col = when (m.kind) {
+                        "fridge" -> Color(0xFFD7E3EE)
+                        "couch" -> Color(0xFFC98A5A)
+                        "table" -> counterCol
+                        "toilet" -> Color(0xFFF0F6FC)
+                        "bathtub" -> Color(0xFF9BEFFF)
+                        else -> Color(0xFF8DB4D9)
+                    }
+                    val tl = Offset(p.x - w / 2f, p.y - d / 2f)
+                    val sz = Size(w, d)
+                    drawRect(Color(0xFF07111B), topLeft = tl, size = sz)
+                    drawRect(col.copy(alpha = 0.40f), topLeft = tl, size = sz)
+                    drawRect(col, topLeft = tl, size = sz, style = Stroke(1.8f))
+                    when (m.kind) {
+                        "couch" -> drawLine(
+                            col, Offset(tl.x + w * 0.15f, tl.y + d * 0.3f),
+                            Offset(tl.x + w * 0.85f, tl.y + d * 0.3f), 1.2f,
+                        )
+                        "bed" -> drawLine(
+                            col, Offset(tl.x + 2f, tl.y + d * 0.25f),
+                            Offset(tl.x + w - 2f, tl.y + d * 0.25f), 1.4f,
+                        )
+                        "fridge" -> drawLine(
+                            col, Offset(tl.x + 2f, tl.y + d * 0.45f),
+                            Offset(tl.x + w - 2f, tl.y + d * 0.45f), 1.2f,
+                        )
+                        "table" -> {
+                            val inset = min(w, d) * 0.18f
+                            drawRect(
+                                col, topLeft = Offset(tl.x + inset, tl.y + inset),
+                                size = Size(w - inset * 2f, d - inset * 2f),
+                                style = Stroke(1.1f),
+                            )
+                        }
+                        "bathtub" -> {
+                            val inset = min(w, d) * 0.16f
+                            drawRect(
+                                col, topLeft = Offset(tl.x + inset, tl.y + inset),
+                                size = Size(w - inset * 2f, d - inset * 2f),
+                                style = Stroke(1.1f),
+                            )
+                        }
+                        "toilet" -> drawCircle(
+                            col, min(w, d) * 0.28f,
+                            Offset(tl.x + w / 2f, tl.y + d * 0.62f),
+                        )
+                    }
                 }
             }
             if (mIdx == selectedMarkIdx) {
