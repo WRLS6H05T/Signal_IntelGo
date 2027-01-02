@@ -70,7 +70,10 @@ import dev.skyward.rf.urban.PlanMark
 import dev.skyward.rf.urban.PLAN_FLOOR_MAX_M
 import dev.skyward.rf.urban.PLAN_FLOOR_STEP_M
 import dev.skyward.rf.urban.PLAN_FOOT_M
+import dev.skyward.rf.urban.PLAN_PORCH_DEPTH_M
 import dev.skyward.rf.urban.PLAN_ROOF_MAX_DEG
+import dev.skyward.rf.urban.PLAN_STEP_COUNT
+import dev.skyward.rf.urban.PLAN_STEP_TREAD_M
 import dev.skyward.rf.urban.PlanSketch
 import dev.skyward.rf.urban.Rect2
 import dev.skyward.rf.urban.RfGrid
@@ -82,10 +85,12 @@ import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.closestOnPlanSegment
 import dev.skyward.rf.urban.cross
+import dev.skyward.rf.urban.cutPlanWallSection
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
 import dev.skyward.rf.urban.planExteriorNear
 import dev.skyward.rf.urban.planLineNear
+import dev.skyward.rf.urban.planOutward
 import dev.skyward.rf.urban.planWallNear
 import dev.skyward.rf.urban.projectOntoPlanWall
 import dev.skyward.rf.urban.rebuildWallWithOpenings
@@ -784,7 +789,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                             )
                                         }
                                     }
-                                    "door", "window" -> {
+                                    "door", "window", "porch", "steps" -> {
                                         val anchor = latestAnchor.value
                                         val wall = latestAnchorWall.value
                                         if (anchor == null) {
@@ -809,7 +814,11 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                                 latestOnMsg.value("")
                                             } else {
                                                 latestOnMsg.value(
-                                                    "DOOR and WINDOW snap to a drawn wall or the exterior wall line. Tap two points on it.",
+                                                    if (tool == "door" || tool == "window") {
+                                                        "DOOR and WINDOW snap to a drawn wall or the exterior wall line. Tap two points on it."
+                                                    } else {
+                                                        "${tool.uppercase()} snaps to a drawn wall or the exterior wall line. Tap two points on it."
+                                                    },
                                                 )
                                             }
                                         } else if (wall != null) {
@@ -821,6 +830,40 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                                                 latestOnAnchor.value(null)
                                                 latestOnWall.value(null)
                                                 latestOnMsg.value("")
+                                            }
+                                        }
+                                    }
+                                    "cut" -> {
+                                        val anchor = latestAnchor.value
+                                        val wall = latestAnchorWall.value
+                                        if (anchor == null) {
+                                            val hit = planWallNear(cur.lines, pt, 0.75f)
+                                            if (hit != null) {
+                                                latestOnAnchor.value(
+                                                    closestOnPlanSegment(hit.a, hit.b, pt),
+                                                )
+                                                latestOnWall.value(hit)
+                                                latestOnMsg.value(
+                                                    "CUT: tap the other end of the section to remove.",
+                                                )
+                                            } else {
+                                                latestOnMsg.value(
+                                                    "CUT: tap a drawn wall first, then tap the other end of the section to remove.",
+                                                )
+                                            }
+                                        } else if (wall != null) {
+                                            val idx = cur.lines.indexOf(wall)
+                                            val end = projectOntoPlanWall(wall, raw)
+                                            if (anchor.distanceTo(end) > 0.1f) {
+                                                val nextLines = cutPlanWallSection(
+                                                    cur.lines, idx, anchor, end,
+                                                )
+                                                latestOnSketch.value(cur.copy(lines = nextLines))
+                                                latestOnAnchor.value(null)
+                                                latestOnWall.value(null)
+                                                latestOnMsg.value(
+                                                    "Wall section removed. UNDO restores it.",
+                                                )
                                             }
                                         }
                                     }
@@ -938,6 +981,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         for ((key, label) in listOf(
                             "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
                             "counter" to "COUNTER", "sink" to "SINK", "garage" to "GARAGE",
+                            "porch" to "PORCH", "steps" to "STEPS", "cut" to "CUT",
                             "meter" to "METER", "edit" to "EDIT",
                         )) {
                             PlanChip(label, planTool == key, enabled = true) {
@@ -1054,9 +1098,10 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             Text(
                 planMsg.ifBlank {
                     if (drawPlan) {
-                        "WALL starts a new wall from the last point; END stops it. EDIT picks a line, " +
-                            "sink or meter to drag it; doors and windows move with their wall. DEL removes " +
-                            "the pick. UNDO and REDO step through changes. Drag pans, pinch zooms."
+                        "WALL starts a new wall from the last point; END stops it. CUT takes two taps " +
+                            "on a wall and removes that section. PORCH and STEPS snap to a wall or the " +
+                            "exterior line. EDIT drags a wall, line, sink or meter; DEL removes the pick. " +
+                            "UNDO and REDO step through changes."
                     } else {
                         "FIT resets the view. DRAW starts the tools. ROTATE turns the plan 90 " +
                             "degrees. Drag moves the view, pinch zooms."
@@ -2409,6 +2454,65 @@ private fun PlanSketchCanvas(
                     drawRect(garageCol, topLeft = Offset(a.x - 3f, a.y - 3f), size = Size(6f, 6f))
                     drawRect(garageCol, topLeft = Offset(b.x - 3f, b.y - 3f), size = Size(6f, 6f))
                     lengthLabel(ln, a, b)
+                }
+                "porch" -> {
+                    val d = ln.b - ln.a
+                    val len = d.length()
+                    if (len > 0.01f) {
+                        val mid = Vec2((ln.a.x + ln.b.x) * 0.5f, (ln.a.y + ln.b.y) * 0.5f)
+                        val out = planOutward(mid, footprint)
+                        val p3 = Vec2(
+                            ln.b.x + out.x * PLAN_PORCH_DEPTH_M,
+                            ln.b.y + out.y * PLAN_PORCH_DEPTH_M,
+                        )
+                        val p4 = Vec2(
+                            ln.a.x + out.x * PLAN_PORCH_DEPTH_M,
+                            ln.a.y + out.y * PLAN_PORCH_DEPTH_M,
+                        )
+                        val s3 = view.toScreen(p3)
+                        val s4 = view.toScreen(p4)
+                        val path = Path()
+                        path.moveTo(a.x, a.y)
+                        path.lineTo(b.x, b.y)
+                        path.lineTo(s3.x, s3.y)
+                        path.lineTo(s4.x, s4.y)
+                        path.close()
+                        drawPath(path, counterCol.copy(alpha = 0.16f))
+                        drawPath(path, counterCol.copy(alpha = 0.85f), style = Stroke(1.8f))
+                        for (i in 1..PLAN_STEP_COUNT) {
+                            val off = PLAN_PORCH_DEPTH_M + i * PLAN_STEP_TREAD_M
+                            drawLine(
+                                counterCol.copy(alpha = 0.75f),
+                                view.toScreen(Vec2(ln.a.x + out.x * off, ln.a.y + out.y * off)),
+                                view.toScreen(Vec2(ln.b.x + out.x * off, ln.b.y + out.y * off)),
+                                1.4f,
+                            )
+                        }
+                        drawCircle(wallCol, 2.8f, a)
+                        drawCircle(wallCol, 2.8f, b)
+                        lengthLabel(ln, a, b)
+                    }
+                }
+                "steps" -> {
+                    val d = ln.b - ln.a
+                    val len = d.length()
+                    if (len > 0.01f) {
+                        val mid = Vec2((ln.a.x + ln.b.x) * 0.5f, (ln.a.y + ln.b.y) * 0.5f)
+                        val out = planOutward(mid, footprint)
+                        drawLine(garageCol, a, b, strokeWidth = 3f)
+                        for (i in 1..PLAN_STEP_COUNT) {
+                            val off = i * PLAN_STEP_TREAD_M
+                            drawLine(
+                                garageCol,
+                                view.toScreen(Vec2(ln.a.x + out.x * off, ln.a.y + out.y * off)),
+                                view.toScreen(Vec2(ln.b.x + out.x * off, ln.b.y + out.y * off)),
+                                1.6f,
+                            )
+                        }
+                        drawCircle(garageCol, 2.8f, a)
+                        drawCircle(garageCol, 2.8f, b)
+                        lengthLabel(ln, a, b)
+                    }
                 }
                 else -> {
                     drawLine(wallCol, a, b, strokeWidth = wallW)

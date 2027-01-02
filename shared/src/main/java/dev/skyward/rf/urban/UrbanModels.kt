@@ -91,7 +91,7 @@ data class Street(
     val kind: String,
 )
 
-/** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter" or "garage". */
+/** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter", "garage", "porch" or "steps". */
 data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
 
 /** One user-placed plan symbol: a "sink" or an electric "meter". */
@@ -122,6 +122,21 @@ const val PLAN_FLOOR_STEP_M = 0.25f * PLAN_FOOT_M
 
 /** Stud spacing for wood framing: 16 in on centre. */
 const val PLAN_STUD_SPACING_M = 0.4064f
+
+/** Floor joist spacing: 16 in on centre. */
+const val PLAN_JOIST_SPACING_M = 0.4064f
+
+/** Floor joist depth: a 2x10 is 0.24 m deep. */
+const val PLAN_JOIST_DEPTH_M = 0.24f
+
+/** Porch deck depth from the wall, in metres: 8 ft. */
+const val PLAN_PORCH_DEPTH_M = 2.4f
+
+/** Number of steps on a porch or a stairs line. */
+const val PLAN_STEP_COUNT = 3
+
+/** Step tread depth: 0.3 m, about 1 ft. */
+const val PLAN_STEP_TREAD_M = 0.3f
 
 /** Highest roof pitch in degrees. */
 const val PLAN_ROOF_MAX_DEG = 60f
@@ -183,6 +198,76 @@ fun snapPlanOntoWall(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.75f): Vec2?
 /** Projects p onto the given wall segment. */
 fun projectOntoPlanWall(wall: PlanLine, p: Vec2): Vec2 =
     closestOnPlanSegment(wall.a, wall.b, p)
+
+/**
+ * Removes the part of wall [wallIdx] between points a and b. The wall is split into the parts
+ * that remain, and doors or windows inside the removed part are dropped. Returns [lines] as is
+ * when nothing can be cut.
+ */
+fun cutPlanWallSection(
+    lines: List<PlanLine>,
+    wallIdx: Int,
+    a: Vec2,
+    b: Vec2,
+): List<PlanLine> {
+    val wall = lines.getOrNull(wallIdx) ?: return lines
+    if (wall.kind != "wall" && wall.kind != "garage") return lines
+    val d = wall.b - wall.a
+    val len = d.length()
+    if (len < 1e-4f) return lines
+    val ux = d.x / len
+    val uy = d.y / len
+    fun frac(p: Vec2): Float =
+        (((p.x - wall.a.x) * ux + (p.y - wall.a.y) * uy) / len).coerceIn(0f, 1f)
+    var t0 = frac(a)
+    var t1 = frac(b)
+    if (t0 > t1) {
+        val t = t0
+        t0 = t1
+        t1 = t
+    }
+    if (t1 - t0 < 0.01f) return lines
+    val p0 = Vec2(wall.a.x + d.x * t0, wall.a.y + d.y * t0)
+    val p1 = Vec2(wall.a.x + d.x * t1, wall.a.y + d.y * t1)
+    val kept = ArrayList<PlanLine>()
+    for ((i, ln) in lines.withIndex()) {
+        if (i == wallIdx) continue
+        if (ln.kind == "door" || ln.kind == "window") {
+            val mx = (ln.a.x + ln.b.x) * 0.5f
+            val my = (ln.a.y + ln.b.y) * 0.5f
+            val rx = mx - wall.a.x
+            val ry = my - wall.a.y
+            val off = kotlin.math.abs(rx * -uy + ry * ux)
+            val tm = ((rx * ux + ry * uy) / len).coerceIn(0f, 1f)
+            if (off <= 0.15f && tm > t0 && tm < t1) continue
+        }
+        kept.add(ln)
+    }
+    if (t0 > 0.001f) kept.add(PlanLine(wall.a, p0, wall.kind))
+    if (t1 < 0.999f) kept.add(PlanLine(p1, wall.b, wall.kind))
+    return kept
+}
+
+/**
+ * Unit vector pointing away from the middle of [footprint] at point [p]. Porches and steps use
+ * it to sit on the outside of the building.
+ */
+fun planOutward(p: Vec2, footprint: List<Vec2>): Vec2 {
+    if (footprint.size < 3) return Vec2(1f, 0f)
+    var cx = 0f
+    var cy = 0f
+    for (q in footprint) {
+        cx += q.x
+        cy += q.y
+    }
+    cx /= footprint.size
+    cy /= footprint.size
+    val dx = p.x - cx
+    val dy = p.y - cy
+    val len = kotlin.math.sqrt(dx * dx + dy * dy)
+    if (len < 1e-4f) return Vec2(1f, 0f)
+    return Vec2(dx / len, dy / len)
+}
 
 /**
  * Returns [lines] with line [wallIdx] replaced by [newWall]. Any door or window that sits on

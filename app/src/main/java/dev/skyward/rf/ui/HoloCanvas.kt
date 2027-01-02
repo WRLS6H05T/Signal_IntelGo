@@ -11,11 +11,17 @@ import androidx.compose.ui.graphics.nativeCanvas
 import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
+import dev.skyward.rf.urban.PLAN_JOIST_DEPTH_M
+import dev.skyward.rf.urban.PLAN_JOIST_SPACING_M
+import dev.skyward.rf.urban.PLAN_PORCH_DEPTH_M
+import dev.skyward.rf.urban.PLAN_STEP_COUNT
+import dev.skyward.rf.urban.PLAN_STEP_TREAD_M
 import dev.skyward.rf.urban.PLAN_STORY_HEIGHT_M
 import dev.skyward.rf.urban.PLAN_STUD_SPACING_M
 import dev.skyward.rf.urban.PLAN_WALL_BRICK
 import dev.skyward.rf.urban.PLAN_WALL_TRAILER
 import dev.skyward.rf.urban.PLAN_WALL_WOOD
+import dev.skyward.rf.urban.planOutward
 import dev.skyward.rf.urban.planWallThicknessM
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
@@ -492,6 +498,41 @@ internal fun HoloCanvas3D(
                         z += course
                     }
                 }
+                // Horizontal deck or step slab from offsets s0..s1 out from a wall line.
+                fun deck(
+                    a: Vec2, ux: Float, uy: Float, ox: Float, oy: Float,
+                    w: Float, s0: Float, s1: Float, z0: Float, z1: Float,
+                    fill: Color, edge: Color, width: Float,
+                ) {
+                    fun q(s: Float, t: Float, z: Float): Vec3 = Vec3(
+                        a.x + ux * s + ox * t, a.y + uy * s + oy * t, z,
+                    )
+                    face(listOf(q(0f, s0, z0), q(w, s0, z0), q(w, s0, z1), q(0f, s0, z1)), fill, edge, width)
+                    face(listOf(q(0f, s1, z0), q(w, s1, z0), q(w, s1, z1), q(0f, s1, z1)), fill, edge, width)
+                    face(listOf(q(0f, s0, z0), q(0f, s1, z0), q(0f, s1, z1), q(0f, s0, z1)), fill, edge, width)
+                    face(listOf(q(w, s0, z0), q(w, s1, z0), q(w, s1, z1), q(w, s0, z1)), fill, edge, width)
+                    if (cam.z > z1) {
+                        face(listOf(q(0f, s0, z1), q(w, s0, z1), q(w, s1, z1), q(0f, s1, z1)), fill, edge, width)
+                    }
+                }
+                // Steps climb from the ground to the floor height.
+                fun stepsAt(
+                    a: Vec2, ux: Float, uy: Float, ox: Float, oy: Float,
+                    w: Float, baseS: Float,
+                ) {
+                    val total = ground - selBaseZ
+                    if (total < 0.06f) return
+                    val rise = total / PLAN_STEP_COUNT
+                    val stepFill = tan.copy(alpha = 0.28f)
+                    for (i in 0 until PLAN_STEP_COUNT) {
+                        val stepZ = selBaseZ + rise * (i + 1)
+                        val s0 = baseS + (PLAN_STEP_COUNT - 1 - i) * PLAN_STEP_TREAD_M
+                        deck(
+                            a, ux, uy, ox, oy, w, s0, s0 + PLAN_STEP_TREAD_M,
+                            selBaseZ, stepZ, stepFill, tan, 1.2f,
+                        )
+                    }
+                }
                 for (ln in sk.lines) {
                     val a = ln.a
                     val b = ln.b
@@ -511,6 +552,33 @@ internal fun HoloCanvas3D(
                                 cyan.copy(alpha = 0.30f), cyan, 1.8f,
                             )
                         }
+                        "porch" -> {
+                            val d = b - a
+                            val len = d.length()
+                            if (len > 0.05f) {
+                                val ux = d.x / len
+                                val uy = d.y / len
+                                val mid = Vec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
+                                val out = planOutward(mid, fp)
+                                deck(
+                                    a, ux, uy, out.x, out.y, len,
+                                    0f, PLAN_PORCH_DEPTH_M, selBaseZ, ground,
+                                    tan.copy(alpha = 0.28f), tan, 1.5f,
+                                )
+                                stepsAt(a, ux, uy, out.x, out.y, len, PLAN_PORCH_DEPTH_M)
+                            }
+                        }
+                        "steps" -> {
+                            val d = b - a
+                            val len = d.length()
+                            if (len > 0.05f) {
+                                val ux = d.x / len
+                                val uy = d.y / len
+                                val mid = Vec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
+                                val out = planOutward(mid, fp)
+                                stepsAt(a, ux, uy, out.x, out.y, len, 0f)
+                            }
+                        }
                         "counter" -> {
                             wallBox(a, b, 0.30f, ground, ground + 0.9f, tan.copy(alpha = 0.30f), tan, 1.5f)
                         }
@@ -529,6 +597,56 @@ internal fun HoloCanvas3D(
                             )
                             if (isWood) woodFrame(a, b, halfW)
                             if (isBrick) brickTexture(a, b, halfW)
+                        }
+                    }
+                }
+                // Real exterior walls: wood stud framing follows the building footprint edges.
+                if (isWood && fp.size >= 3) {
+                    for (i in fp.indices) {
+                        woodFrame(fp[i], fp[(i + 1) % fp.size], halfW)
+                    }
+                }
+                // Floor joists under the floor, 16 in on centre, with rim joists on all sides.
+                if (isWood) {
+                    val jSrc = ArrayList<Vec2>()
+                    for (ln in sk.lines) if (ln.kind == "wall") {
+                        jSrc.add(ln.a)
+                        jSrc.add(ln.b)
+                    }
+                    if (jSrc.isEmpty()) jSrc.addAll(fp)
+                    if (jSrc.size >= 2) {
+                        var jMinX = Float.MAX_VALUE
+                        var jMinY = Float.MAX_VALUE
+                        var jMaxX = -Float.MAX_VALUE
+                        var jMaxY = -Float.MAX_VALUE
+                        for (q in jSrc) {
+                            jMinX = min(jMinX, q.x)
+                            jMaxX = max(jMaxX, q.x)
+                            jMinY = min(jMinY, q.y)
+                            jMaxY = max(jMaxY, q.y)
+                        }
+                        if (jMaxX - jMinX > 0.5f && jMaxY - jMinY > 0.5f) {
+                            val jTop = ground
+                            val jBot = ground - PLAN_JOIST_DEPTH_M
+                            val jFill = wood.copy(alpha = 0.20f)
+                            val jEdge = wood.copy(alpha = 0.85f)
+                            wallBox(Vec2(jMinX, jMinY), Vec2(jMaxX, jMinY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
+                            wallBox(Vec2(jMaxX, jMinY), Vec2(jMaxX, jMaxY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
+                            wallBox(Vec2(jMaxX, jMaxY), Vec2(jMinX, jMaxY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
+                            wallBox(Vec2(jMinX, jMaxY), Vec2(jMinX, jMinY), 0.024f, jBot, jTop, jFill, jEdge, 1.0f)
+                            if (jMaxX - jMinX >= jMaxY - jMinY) {
+                                var x = jMinX + PLAN_JOIST_SPACING_M
+                                while (x < jMaxX - 0.03f) {
+                                    wallBox(Vec2(x, jMinY), Vec2(x, jMaxY), 0.024f, jBot, jTop, jFill, jEdge, 0.9f)
+                                    x += PLAN_JOIST_SPACING_M
+                                }
+                            } else {
+                                var y = jMinY + PLAN_JOIST_SPACING_M
+                                while (y < jMaxY - 0.03f) {
+                                    wallBox(Vec2(jMinX, y), Vec2(jMaxX, y), 0.024f, jBot, jTop, jFill, jEdge, 0.9f)
+                                    y += PLAN_JOIST_SPACING_M
+                                }
+                            }
                         }
                     }
                 }

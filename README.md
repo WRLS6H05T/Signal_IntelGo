@@ -532,10 +532,14 @@ On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. Th
 the screen, with its rounded header on top. Drawing is point to point: tap a start point, then
 each next point, and each line snaps to a 0.25 m grid. **ROTATE** turns the plan by 90
 degrees on each tap.
-The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE**, **METER**
-and **EDIT**. The tool header is small, with compact buttons.
+The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE**, **PORCH**,
+**STEPS**, **CUT**, **METER** and **EDIT**. The tool header is small, with compact buttons.
 WALL takes two points, then starts a new wall from the last point; END finishes the wall run;
-DOOR, WINDOW, COUNTER and GARAGE take two taps; SINK and METER take one. **PARALLEL** keeps
+DOOR, WINDOW, COUNTER, GARAGE, PORCH and STEPS take two taps; SINK and METER take one.
+**CUT** takes two taps on a drawn wall and removes the part between them, so one wall becomes
+two shorter walls; doors and windows inside the cut part are removed too. PORCH and STEPS
+snap to a drawn wall or the exterior wall line: PORCH adds a deck 2.4 m deep with 3 steps in
+front, and STEPS adds just 3 steps that climb to the FLOOR height. **PARALLEL** keeps
 each new wall, counter and garage parallel to the nearest outer wall of the selected building.
 METER snaps onto the nearest drawn wall. DOOR and WINDOW snap onto the nearest drawn wall or
 onto the real exterior wall line of the building, so they stay on the wall plane and can sit on
@@ -552,10 +556,12 @@ meter marks can be picked and removed too. **UNDO** and **REDO** step back and f
 every change, per building. One finger drags to pan, two fingers pinch to scale; FIT, +
 and - change the view scale; CLEAR removes the lines. The drawn parts show extruded in the 3D view: walls to full
 height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
-garages to 2.4 m, and meters as amber boxes high on the wall. WOOD walls show studs 16 in on
-centre with plates and headers over doors and windows; BRICK walls show brick courses with
-staggered joints; TRAILER walls are thin metal. The sketch stays on the phone while the
-scanner is open.
+garages to 2.4 m, porches as tan decks with their 3 steps, steps alone as 3 steps, and meters
+as amber boxes high on the wall. WOOD walls show studs 16 in on centre with plates and
+headers over doors and windows; the real exterior walls on the building footprint show the
+same wood stud framing; floor joists show under the floor, 16 in on centre with rim joists
+around the edge. BRICK walls show brick courses with staggered joints; TRAILER walls are thin
+metal. The sketch stays on the phone while the scanner is open.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside
