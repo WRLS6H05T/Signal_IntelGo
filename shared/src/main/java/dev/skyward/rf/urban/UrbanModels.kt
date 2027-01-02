@@ -111,6 +111,21 @@ fun planWallThicknessM(type: String): Float = when (type) {
 /** Height of one storey of a drawn plan, in metres. */
 const val PLAN_STORY_HEIGHT_M = 2.8f
 
+/** One foot in metres. The plan shows floor height and stud spacing in feet and inches. */
+const val PLAN_FOOT_M = 0.3048f
+
+/** Highest floor elevation: 3.5 ft. */
+const val PLAN_FLOOR_MAX_M = 3.5f * PLAN_FOOT_M
+
+/** One floor step: 0.25 ft. */
+const val PLAN_FLOOR_STEP_M = 0.25f * PLAN_FOOT_M
+
+/** Stud spacing for wood framing: 16 in on centre. */
+const val PLAN_STUD_SPACING_M = 0.4064f
+
+/** Highest roof pitch in degrees. */
+const val PLAN_ROOF_MAX_DEG = 60f
+
 /** A hand-drawn floor plan in building local metres. Nothing here is generated. */
 data class PlanSketch(
     val lines: List<PlanLine> = emptyList(),
@@ -121,6 +136,8 @@ data class PlanSketch(
     val wallType: String = PLAN_WALL_WOOD,
     /** Number of storeys, 1 or 2. */
     val stories: Int = 1,
+    /** Roof pitch in degrees. 0 is a flat roof, above 0 is a sloped gable roof. */
+    val roofPitchDeg: Float = 0f,
 ) {
     val isEmpty: Boolean get() = lines.isEmpty() && marks.isEmpty()
     val wallTopZ: Float get() = floorZ + stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
@@ -166,6 +183,42 @@ fun snapPlanOntoWall(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.75f): Vec2?
 /** Projects p onto the given wall segment. */
 fun projectOntoPlanWall(wall: PlanLine, p: Vec2): Vec2 =
     closestOnPlanSegment(wall.a, wall.b, p)
+
+/**
+ * The exterior edge of the building footprint that contains p within [tolM] metres, as a wall
+ * line, or null. Doors and windows can sit on the real exterior wall of the building.
+ */
+fun planExteriorNear(footprint: List<Vec2>, p: Vec2, tolM: Float = 0.75f): PlanLine? {
+    if (footprint.size < 2) return null
+    var best: PlanLine? = null
+    var bestD = tolM
+    for (i in footprint.indices) {
+        val a = footprint[i]
+        val b = footprint[(i + 1) % footprint.size]
+        val q = closestOnPlanSegment(a, b, p)
+        val d = q.distanceTo(p)
+        if (d <= bestD) {
+            bestD = d
+            best = PlanLine(a, b, "wall")
+        }
+    }
+    return best
+}
+
+/** Index of the drawn line nearest to p within [tolM] metres, or null. */
+fun planLineNear(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.4f): Int? {
+    var best: Int? = null
+    var bestD = tolM
+    for ((i, ln) in lines.withIndex()) {
+        val q = closestOnPlanSegment(ln.a, ln.b, p)
+        val d = q.distanceTo(p)
+        if (d <= bestD) {
+            bestD = d
+            best = i
+        }
+    }
+    return best
+}
 
 /**
  * Snaps b so the line a-b runs parallel to the nearest edge of the building footprint, which

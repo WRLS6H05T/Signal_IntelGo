@@ -12,16 +12,22 @@ import dev.skyward.rf.ui.theme.Sky
 import dev.skyward.rf.urban.FloorPlanBuilder
 import dev.skyward.rf.urban.IndoorMap
 import dev.skyward.rf.urban.PLAN_STORY_HEIGHT_M
+import dev.skyward.rf.urban.PLAN_STUD_SPACING_M
+import dev.skyward.rf.urban.PLAN_WALL_BRICK
+import dev.skyward.rf.urban.PLAN_WALL_TRAILER
+import dev.skyward.rf.urban.PLAN_WALL_WOOD
 import dev.skyward.rf.urban.planWallThicknessM
 import dev.skyward.rf.urban.Vec2
 import dev.skyward.rf.urban.Vec3
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.dot
 import dev.skyward.rf.urban.normalize
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
  * 3D viewer. Draws only real data: the building shell from the mapped footprint, height and
@@ -48,9 +54,6 @@ internal fun HoloCanvas3D(
         val indoor = selected?.indoor
         val mesh = selected?.mesh
         val blue = Color(0xFF38B6FF)
-        val blueFaint = Color(0xFF0D3A5C)
-        val yellow = Color(0xFFFFE14D)
-        val brightBlue = Color(0xFF9BEFFF)
 
         val footprintBounds = mesh?.footprint?.takeIf { it.size >= 3 }
             ?.let { FloorPlanBuilder.boundsOf(it) }
@@ -323,9 +326,24 @@ internal fun HoloCanvas3D(
                 val cyan = Color(0xFF9BEFFF)
                 val tan = Color(0xFFE8B86D)
                 val grey = Color(0xFFB8C4D4)
+                val wood = Color(0xFFE2B37C)
+                val brickCol = Color(0xFFC4674F)
                 val ground = selBaseZ + sk.floorZ
                 val halfW = planWallThicknessM(sk.wallType) * 0.5f
                 val wallTop = ground + sk.stories.coerceAtLeast(1) * PLAN_STORY_HEIGHT_M
+                val isWood = sk.wallType == PLAN_WALL_WOOD
+                val isBrick = sk.wallType == PLAN_WALL_BRICK
+                val isTrailer = sk.wallType == PLAN_WALL_TRAILER
+                val wallFill = when {
+                    isBrick -> brickCol.copy(alpha = 0.24f)
+                    isTrailer -> grey.copy(alpha = 0.12f)
+                    else -> holo.copy(alpha = 0.13f)
+                }
+                val wallEdge = when {
+                    isBrick -> Color(0xFFE08A72).copy(alpha = 0.95f)
+                    isTrailer -> grey.copy(alpha = 0.85f)
+                    else -> holo.copy(alpha = 0.9f)
+                }
                 // A solid part with real thickness: two long faces, two ends and a top.
                 fun wallBox(
                     a: Vec2, b: Vec2, half: Float, z0: Float, z1: Float,
@@ -356,6 +374,122 @@ internal fun HoloCanvas3D(
                             a, b, halfW, selBaseZ, ground,
                             grey.copy(alpha = 0.16f), grey.copy(alpha = 0.7f), 1.2f,
                         )
+                    }
+                }
+                // Door and window openings on the line a-b: start, end and top height.
+                fun openingsOn(a: Vec2, b: Vec2): List<Triple<Float, Float, Float>> {
+                    val d = b - a
+                    val len = d.length()
+                    if (len < 0.05f) return emptyList()
+                    val ux = d.x / len
+                    val uy = d.y / len
+                    val out = ArrayList<Triple<Float, Float, Float>>()
+                    for (op in sk.lines) {
+                        val top = when (op.kind) {
+                            "door" -> min(wallTop, ground + 2.1f)
+                            "window" -> min(wallTop, ground + 0.9f + 1.2f)
+                            else -> continue
+                        }
+                        val pa = op.a - a
+                        val pb = op.b - a
+                        if (abs(pa.x * -uy + pa.y * ux) > 0.12f) continue
+                        if (abs(pb.x * -uy + pb.y * ux) > 0.12f) continue
+                        val s0 = pa.x * ux + pa.y * uy
+                        val s1 = pb.x * ux + pb.y * uy
+                        if (max(s0, s1) < 0.01f || min(s0, s1) > len - 0.01f) continue
+                        out.add(Triple(max(0f, min(s0, s1)), min(len, max(s0, s1)), top))
+                    }
+                    return out
+                }
+                // Wood framing: studs 16 in on centre, plates, and headers over openings.
+                fun woodFrame(a: Vec2, b: Vec2, half: Float) {
+                    val d = b - a
+                    val len = d.length()
+                    if (len < 0.05f) return
+                    val ux = d.x / len
+                    val uy = d.y / len
+                    val nx = -uy
+                    val ny = ux
+                    fun fpnt(s: Float, side: Float, z: Float): Vec3 = Vec3(
+                        a.x + ux * s + nx * half * side,
+                        a.y + uy * s + ny * half * side,
+                        z,
+                    )
+                    fun vstud(s: Float, z0: Float, z1: Float, col: Color, w: Float) {
+                        for (side in listOf(-1f, 1f)) {
+                            line(fpnt(s, side, z0), fpnt(s, side, z1), col, w)
+                        }
+                    }
+                    fun hline(s0: Float, s1: Float, z: Float, col: Color, w: Float) {
+                        for (side in listOf(-1f, 1f)) {
+                            line(fpnt(s0, side, z), fpnt(s1, side, z), col, w)
+                        }
+                    }
+                    val studCol = wood.copy(alpha = 0.7f)
+                    val headCol = wood.copy(alpha = 0.95f)
+                    val openings = openingsOn(a, b)
+                    // Bottom plate and double top plate.
+                    hline(0f, len, ground + 0.05f, studCol, 0.9f)
+                    hline(0f, len, wallTop - 0.09f, headCol, 0.9f)
+                    hline(0f, len, wallTop - 0.18f, headCol, 0.9f)
+                    var s = 0f
+                    while (s <= len + 1e-3f) {
+                        val ss = min(s, len)
+                        val hole = openings.firstOrNull { ss > it.first + 0.04f && ss < it.second - 0.04f }
+                        if (hole != null) {
+                            val head = min(wallTop, hole.third + 0.25f)
+                            if (head < wallTop - 0.02f) vstud(ss, head, wallTop, studCol, 0.8f)
+                        } else {
+                            vstud(ss, ground, wallTop, studCol, 0.8f)
+                        }
+                        s += PLAN_STUD_SPACING_M
+                    }
+                    for (op in openings) {
+                        val hz0 = min(wallTop, op.third)
+                        val hz1 = min(wallTop, op.third + 0.25f)
+                        val hs0 = max(0f, op.first - 0.15f)
+                        val hs1 = min(len, op.second + 0.15f)
+                        hline(hs0, hs1, hz0, headCol, 1.0f)
+                        hline(hs0, hs1, hz1, headCol, 1.0f)
+                        vstud(hs0, ground, wallTop, headCol, 0.9f)
+                        vstud(hs1, ground, wallTop, headCol, 0.9f)
+                        vstud(op.first, ground, wallTop, headCol, 0.9f)
+                        vstud(op.second, ground, wallTop, headCol, 0.9f)
+                    }
+                }
+                // Brick look: mortar courses with staggered joints on both faces.
+                fun brickTexture(a: Vec2, b: Vec2, half: Float) {
+                    val d = b - a
+                    val len = d.length()
+                    if (len < 0.05f) return
+                    val ux = d.x / len
+                    val uy = d.y / len
+                    val nx = -uy
+                    val ny = ux
+                    val course = 0.2f
+                    val brickLen = 0.4f
+                    val mortar = Color(0xFFF0D4C8).copy(alpha = 0.55f)
+                    fun bp(s: Float, side: Float, z: Float): Vec3 = Vec3(
+                        a.x + ux * s + nx * half * side,
+                        a.y + uy * s + ny * half * side,
+                        z,
+                    )
+                    var row = 0
+                    var z = ground + course
+                    while (z < wallTop - 0.01f) {
+                        for (side in listOf(-1f, 1f)) {
+                            line(bp(0f, side, z), bp(len, side, z), mortar, 0.7f)
+                        }
+                        val off = if (row % 2 == 0) brickLen * 0.5f else 0f
+                        var s = off
+                        while (s < len - 0.01f) {
+                            for (side in listOf(-1f, 1f)) {
+                                line(bp(s, side, z - course), bp(s, side, z), mortar, 0.7f)
+                            }
+                            s += brickLen
+                        }
+                        row++
+                        z += course
                     }
                 }
                 for (ln in sk.lines) {
@@ -391,8 +525,10 @@ internal fun HoloCanvas3D(
                             foundation(a, b)
                             wallBox(
                                 a, b, halfW, ground, wallTop,
-                                holo.copy(alpha = 0.13f), holo.copy(alpha = 0.9f), 1.5f,
+                                wallFill, wallEdge, 1.5f,
                             )
+                            if (isWood) woodFrame(a, b, halfW)
+                            if (isBrick) brickTexture(a, b, halfW)
                         }
                     }
                 }
@@ -421,6 +557,88 @@ internal fun HoloCanvas3D(
                     vline(Vec2(p.x + d, p.y - d), bot, top, col, 1.1f)
                     vline(Vec2(p.x + d, p.y + d), bot, top, col, 1.1f)
                     vline(Vec2(p.x - d, p.y + d), bot, top, col, 1.1f)
+                }
+                // Roof over the drawn walls: flat at 0 degrees, sloped gable with pitch.
+                val roofSrc = ArrayList<Vec2>()
+                for (ln in sk.lines) if (ln.kind == "wall") {
+                    roofSrc.add(ln.a)
+                    roofSrc.add(ln.b)
+                }
+                if (roofSrc.isEmpty()) roofSrc.addAll(fp)
+                if (roofSrc.size >= 3) {
+                    var rMinX = Float.MAX_VALUE
+                    var rMinY = Float.MAX_VALUE
+                    var rMaxX = -Float.MAX_VALUE
+                    var rMaxY = -Float.MAX_VALUE
+                    for (q in roofSrc) {
+                        rMinX = min(rMinX, q.x)
+                        rMaxX = max(rMaxX, q.x)
+                        rMinY = min(rMinY, q.y)
+                        rMaxY = max(rMaxY, q.y)
+                    }
+                    if (rMaxX - rMinX > 1f && rMaxY - rMinY > 1f) {
+                        val roofEdge = Color(0xFFAFC4D8)
+                        val roofFill = Color(0xFF3E5B75).copy(alpha = 0.26f)
+                        val pitchRad = Math.toRadians(sk.roofPitchDeg.toDouble())
+                        val pitchT = tan(pitchRad).toFloat()
+                        val c1 = Vec2(rMinX, rMinY)
+                        val c2 = Vec2(rMaxX, rMinY)
+                        val c3 = Vec2(rMaxX, rMaxY)
+                        val c4 = Vec2(rMinX, rMaxY)
+                        if (sk.roofPitchDeg > 0.5f && pitchT > 0.01f) {
+                            if (rMaxX - rMinX >= rMaxY - rMinY) {
+                                val my = (rMinY + rMaxY) / 2f
+                                val rise = (rMaxY - rMinY) / 2f * pitchT
+                                val r1 = Vec3(rMinX, my, wallTop + rise)
+                                val r2 = Vec3(rMaxX, my, wallTop + rise)
+                                face(
+                                    listOf(Vec3(c1.x, c1.y, wallTop), Vec3(c2.x, c2.y, wallTop), r2, r1),
+                                    roofFill, roofEdge, 1.4f,
+                                )
+                                face(
+                                    listOf(Vec3(c4.x, c4.y, wallTop), Vec3(c3.x, c3.y, wallTop), r2, r1),
+                                    roofFill, roofEdge, 1.4f,
+                                )
+                                face(
+                                    listOf(Vec3(c1.x, c1.y, wallTop), Vec3(c4.x, c4.y, wallTop), r1),
+                                    roofFill, roofEdge, 1.2f,
+                                )
+                                face(
+                                    listOf(Vec3(c2.x, c2.y, wallTop), Vec3(c3.x, c3.y, wallTop), r2),
+                                    roofFill, roofEdge, 1.2f,
+                                )
+                            } else {
+                                val mx = (rMinX + rMaxX) / 2f
+                                val rise = (rMaxX - rMinX) / 2f * pitchT
+                                val r1 = Vec3(mx, rMinY, wallTop + rise)
+                                val r2 = Vec3(mx, rMaxY, wallTop + rise)
+                                face(
+                                    listOf(Vec3(c1.x, c1.y, wallTop), Vec3(c4.x, c4.y, wallTop), r2, r1),
+                                    roofFill, roofEdge, 1.4f,
+                                )
+                                face(
+                                    listOf(Vec3(c2.x, c2.y, wallTop), Vec3(c3.x, c3.y, wallTop), r2, r1),
+                                    roofFill, roofEdge, 1.4f,
+                                )
+                                face(
+                                    listOf(Vec3(c1.x, c1.y, wallTop), Vec3(c2.x, c2.y, wallTop), r1),
+                                    roofFill, roofEdge, 1.2f,
+                                )
+                                face(
+                                    listOf(Vec3(c4.x, c4.y, wallTop), Vec3(c3.x, c3.y, wallTop), r2),
+                                    roofFill, roofEdge, 1.2f,
+                                )
+                            }
+                        } else {
+                            face(
+                                listOf(
+                                    Vec3(c1.x, c1.y, wallTop), Vec3(c2.x, c2.y, wallTop),
+                                    Vec3(c3.x, c3.y, wallTop), Vec3(c4.x, c4.y, wallTop),
+                                ),
+                                roofFill.copy(alpha = 0.14f), roofEdge, 1.2f,
+                            )
+                        }
+                    }
                 }
             }
         }

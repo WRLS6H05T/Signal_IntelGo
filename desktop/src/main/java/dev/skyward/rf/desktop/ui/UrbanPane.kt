@@ -184,10 +184,6 @@ internal fun UrbanPane(
                                     yaw = (yaw - dx * 0.35f) % 360f
                                     pitch = (pitch + dy * 0.25f).coerceIn(6f, 78f)
                                 },
-                                onPan = { de, dn ->
-                                    panE += de
-                                    panN += dn
-                                },
                                 onPick = { id ->
                                     selectedId = id
                                     yaw = 205f
@@ -215,7 +211,6 @@ internal fun UrbanPane(
                                     yaw = (yaw - dx * 0.35f) % 360f
                                     pitch = (pitch + dy * 0.25f).coerceIn(6f, 78f)
                                 },
-                                onPan = { _, _ -> },
                                 onPick = { id ->
                                     selectedId = id
                                     yaw = 205f
@@ -229,7 +224,6 @@ internal fun UrbanPane(
                                 indoor = indoorState.map?.takeIf { it.buildingId == selected.id },
                                 sketch = sketches[selected.id] ?: PlanSketch(),
                                 anchor = planAnchor,
-                                tool = planTool,
                                 onTap = { raw ->
                                     val pt = snapPlanPoint(raw, 0.25f)
                                     val cur = sketches[selected.id] ?: PlanSketch()
@@ -447,7 +441,6 @@ private fun Urban3DCanvas(
     panE: Float,
     panN: Float,
     onOrbit: (Float, Float) -> Unit,
-    onPan: (Float, Float) -> Unit,
     onPick: (String) -> Unit,
     modifier: Modifier,
 ) {
@@ -507,7 +500,7 @@ private fun Urban3DCanvas(
                     onOrbit(dragX, dragY)
                 } else {
                     val id = pickDeskBuilding(
-                        buildings, frame, selected, csiMode, solo,
+                        buildings, csiMode, solo,
                         yawState.value, pitchState.value, zoomState.value, panEState.value, panNState.value,
                         size.width.toFloat(), size.height.toFloat(), down.position.x, down.position.y,
                     )
@@ -755,8 +748,6 @@ private fun Urban3DCanvas(
 
 private fun pickDeskBuilding(
     buildings: List<DeskBuilding>,
-    frame: LocalFrame,
-    selected: Building,
     csiMode: Boolean,
     solo: Boolean,
     yawDeg: Float,
@@ -870,7 +861,6 @@ private fun PlanSketchArea(
     indoor: IndoorMap?,
     sketch: PlanSketch,
     anchor: Vec2?,
-    tool: String,
     onTap: (Vec2) -> Unit,
     panX: Float,
     panY: Float,

@@ -532,19 +532,27 @@ On the PLAN page, **DRAW** opens a metre-grid sketch over the real footprint. Th
 the screen, with its rounded header on top. Drawing is point to point: tap a start point, then
 each next point, and each line snaps to a 0.25 m grid. **ROTATE** turns the plan by 90
 degrees on each tap.
-The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE** and **METER**.
-WALL keeps going from the last point; END finishes the wall run; DOOR, WINDOW, COUNTER and
-GARAGE take two taps; SINK and METER take one. **PARALLEL** keeps each new wall, counter and
-garage parallel to the nearest outer wall of the selected building. DOOR, WINDOW and METER
-snap onto the nearest drawn wall, so they stay on the wall plane. Each wall, counter and garage
-shows its length in metres, and the **LENGTH** row with - 0.25 and + 0.25 changes the last one
-by 0.25 m steps. **FLOOR** raises the floor from 0 to 1 m like a foundation, **FRAME** sets
-WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY** sets the wall
-height. One finger drags to pan, two fingers pinch to scale; FIT, + and - change the view
+The tools are **WALL**, **DOOR**, **WINDOW**, **COUNTER**, **SINK**, **GARAGE**, **METER**
+and **EDIT**. The tool header is small, with compact buttons.
+WALL takes two points, then starts a new wall from the last point; END finishes the wall run;
+DOOR, WINDOW, COUNTER and GARAGE take two taps; SINK and METER take one. **PARALLEL** keeps
+each new wall, counter and garage parallel to the nearest outer wall of the selected building.
+METER snaps onto the nearest drawn wall. DOOR and WINDOW snap onto the nearest drawn wall or
+onto the real exterior wall line of the building, so they stay on the wall plane and can sit on
+the outer perimeter. Each wall, counter and garage shows its length in metres, and the
+**LEN** row with - 0.25 and + 0.25 changes the last one by 0.25 m steps. **FLOOR** uses -
+and + buttons and raises the floor in 0.25 ft steps up to 3.5 ft, like a foundation.
+**FRAME** sets WOOD, BRICK or TRAILER for the wall thickness, and **1 STORY** / **2 STORY**
+sets the wall height. **ROOF** sets the roof pitch in 5 degree steps from FLAT (0) to 60
+degrees; a sloped roof is a gable roof over the drawn walls. **EDIT** picks a drawn wall, door,
+window, counter or garage: drag an end to reshape it, drag the line to move it, and **DEL**
+removes it. One finger drags to pan, two fingers pinch to scale; FIT, + and - change the view
 scale; CLEAR removes the lines. The drawn parts show extruded in the 3D view: walls to full
 height on a grey foundation, doors to 2.1 m, windows above the floor, counters to 0.9 m,
-garages to 2.4 m, and meters as amber boxes high on the wall. The sketch stays on the phone
-while the scanner is open.
+garages to 2.4 m, and meters as amber boxes high on the wall. WOOD walls show studs 16 in on
+centre with plates and headers over doors and windows; BRICK walls show brick courses with
+staggered joints; TRAILER walls are thin metal. The sketch stays on the phone while the
+scanner is open.
 It is keyless: one Overpass request (`way` and `relation` with `building`/`shop`) finds
 candidate footprints with `building`, `building:levels`, `height` and `roof:shape`, and FEMA
 USA Structures fills gaps in the US. Other keyless national layers are queried only inside
