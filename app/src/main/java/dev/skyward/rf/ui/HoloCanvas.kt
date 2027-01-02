@@ -589,6 +589,37 @@ internal fun HoloCanvas3D(
                                 grey.copy(alpha = 0.14f), grey.copy(alpha = 0.9f), 1.4f,
                             )
                         }
+                        "truss" -> {
+                            // A roof truss sits on the wall top: bottom chord, two top chords,
+                            // a king post and two web struts. EDIT then DEL in PLAN removes it.
+                            val d = b - a
+                            val len = d.length()
+                            if (len > 0.05f) {
+                                val mx = (a.x + b.x) * 0.5f
+                                val my = (a.y + b.y) * 0.5f
+                                val rise = if (sk.roofPitchDeg > 0.5f) {
+                                    (len * 0.5f) * tan(
+                                        Math.toRadians(sk.roofPitchDeg.toDouble()),
+                                    ).toFloat()
+                                } else {
+                                    0.4f
+                                }
+                                val tCol = wood.copy(alpha = 0.95f)
+                                val tA = Vec3(a.x, a.y, wallTop)
+                                val tB = Vec3(b.x, b.y, wallTop)
+                                val apex = Vec3(mx, my, wallTop + rise)
+                                line(tA, tB, tCol, 1.4f)
+                                line(tA, apex, tCol, 1.4f)
+                                line(tB, apex, tCol, 1.4f)
+                                line(Vec3(mx, my, wallTop), apex, tCol, 1.2f)
+                                val lx = (a.x + mx) * 0.5f
+                                val ly = (a.y + my) * 0.5f
+                                val rx = (mx + b.x) * 0.5f
+                                val ry = (my + b.y) * 0.5f
+                                line(Vec3(lx, ly, wallTop), Vec3(lx, ly, wallTop + rise * 0.5f), tCol, 1.1f)
+                                line(Vec3(rx, ry, wallTop), Vec3(rx, ry, wallTop + rise * 0.5f), tCol, 1.1f)
+                            }
+                        }
                         else -> {
                             foundation(a, b)
                             wallBox(

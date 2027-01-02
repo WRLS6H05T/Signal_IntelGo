@@ -91,7 +91,7 @@ data class Street(
     val kind: String,
 )
 
-/** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter", "garage", "porch" or "steps". */
+/** One straight user-drawn plan line. [kind] is "wall", "door", "window", "counter", "garage", "porch", "steps" or "truss". */
 data class PlanLine(val a: Vec2, val b: Vec2, val kind: String)
 
 /** One user-placed plan symbol: a "sink" or an electric "meter". */
@@ -140,6 +140,9 @@ const val PLAN_STEP_TREAD_M = 0.3f
 
 /** Highest roof pitch in degrees. */
 const val PLAN_ROOF_MAX_DEG = 60f
+
+/** Largest gap or overhang the plan fixes automatically, in metres. */
+const val PLAN_FIX_TOL_M = 0.75f
 
 /** A hand-drawn floor plan in building local metres. Nothing here is generated. */
 data class PlanSketch(
@@ -345,48 +348,128 @@ fun planLineNear(lines: List<PlanLine>, p: Vec2, tolM: Float = 0.4f): Int? {
 }
 
 /**
- * Snaps b so the line a-b runs parallel to the nearest edge of the building footprint, which
- * is the outer wall of the selected building. When the direction points away from every edge,
- * it snaps to the x or y axis instead. The length rounds to [step] metres.
+ * Snaps b so the line a-b lines up with the grid: either flat along x or flat along y,
+ * whichever way the drag points more. The length rounds to [step] metres. This keeps a drawn
+ * building square with the grid instead of crooked. The footprint is no longer used.
  */
+@Suppress("UNUSED_PARAMETER")
 fun snapPlanParallel(a: Vec2, b: Vec2, footprint: List<Vec2>, step: Float = 0.25f): Vec2 {
     val d = b - a
-    val len = d.length()
-    if (len < 1e-4f) return a
-    val want = Vec2(d.x / len, d.y / len)
-    var best = Vec2(1f, 0f)
-    var bestDot = 0f
-    if (footprint.size >= 2) {
-        for (i in footprint.indices) {
-            val p = footprint[i]
-            val q = footprint[(i + 1) % footprint.size]
-            val e = q - p
-            val el = e.length()
-            if (el < 1e-4f) continue
-            var ux = e.x / el
-            var uy = e.y / el
-            var c = want.x * ux + want.y * uy
-            if (c < 0f) {
-                ux = -ux
-                uy = -uy
-                c = -c
-            }
-            if (c > bestDot) {
-                bestDot = c
-                best = Vec2(ux, uy)
-            }
+    if (d.length() < 1e-4f) return a
+    if (kotlin.math.abs(d.x) >= kotlin.math.abs(d.y)) {
+        val len = kotlin.math.max(step, kotlin.math.round(kotlin.math.abs(d.x) / step) * step)
+        val sgn = if (d.x >= 0f) 1f else -1f
+        return Vec2(a.x + sgn * len, a.y)
+    }
+    val len = kotlin.math.max(step, kotlin.math.round(kotlin.math.abs(d.y) / step) * step)
+    val sgn = if (d.y >= 0f) 1f else -1f
+    return Vec2(a.x, a.y + sgn * len)
+}
+
+/** True for lines the plan keeps square to the grid: walls, garages and roof trusses. */
+private fun isPlanSolidKind(kind: String): Boolean =
+    kind == "wall" || kind == "garage" || kind == "truss"
+
+private fun gridSnap(v: Float, step: Float): Float = kotlin.math.round(v / step) * step
+
+/**
+ * Meets the lines of [a]-[b] and [c]-[d]. Returns the meeting point when it sits on or
+ * within [tolM] metres of both segments, or null when the lines are parallel or far apart.
+ */
+private fun planLineMeet(a: Vec2, b: Vec2, c: Vec2, d: Vec2, tolM: Float): Vec2? {
+    val r = b - a
+    val s = d - c
+    val den = r.x * s.y - r.y * s.x
+    if (kotlin.math.abs(den) < 1e-5f) return null
+    val qp = c - a
+    val t = (qp.x * s.y - qp.y * s.x) / den
+    val q = Vec2(a.x + r.x * t, a.y + r.y * t)
+    if (closestOnPlanSegment(a, b, q).distanceTo(q) > tolM) return null
+    if (closestOnPlanSegment(c, d, q).distanceTo(q) > tolM) return null
+    return q
+}
+
+/**
+ * Makes a drawn plan square and tidy, so the building lines up with the grid.
+ * - End points round to the 0.25 m grid.
+ * - Walls, garages and trusses within about 17 degrees of an axis snap flat to that axis.
+ * - A wall end that stops short of or runs past a crossing wall snaps to the corner.
+ * - Two wall ends within about 0.5 m meet at one point, which closes small gaps.
+ */
+fun fixPlanSketch(sketch: PlanSketch, tolM: Float = PLAN_FIX_TOL_M, step: Float = 0.25f): PlanSketch {
+    val lines = sketch.lines.map {
+        it.copy(a = snapPlanPoint(it.a, step), b = snapPlanPoint(it.b, step))
+    }.toMutableList()
+    for (i in lines.indices) {
+        val ln = lines[i]
+        if (!isPlanSolidKind(ln.kind)) continue
+        val d = ln.b - ln.a
+        if (d.length() < 1e-3f) continue
+        if (kotlin.math.abs(d.y) <= kotlin.math.abs(d.x) * 0.3f) {
+            val y = gridSnap((ln.a.y + ln.b.y) * 0.5f, step)
+            lines[i] = ln.copy(a = Vec2(ln.a.x, y), b = Vec2(ln.b.x, y))
+        } else if (kotlin.math.abs(d.x) <= kotlin.math.abs(d.y) * 0.3f) {
+            val x = gridSnap((ln.a.x + ln.b.x) * 0.5f, step)
+            lines[i] = ln.copy(a = Vec2(x, ln.a.y), b = Vec2(x, ln.b.y))
         }
     }
-    if (bestDot < 0.5f) {
-        best = if (kotlin.math.abs(want.x) >= kotlin.math.abs(want.y)) {
-            Vec2(if (want.x >= 0f) 1f else -1f, 0f)
-        } else {
-            Vec2(0f, if (want.y >= 0f) 1f else -1f)
+    for (pass in 0 until 3) {
+        var changed = false
+        // Snap each wall end to the corner where a crossing wall line meets it.
+        for (i in lines.indices) {
+            if (!isPlanSolidKind(lines[i].kind)) continue
+            for (end in 0..1) {
+                val ln = lines[i]
+                val p = if (end == 0) ln.a else ln.b
+                var best: Vec2? = null
+                var bestD = tolM
+                for (j in lines.indices) {
+                    if (j == i || !isPlanSolidKind(lines[j].kind)) continue
+                    val other = lines[j]
+                    val q = planLineMeet(ln.a, ln.b, other.a, other.b, tolM) ?: continue
+                    val dq = q.distanceTo(p)
+                    if (dq <= bestD) {
+                        bestD = dq
+                        best = q
+                    }
+                }
+                val hit = best
+                if (hit != null) {
+                    val q = Vec2(gridSnap(hit.x, step), gridSnap(hit.y, step))
+                    if (q.distanceTo(p) > 1e-4f) {
+                        lines[i] = if (end == 0) ln.copy(a = q) else ln.copy(b = q)
+                        changed = true
+                    }
+                }
+            }
         }
+        // Join free wall ends that sit close together, closing small gaps.
+        val ends = ArrayList<Pair<Int, Int>>()
+        for (i in lines.indices) if (isPlanSolidKind(lines[i].kind)) {
+            ends.add(i to 0)
+            ends.add(i to 1)
+        }
+        val joinTol = tolM * 0.7f
+        for (x in ends.indices) {
+            for (y in x + 1 until ends.size) {
+                val (i, ei) = ends[x]
+                val (j, ej) = ends[y]
+                if (i == j) continue
+                val pi = lines[i].let { if (ei == 0) it.a else it.b }
+                val pj = lines[j].let { if (ej == 0) it.a else it.b }
+                if (pi.distanceTo(pj) > joinTol || pi.distanceTo(pj) < 1e-4f) continue
+                val mid = Vec2(
+                    gridSnap((pi.x + pj.x) * 0.5f, step),
+                    gridSnap((pi.y + pj.y) * 0.5f, step),
+                )
+                lines[i] = if (ei == 0) lines[i].copy(a = mid) else lines[i].copy(b = mid)
+                lines[j] = if (ej == 0) lines[j].copy(a = mid) else lines[j].copy(b = mid)
+                changed = true
+            }
+        }
+        if (!changed) break
     }
-    val along = d.x * best.x + d.y * best.y
-    val snapLen = kotlin.math.max(step, kotlin.math.round(along / step) * step)
-    return Vec2(a.x + best.x * snapLen, a.y + best.y * snapLen)
+    return sketch.copy(lines = lines)
 }
 
 /** A loaded set of buildings around a point. */

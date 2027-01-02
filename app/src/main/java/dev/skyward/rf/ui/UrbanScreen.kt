@@ -75,6 +75,7 @@ import dev.skyward.rf.urban.PLAN_ROOF_MAX_DEG
 import dev.skyward.rf.urban.PLAN_STEP_COUNT
 import dev.skyward.rf.urban.PLAN_STEP_TREAD_M
 import dev.skyward.rf.urban.PlanSketch
+import dev.skyward.rf.urban.PlanStore
 import dev.skyward.rf.urban.Rect2
 import dev.skyward.rf.urban.RfGrid
 import dev.skyward.rf.urban.RfLink
@@ -87,6 +88,7 @@ import dev.skyward.rf.urban.closestOnPlanSegment
 import dev.skyward.rf.urban.cross
 import dev.skyward.rf.urban.cutPlanWallSection
 import dev.skyward.rf.urban.dot
+import dev.skyward.rf.urban.fixPlanSketch
 import dev.skyward.rf.urban.normalize
 import dev.skyward.rf.urban.planExteriorNear
 import dev.skyward.rf.urban.planLineNear
@@ -139,8 +141,14 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
     var page by remember { mutableStateOf(0) } // 0 3D, 1 PLAN, 2 SIM, 3 CSI MAP
     // SOLO hides every other building, street and marker in both 3D views.
     var soloSelected by remember { mutableStateOf(false) }
-    // Hand-drawn point-to-point plan per building, in building local metres.
-    var sketches by remember { mutableStateOf<Map<String, PlanSketch>>(emptyMap()) }
+    // Hand-drawn point-to-point plan per building, in building local metres. Saved plans load
+    // from disk at start, so they show again in the 3D viewer after a restart.
+    val planStore = remember(context) { PlanStore(java.io.File(context.filesDir, "plans")) }
+    var sketches by remember {
+        mutableStateOf(
+            planStore.loadAll().mapValues { fixPlanSketch(it.value) },
+        )
+    }
     var drawPlan by remember { mutableStateOf(false) }
     var planTool by remember { mutableStateOf("wall") }
     var planAnchor by remember { mutableStateOf<Vec2?>(null) }
@@ -504,13 +512,16 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
         }
         val undoStack = planUndo[sel.id].orEmpty()
         val redoStack = planRedo[sel.id].orEmpty()
-        // Saves a new sketch and keeps the old one on the undo stack for this building.
+        // Saves a new sketch and keeps the old one on the undo stack for this building. It also
+        // fixes gaps and overhangs, and writes the plan to disk.
         fun commitSketch(next: PlanSketch) {
             val cur = sketches[sel.id] ?: PlanSketch()
-            if (next == cur) return
+            val fixed = fixPlanSketch(next)
+            if (fixed == cur) return
             planUndo = planUndo + (sel.id to (planUndo[sel.id].orEmpty() + cur).takeLast(60))
             if (planRedo[sel.id] != null) planRedo = planRedo - sel.id
-            sketches = sketches + (sel.id to next)
+            sketches = sketches + (sel.id to fixed)
+            planStore.save(sel.id, fixed)
         }
         val updateSketch: (PlanSketch) -> Unit = { next -> commitSketch(next) }
         val doUndo: () -> Unit = {
@@ -520,6 +531,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 planUndo = planUndo + (sel.id to st.dropLast(1))
                 planRedo = planRedo + (sel.id to (planRedo[sel.id].orEmpty() + cur).takeLast(60))
                 sketches = sketches + (sel.id to st.last())
+                planStore.save(sel.id, st.last())
                 planAnchor = null
                 planAnchorWall = null
                 planSelIdx = null
@@ -534,6 +546,7 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                 planRedo = planRedo + (sel.id to st.dropLast(1))
                 planUndo = planUndo + (sel.id to (planUndo[sel.id].orEmpty() + cur).takeLast(60))
                 sketches = sketches + (sel.id to st.last())
+                planStore.save(sel.id, st.last())
                 planAnchor = null
                 planAnchorWall = null
                 planSelIdx = null
@@ -730,9 +743,12 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                             if (editDrag != 0 && dragStart != null && dragLast != null &&
                                 dragLast != dragStart
                             ) {
+                                val fixedLast = fixPlanSketch(dragLast)
+                                sketches = sketches + (sel.id to fixedLast)
                                 val u = (planUndo[sel.id].orEmpty() + dragStart).takeLast(60)
                                 planUndo = planUndo + (sel.id to u)
                                 if (planRedo[sel.id] != null) planRedo = planRedo - sel.id
+                                planStore.save(sel.id, fixedLast)
                             }
                             // A tap places a point or picks a line with EDIT. Drags move the view.
                             if (!multi && moved <= viewConfiguration.touchSlop && latestDraw.value) {
@@ -958,9 +974,21 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                     }
                     PlanChip("UNDO", false, enabled = undoStack.isNotEmpty()) { doUndo() }
                     PlanChip("REDO", false, enabled = redoStack.isNotEmpty()) { doRedo() }
+                    PlanChip("SAVE", false, enabled = true) {
+                        if (planStore.save(sel.id, sketch)) {
+                            planMsg = if (sketch.isEmpty) {
+                                "Saved plan removed."
+                            } else {
+                                "Plan saved. Open 3D to see it over the building."
+                            }
+                        } else {
+                            planMsg = "Could not save the plan. Check the free space and try again."
+                        }
+                    }
                     if (drawPlan) {
                         PlanChip("CLEAR", false, enabled = !sketch.isEmpty) {
                             updateSketch(PlanSketch())
+                            planStore.save(sel.id, PlanSketch())
                             planAnchor = null
                             planAnchorWall = null
                             planSelIdx = null
@@ -981,8 +1009,8 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
                         for ((key, label) in listOf(
                             "wall" to "WALL", "door" to "DOOR", "window" to "WINDOW",
                             "counter" to "COUNTER", "sink" to "SINK", "garage" to "GARAGE",
-                            "porch" to "PORCH", "steps" to "STEPS", "cut" to "CUT",
-                            "meter" to "METER", "edit" to "EDIT",
+                            "porch" to "PORCH", "steps" to "STEPS", "truss" to "TRUSS",
+                            "cut" to "CUT", "meter" to "METER", "edit" to "EDIT",
                         )) {
                             PlanChip(label, planTool == key, enabled = true) {
                                 planTool = key
@@ -1098,13 +1126,15 @@ fun UrbanScreen(c: Container, modifier: Modifier = Modifier, initialSpot: LatLon
             Text(
                 planMsg.ifBlank {
                     if (drawPlan) {
-                        "WALL starts a new wall from the last point; END stops it. CUT takes two taps " +
-                            "on a wall and removes that section. PORCH and STEPS snap to a wall or the " +
-                            "exterior line. EDIT drags a wall, line, sink or meter; DEL removes the pick. " +
+                        "Walls snap square to the grid, and small gaps or overhangs close by " +
+                            "themselves. WALL starts a new wall from the last point; END stops it. " +
+                            "CUT takes two taps on a wall and removes that section. TRUSS draws a roof " +
+                            "truss; pick it with EDIT and tap DEL to remove it. PORCH and STEPS snap to a " +
+                            "wall or the exterior line. SAVE writes the plan to disk and 3D shows it. " +
                             "UNDO and REDO step through changes."
                     } else {
-                        "FIT resets the view. DRAW starts the tools. ROTATE turns the plan 90 " +
-                            "degrees. Drag moves the view, pinch zooms."
+                        "FIT resets the view. DRAW starts the tools. SAVE keeps the plan and 3D " +
+                            "shows it. ROTATE turns the plan 90 degrees. Drag moves the view, pinch zooms."
                     }
                 },
                 color = if (planMsg.isNotBlank()) Sky.warn else Sky.textDim,
@@ -2411,6 +2441,7 @@ private fun PlanSketchCanvas(
         val doorCol = Color(0xFFFFC857)
         val windowCol = Color(0xFF9BEFFF)
         val counterCol = Color(0xFFE8B86D)
+        val trussCol = Color(0xFFD98C5F)
         // Brick walls are the thickest, trailer walls the thinnest.
         val wallW = when (sketch.wallType) {
             "brick" -> 4.4f
@@ -2453,6 +2484,13 @@ private fun PlanSketchCanvas(
                     drawLine(garageCol, a, b, strokeWidth = wallW + 1f)
                     drawRect(garageCol, topLeft = Offset(a.x - 3f, a.y - 3f), size = Size(6f, 6f))
                     drawRect(garageCol, topLeft = Offset(b.x - 3f, b.y - 3f), size = Size(6f, 6f))
+                    lengthLabel(ln, a, b)
+                }
+                "truss" -> {
+                    drawLine(trussCol, a, b, strokeWidth = 5f)
+                    drawLine(Color(0xFF07111B), a, b, strokeWidth = 1.4f)
+                    drawCircle(trussCol, 3f, a)
+                    drawCircle(trussCol, 3f, b)
                     lengthLabel(ln, a, b)
                 }
                 "porch" -> {
